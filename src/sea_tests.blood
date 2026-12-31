@@ -1,0 +1,188 @@
+namespace earthfinder;
+
+test "sea level uses the installed offset table and both sides of the terrain factor" {
+    provide { std.sys.Host } {
+        if std.sys.Fs.exists(game_jar())? {
+            let cells=161u64*65*81
+            let offsets=depth_table()?
+            let data=sea_table()?
+            assert data.len()==3*cells
+            let differs=false
+            for i in 0u64..cells {
+                assert data[i]==offsets[i]
+                assert data[cells+i]>0.0 && data[2*cells+i]>0.0
+                if i%81==0 { assert data[cells+i]==data[2*cells+i] }
+                if data[cells+i]!=data[2*cells+i] { differs=true }
+            }
+            assert differs
+        }
+    }
+}
+
+test "sea level keeps the noise grid fixed across translated and repeated frames" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        if std.sys.Fs.exists(game_jar())? { check_sea_frames()? }
+    } } }
+}
+
+priv fn check_sea_frames() needs { CudaApi,std.tasks.Tasks,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    defer h.close()
+    let b=noise_basis()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let f=Frame { seed:36846014200080,x: -2235264,z: -7507424,width:1536 }
+    let moved=f
+    moved.x+=16
+    moved.z-=16
+    let offset=f
+    offset.x-=1
+    offset.z+=2
+    let other=Frame { seed: -9825,x:20560123,z: -28881004,width:1472 }
+    let values=preview_locations(h,b,table,[f,moved,other,offset,f],96,true)?
+    let n=96u64*48
+    assert values.len()==5*n
+    for i in 0u64..n {
+        assert values[i]==values[4*n+i]
+        if i>=96 && i%96<95 { assert (values[n+i]-values[i-96+1]).abs()<0.002 }
+    }
+    // TerrainMask samples at the centre of a 16-block cell and rounds to the
+    // nearest four blocks, with ties going to the lower coordinate.
+    for i in [8u64,14,51,76,111,527,3807] { assert values[i]<0.5 && values[3*n+i]<0.5 }
+    for i in [9u64,13,52,55,105,148,3200] { assert values[i]>=0.5 && values[3*n+i]>=0.5 }
+    assert (try sea_levels(h,b,table,[],96)).is_err()
+    assert (try sea_levels(h,b,table,[f],15)).is_err()
+    assert (try sea_levels(h,b,table,[f],514)).is_err()
+    assert (try sea_levels(h,b,Buffer {},[f],96)).is_err()
+    moved.z=BORDER
+    assert (try sea_levels(h,b,table,[moved],96)).is_err()
+}
+
+test "sparse previews draw the same land used for the primary overlap" {
+    let sheet=contact_sheet([0u8,128,255,255,255,0,0,128],4,1,1)
+    for i in 0u64..4 {
+        assert sheet.pixels[i]==sheet.pixels[4+i]
+        assert sheet.pixels[8+i]==sheet.pixels[12+i]
+    }
+    assert sheet.pixels[0]!=sheet.pixels[8]
+}
+
+// Use the original Java classifications. A dry cave below sea level has
+// value 128. Only 255 means a solid column at the waterline.
+test "compare sea level previews with the recorded Minecraft sample locations" {
+    let cells=[128u8,0,0,255,128,0,0,255]
+    assert !shore_point(cells,4,0) && !shore_point(cells,4,4)
+    assert shore_point(cells,4,2) && shore_point(cells,4,3)
+    assert !shore_point(cells,4,1) && shore_point(cells,4,6)
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        if std.sys.Env.var("EARTH_TEST_SEA") is .Some(folder) { compare_waterline(folder)? }
+    } } }
+}
+priv fn shore_point(mask:[u8],w:u64,i:u64) -> bool {
+    let land=mask[i]==255
+    (i%w>0 && (mask[i-1]==255)!=land) || (i%w+1<w && (mask[i+1]==255)!=land) ||
+        (i>=w && (mask[i-w]==255)!=land) || (i+w<mask.len() && (mask[i+w]==255)!=land)
+}
+
+priv fn compare_waterline(folder:str)
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    defer h.close()
+    let b=noise_basis()
+    let depth=preview_table(h,false)?
+    defer h.release(depth)
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let rows=std.text.lines(read_text("$folder/jobs.tsv")?.trim())
+    let samples=0u64
+    let edges=0u64
+    let errors=[0u64;2]
+    let boundary=[0u64;2]
+    for j in 0u64..rows.len() {
+        let parts=std.text.split_whitespace(rows[j])
+        assert parts.len()==7 && parts[4]=="16" && parts[5]=="default" && parts[6]=="base-$j.pgm"
+        let f=Frame { seed:arg_i64(parts[0])?,x:arg_i64(parts[1])?,z:arg_i64(parts[2])?,width:arg_u64(parts[3])? }
+        let stem="$folder/base-$j"
+        let mask=read_land(stem,f,16,json_file("$stem.json")?)?
+        let w=f.width/16
+        let old=preview_locations(h,b,depth,[f],w,false)?
+        let sea=preview_locations(h,b,table,[f],w,true)?
+        for i in 0u64..mask.len() {
+            let edge=shore_point(mask,w,i)
+            if edge { edges+=1 }
+            let values=[old[i],sea[i]]
+            for k in 0u64..2 {
+                if (values[k]>=0.5)!=(mask[i]==255) {
+                    errors[k]+=1
+                    if edge { boundary[k]+=1 }
+                }
+            }
+        }
+        samples+=mask.len()
+    }
+    say("${rows.len()} frames   $samples samples   $edges next to a coast")
+    say("Depth   ${errors[0]} errors   ${boundary[0]} near a coast")
+    say("Sea level   ${errors[1]} errors   ${boundary[1]} near a coast")
+    assert errors[1]<errors[0] && boundary[1]<boundary[0]
+}
+
+// These surveys include the blocks above the waterline, including
+// vegetation. A visible leaf or sheet of ice is land in this comparison.
+test "compare sea level previews with completed Minecraft chunks" {
+    let hits=surface_differences([0u8,0,255,255,0,0,255,255],
+        [0.0f32,1.0,0.0,0.0,1.0,0.0,0.5,1.0],4)
+    assert hits.coasts==4 && hits.errors==4 && hits.edge_errors==2
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        if std.sys.Env.var("EARTH_TEST_SURFACES") is .Some(root) { completed_shores(root)? }
+    } } }
+}
+
+priv struct PixelErrors { errors:u64,coasts:u64,edge_errors:u64 }
+priv fn surface_differences(mask:[u8],prediction:[f32],width:u64) -> PixelErrors {
+    let count=PixelErrors { errors:0,coasts:0,edge_errors:0 }
+    for i in 0u64..mask.len() {
+        let edge=shore_point(mask,width,i)
+        if edge { count.coasts+=1 }
+        if (prediction[i]>=0.5)!=(mask[i]==255) {
+            count.errors+=1
+            if edge { count.edge_errors+=1 }
+        }
+    }
+    count
+}
+priv fn completed_shores(root:str)
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    defer h.close()
+    let b=noise_basis()
+    let depth=preview_table(h,false)?
+    defer h.release(depth)
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let w=256u64
+    let total=0u64
+    let coasts=0u64
+    let miss=[0u64;2]
+    let shore=[0u64;2]
+    let sources=["20618520708832","29231098129361","3909790164713","410357471375","47688042966737","7200836015157","8316642498411","83324470323946","99394500587942"]
+    for name in sources {
+        let s=load_surface("$root/$name")?
+        let mask=rasterize(s.mask(),s.frame.width,w)
+        let depth_at=preview_locations(h,b,depth,[s.frame],w,false)?
+        let sea_at=preview_locations(h,b,table,[s.frame],w,true)?
+        let before=surface_differences(mask,depth_at,w)
+        let after=surface_differences(mask,sea_at,w)
+        let n=before.coasts
+        let errors=[before.errors,after.errors]
+        let edges=[before.edge_errors,after.edge_errors]
+        say("$name   ${mask.len()}   ${errors[0]}   ${errors[1]}   $n   ${edges[0]}   ${edges[1]}")
+        total+=mask.len()
+        coasts+=n
+        for k in 0u64..2 {
+            miss[k]+=errors[k]
+            shore[k]+=edges[k]
+        }
+    }
+    say("Surveys   $total   ${miss[0]}   ${miss[1]}   $coasts   ${shore[0]}   ${shore[1]}")
+    assert miss[1]<miss[0] && shore[1]<shore[0]
+}

@@ -183,6 +183,18 @@ The second command checks the sides of the coast, then measures the leading outl
 
 Use `--rays 1` for tight coastlines or `--rays 3` for more tolerance. Use `--landmarks 0` to drop the Earth landmark bonus. To score the same locations against a different shape, pass `--mask data/heart.png` to `recognize`. The cache contains locations proposed for the first target. A new search for the heart can find places outside that set.
 
+## Check likely shorelines at sea level
+
+A smooth preview can put an island on the wrong side of a channel. To check the same shortlist against a more detailed terrain model, run
+
+```bash
+build/earthfinder recognize run/edges/recognition.json --wall --sea-level --keep 12 --sheets 1 --out run/sea
+```
+
+Open `run/sea/estimates-1.png`. The finder reranks the saved coordinates, so match views by seed. To let Minecraft check the top four as well, add `--probe 4 --stride 16`.
+
+You can also use `--sea-level` in place of `--detail` when reading a cache. Both compare the leading outlines at 256 × 128. The sea level calculation takes more work per point, so start with a small `--keep`. It leaves the first pass over the cache unchanged.
+
 ## Learn between search cycles
 
 Use `adapt` to run a series of calibrated Earth hunts. Each cycle selects a new set of offsets, searches its chosen seeds and fits the selector for the next cycle. Here each cycle inspects 65,536 offset signatures and searches 128 seeds.

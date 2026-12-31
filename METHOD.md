@@ -131,6 +131,14 @@ The outline score is twice the matching crossings divided by the total crossings
 
 The [detailed pass](src/coast.blood) compares the direction of exterior coastlines at four resolutions. It checks the water between continents separately. A high outline rank can go to a seed with less land overlap. The two numbers answer different questions.
 
+## Predict the waterline
+
+For the short list in `recognize --sea-level`, the [sampler](src/sea_kernel.blood) asks whether the top block below sea level, Y 62, is likely to be solid. Each point uses the same four-block horizontal grid as the sparse Java check. Two noise fields shift the point before the continentalness, erosion and ridge lookups.
+
+The game stores splines for terrain offset and steepness in its world generation data. The [lookup tables](src/depth.blood) include two versions of the steepness factor because the sign of the ridge value matters. Where the terrain is close to sea level, the sampler adds the three-dimensional terrain noise on the Y 56 and Y 64 planes. It weights those densities by ¼ and ¾ respectively. Farther inland or offshore it can skip this step.
+
+These estimates can still miss caves and small changes in the coast. They also leave out trees, ice, structures and the final surface blocks. [The comparison with Minecraft](BENCHMARKS.md#predicting-land-at-sea-level) measures errors in base terrain. Only a finished survey can tell you what appears on a filled map.
+
 ## Compare the reference and the world
 
 The target is a 1024 × 512 equirectangular raster of [Natural Earth 110m land](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/). The repository includes the public-domain source archive. [The rasterizer](src/geography.blood) checks its digest, reads the shapefile, and produces the masks.

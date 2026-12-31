@@ -26,6 +26,7 @@ priv fn build_node(mut s: Spline, v: std.json.Value, level: u64) -> u64 fails { 
     let axis = match key {
         "minecraft:overworld/continents" => 0u64,
         "minecraft:overworld/erosion" => 1u64,
+        "minecraft:overworld/ridges" => 4u64,
         "minecraft:overworld/ridges_folded" => 2u64,
         _ => fail Problem { message: "Unsupported spline coordinate $key" },
     }
@@ -51,7 +52,7 @@ priv fn build_node(mut s: Spline, v: std.json.Value, level: u64) -> u64 fails { 
 priv fn eval_node(s: Spline, i: u64, c: f32, e: f32, w: f32) -> f32 {
     let k = s.nodes[i]
     if k.axis==3 { return k.value }
-    let x = if k.axis==0 { c } else if k.axis==1 { e } else { w }
+    let x = if k.axis==0 { c } else if k.axis==1 { e } else if k.axis==4 { w } else { 1.0f32-3.0*(w.abs()-2.0f32/3.0).abs() }
     let start = k.first
     let end = start + k.count
     let j = start
@@ -86,8 +87,7 @@ pub fn depth_from_json(bytes: [u8]) -> Vec<f32> fails { Problem } {
             let e = (-0.85 + iy.to_f64()/40.0).to_f32()
             for iz in 0u64..81 {
                 let w = (iz.to_f64()/80.0).to_f32()
-                let r = 1.0f32 - 3.0f32 * (w - 2.0f32/3.0f32).abs()
-                table.push(eval_node(s,i,c,e,r)+bias)
+                table.push(eval_node(s,i,c,e,w)+bias)
             }
         }
     }
@@ -115,4 +115,33 @@ pub fn depth_table() -> Vec<f32> needs { std.sys.Fs, std.sys.Env } fails { Probl
         _ => fail Problem { message: "Unable to read the offset spline in $path" }
     }
     depth_from_json(bytes)?
+}
+
+// A second table stores the terrain multiplier used at both sampled heights.
+pub fn sea_table() -> Vec<f32> needs { std.sys.Fs,std.sys.Env } fails { Problem } {
+    let cells=depth_table()?
+    let buf=read_file(game_jar())?
+    let opts=zip.Options { max_entries:200000 }
+    let jar=zip.Archive.from_bytes_with(buf,opts) catch { _ =>fail Problem {message:"Missing archive"} }
+    let bytes=jar.bytes("data/minecraft/worldgen/density_function/overworld/factor.json",opts) catch {
+        _ => fail Problem { message:"Cannot read the terrain factor" }
+    }
+    let root=std.json.Value.parse_bytes(bytes) catch { _=>fail Problem {message:"Invalid terrain factor"} }
+    let arg=child(child(root,"input")?,"second")?
+    let s=Spline {nodes:[],points:[]}
+    let k=build_node(mut s,child(arg,"spline")?,0)?
+    for side in 0u64..2 {
+        for ix in 0u64..161 {
+            let c=(-0.205+ix.to_f64()/200.0).to_f32()
+            for iy in 0u64..65 {
+                let e=(-0.85+iy.to_f64()/40.0).to_f32()
+                for iz in 0u64..81 {
+                    let v=(iz.to_f64()/80.0).to_f32()
+                    let raw=if side==0 { v } else { -v }
+                    cells.push(eval_node(s,k,c,e,raw))
+                }
+            }
+        }
+    }
+    cells
 }

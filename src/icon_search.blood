@@ -119,16 +119,16 @@ pub fn contact_sheet(mask: [u8],w: u64,count: u64,columns: u64) -> image.Image {
         let corner=n%columns*(w+3)+n/columns*(w/2+3)*rw
         for j in 0u64..cell {
             let at=corner+j%w+j/w*rw
-            paint(mut img.pixels,at,if mask[n*cell+j]>=128 { LAND } else { OCEAN },255)
+            paint(mut img.pixels,at,if mask[n*cell+j]==255 { LAND } else { OCEAN },255)
         }
     }
     img
 }
-pub fn icon_sheets(o: Options,chosen: [IconPick],sheets: u64)
+pub fn icon_sheets(o: Options,chosen: [IconPick],sheets: u64,sea: bool)
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
     let h=engine(o.device,o.threads)?
     defer h.close()
-    let table=h.upload(depth_table()?)?
+    let table=preview_table(h,sea)?
     defer h.release(table)
     let b=noise_basis()
     for index in 0u64..sheets {
@@ -136,7 +136,7 @@ pub fn icon_sheets(o: Options,chosen: [IconPick],sheets: u64)
         let end=std.num.min(first+30,chosen.len())
         if first>=end { break }
         let rows=[chosen[i].frame for i in first..end]
-        let v=sketches(h,b,table,rows,200,100,200)?
+        let v=preview_locations(h,b,table,rows,200,sea)?
         let mask=[if t>=0.5 { 255u8 } else { 0u8 } for t in v]
         save_png("${o.out}/estimates-${index+1}.png",contact_sheet(mask,200,rows.len(),5))?
     }
@@ -151,6 +151,7 @@ pub fn recognize(args: [str])
     let stride=16u64
     let walls=false
     let detail=false
+    let sea=false
     let span=0u64
     let blend=0.25f32
     let i=0u64
@@ -159,6 +160,7 @@ pub fn recognize(args: [str])
         i+=1
         if !key.starts_with("--") { dirs.push(key.clone()); continue }
         if key=="--wall" { walls=true; continue }
+        if key=="--sea-level" { sea=true; detail=true; continue }
         if key=="--detail" { detail=true; continue }
         let value=next_arg(args,mut i)?
         if key=="--keep" { limit=arg_u64(value)? }
@@ -191,11 +193,11 @@ pub fn recognize(args: [str])
             if !aligned_wall(p.frame) { fail Problem { message:"The selected frame for ${p.frame.seed} is not a complete 2:1 wall" } }
         }
     }
-    if detail { best=detailed_icons(o,best)? }
+    if detail { best=detailed_icons(o,best,sea)? }
     let list=[IconRecord { frame:place(p.frame),marks:p.marks,score:p.score } for p in best]
     atomic_text("${o.out}/recognition.json",std.json.encode(list))?
     say("${best.len()} distinct seeds, leading preview ${best[0].frame.seed} at ${best[0].score}")
-    if sheets>0 { icon_sheets(o,best,sheets)? }
+    if sheets>0 { icon_sheets(o,best,sheets,sea)? }
     if probe>0 {
         let frames=[best[k].frame for k in 0u64..std.num.min(probe,best.len())]
         let _=sample_probes(frames,load_target(o.mask)?,o.out,o.threads,stride,walls,sheets)?

@@ -18,22 +18,41 @@ pub fn compact_noise(perm: [f32],grad: [f32],meta: [f32],slot: u64,base: u64,j: 
     let k=base+j*3
     let xx=meta[k]+meta[k+2]*x
     let zz=meta[k+1]+meta[k+2]*z
-    let ix=xx.floor()
-    let iz=zz.floor()
-    let u=xx-ix
-    let v=zz-iz
-    let a=ix.to_i32().to_u32().to_u64()&255
-    let b=iz.to_i32().to_u32().to_u64()&255
-    let layer=slot+j
-    let y=meta[base+121+j].to_u64()
-    let left=perm[layer*256+a].to_u64()+y
-    let right=perm[layer*256+((a+1)&255)].to_u64()+y
+    horizontal_noise(perm,grad,slot+j,xx,zz,meta[base+121+j].to_u64(),false)
+}
+
+// The climate stack uses the XZ plane. Minecraft also samples one
+// displacement on the XY plane at fixed Z. Fold its last two corners
+// into one gradient using the same interpolation as the XZ case.
+@inline(always) @overflow(wrap)
+priv fn xy_corner(p: [f32],g: [f32],j: u64,a: u64,b: u64,x: f32,y: f32) -> f32 {
+    let k=j*256
+    let c=p[k+(a&255)].to_u64()+b
+    let i0=j*128+4*(p[k+(c&255)].to_u64()&15)
+    let i1=j*128+64+4*(p[k+((c+1)&255)].to_u64()&15)
+    (g[i0]+g[i1])*x+(g[i0+1]+g[i1+1])*y+(g[i0+2]+g[i1+2])
+}
+
+@inline(always) @overflow(wrap)
+pub fn horizontal_noise(p: [f32],g: [f32],b:u64,px:f32,pz:f32,y:u64,xy:bool) -> f32 {
+    let ix=px.floor()
+    let iz=pz.floor()
+    let u=px-ix
+    let w=pz-iz
+    let col=ix.to_i32().to_u32().to_u64()&255
+    let row=iz.to_i32().to_u32().to_u64()&255
+    let left=p[b*256+col].to_u64()
+    let right=p[b*256+((col+1)&255)].to_u64()
     let fx=fade32(u)
-    let first=lerp32(corner_value(perm,grad,layer,left,b,u,v),
-        corner_value(perm,grad,layer,right,b,u-1.0,v),fx)
-    let last=lerp32(corner_value(perm,grad,layer,left,b+1,u,v-1.0),
-        corner_value(perm,grad,layer,right,b+1,u-1.0,v-1.0),fx)
-    lerp32(first,last,fade32(v))
+    let fz=fade32(w)
+    if xy {
+        let c0=lerp32(xy_corner(p,g,b,left+row,y,u,w),xy_corner(p,g,b,right+row,y,u-1.0,w),fx)
+        let c1=lerp32(xy_corner(p,g,b,left+row+1,y,u,w-1.0),xy_corner(p,g,b,right+row+1,y,u-1.0,w-1.0),fx)
+        return lerp32(c0,c1,fz)
+    }
+    let c0=lerp32(corner_value(p,g,b,left+y,row,u,w),corner_value(p,g,b,right+y,row,u-1.0,w),fx)
+    let c1=lerp32(corner_value(p,g,b,left+y,row+1,u,w-1.0),corner_value(p,g,b,right+y,row+1,u-1.0,w-1.0),fx)
+    lerp32(c0,c1,fz)
 }
 
 // Grid width and height include the extra margin. The third parameter is

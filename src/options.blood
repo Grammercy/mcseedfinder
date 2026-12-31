@@ -133,7 +133,7 @@ earthfinder wall-capture --from DIR --window X Z WIDTH --refine-radius N --out D
 earthfinder wall-save SURVEY [--threads N]
 earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]
-    [--keep N] [--wall] [--detail] [--sheets N] [--probe N] [--stride N]
+    [--keep N] [--wall] [--detail | --sea-level] [--sheets N] [--probe N] [--stride N]
 earthfinder calibrate KERNEL_DIR [--shorelines recognition.json] --out FILTERS.npz
 earthfinder calibrate --quadratic recognition.json --out FILTERS.npz
 

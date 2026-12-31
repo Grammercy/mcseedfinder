@@ -138,15 +138,29 @@ pub struct World {
 
 pub fn fade64(x: f64) -> f64 { x*x*x*(10.0+x*(6.0*x-15.0)) }
 
+// Project the two neighbouring gradient planes onto the sampled slice.
+pub fn plane_gradients(mut out:[f32],amp:f64,frac:f64,height:f64,xy:bool) {
+    let gx: [f32;16] = [1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,0.0]
+    let gy: [f32;16] = [1.0,1.0,-1.0,-1.0,0.0,0.0,0.0,0.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0]
+    let gz: [f32;16] = [0.0,0.0,0.0,0.0,1.0,1.0,-1.0,-1.0,1.0,1.0,-1.0,-1.0,0.0,1.0,0.0,-1.0]
+    let fade=fade64(frac)
+    for side in 0u64..2 {
+        let m=(amp*(if side==0 {1.0-fade} else {fade})).to_f32()
+        for k in 0u64..16 {
+            let p=(side*16+k)*4
+            out[p]=gx[k]*m
+            out[p+1]=(if xy {gy[k]} else {gz[k]})*m
+            out[p+2]=(if xy {gz[k]} else {gy[k]})*(height-side.to_f64()).to_f32()*m
+        }
+    }
+}
+
 pub fn Basis.world(b: Basis, seed: i64) -> World {
     let states = b.streams(seed)
     let origins = Vec.filled(LAYERS*3, 0.0f64)
     let offsets = Vec.filled(LAYERS*3, 0.0f32)
     let permutation = Vec.filled(LAYERS*256, 0u8)
     let gradients = Vec.filled(LAYERS*32*4, 0.0f32)
-    let gx: [f32;16] = [1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,0.0]
-    let gy: [f32;16] = [1.0,1.0,-1.0,-1.0,0.0,0.0,0.0,0.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0]
-    let gz: [f32;16] = [0.0,0.0,0.0,0.0,1.0,1.0,-1.0,-1.0,1.0,1.0,-1.0,-1.0,0.0,1.0,0.0,-1.0]
     for j in 0u64..LAYERS {
         let amp = b.layers[j].amplitude
         if amp == 0.0 { continue }
@@ -162,16 +176,7 @@ pub fn Basis.world(b: Basis, seed: i64) -> World {
         offsets[j*3+2] = y.floor().to_f32()
         s.shuffle(mut permutation.items.slice_mut(j*256,(j+1)*256))
         let dy = y - y.floor()
-        let f = fade64(dy)
-        for plane in 0u64..2 {
-            let scale = (amp * (if plane == 0 { 1.0-f } else { f })).to_f32()
-            for k in 0u64..16 {
-                let p = (j*32+plane*16+k)*4
-                gradients[p] = gx[k]*scale
-                gradients[p+1] = gz[k]*scale
-                gradients[p+2] = gy[k]*(dy-plane.to_f64()).to_f32()*scale
-            }
-        }
+        plane_gradients(mut gradients.items.slice_mut(j*128,(j+1)*128),amp,dy,dy,false)
     }
     World { seed, origins, offsets, permutation, gradients }
 }

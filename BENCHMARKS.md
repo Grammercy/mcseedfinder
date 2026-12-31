@@ -177,6 +177,46 @@ build/earthfinder sketch "$out" --alternates --device cuda --threads 2 --out "$o
 build/earthfinder recognize "$out/more" --wall --rays 3 --keep 128 --sheets 1 --detail --device cuda --threads 2 --out "$out/all"
 ```
 
+## Predicting land at sea level
+
+Minecraft Java 26.4.1 sampled 353 locations, each in a different seed. None of these views were in the 80 used to tune the estimate. They come from a coastline search, so errors on these views may differ from errors at random coordinates.
+
+| Preview | Errors in 1,304,288 samples | Errors in 274,231 shoreline samples |
+| --- | ---: | ---: |
+| `--detail` | 68,984 (5.29%) | 60,080 (21.91%) |
+| `--sea-level` | 21,438 (1.64%) | 19,573 (7.14%) |
+
+The Java verifier sampled one column per 16 × 16 blocks. A column counted as land if its highest solid block was at Y 62 or higher. A shoreline sample has an immediate neighbour with a different classification to the north, south, east or west. A narrow channel between two samples can still go undetected. CPU and CUDA produced the same four error counts.
+
+To repeat the comparison, run these commands from the repository root after [setup](START.md#build-the-finder). The [input file](results/blood/measurements/sea-level.tsv) gives the seed, center, width, stride, world preset and output name for each location.
+
+```bash
+mkdir -p run/waterline
+cp results/blood/measurements/sea-level.tsv run/waterline/jobs.tsv
+( cd run/waterline && bash ../../verify/run.sh --threads 2 batch jobs.tsv > timings.tsv )
+export EARTH_TEST_SEA="$PWD/run/waterline" BLOOD_NO_VERDICT_CACHE=1
+blood test --release -k "compare sea level previews" --show-output --timeout 600
+```
+
+For the GPU run, first [compile the CUDA kernels](START.md#use-an-nvidia-gpu), then repeat the test with `EARTH_TEST_CUDA=1`.
+
+### How close are the previews to finished worlds?
+
+The next comparison uses nine [surface surveys](results/blood/measurements/finished-shores.tsv) from the repository. Each preview has 256 × 128 samples. For each sample the test reads the corresponding column in a finished chunk. The top visible block counts as land if it contains no water. This includes trees and ice. The two tests use different locations, resolutions and definitions of land.
+
+| Preview | Errors in 294,912 samples | Errors in 25,434 shoreline samples |
+| --- | ---: | ---: |
+| `--detail` | 13,473 (4.57%) | 9,042 (35.55%) |
+| `--sea-level` | 6,555 (2.22%) | 4,728 (18.59%) |
+
+The new preview made fewer mistakes on all nine surveys. CPU and CUDA agreed on the error counts. This comparison measures how accurately the finder predicts the Minecraft coast. A higher score against the Earth mask is a separate question.
+
+To check the numbers locally, run
+
+```bash
+EARTH_TEST_SURFACES="$PWD/results/improved" BLOOD_NO_VERDICT_CACHE=1 blood test --release -k "completed Minecraft chunks" --show-output --timeout 600
+```
+
 ## Grouped Minecraft samples
 
 At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.

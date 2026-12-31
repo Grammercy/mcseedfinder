@@ -86,18 +86,20 @@ priv fn diagnostics(h: Engine, table: [f32]) -> Vec<Vec<f32>> needs { std.tasks.
     defer h.release(scaled)
     let sums=h.calculate(.Reduce,153,lanes,partials,scaled,none,none,none)?
     defer h.release(sums)
+    let sites=[Frame {seed:42,x: -504,z:406,width:1280},Frame {seed:47688042966737,x: -21523776,z: -28089344,width:1280}]
+    let water=sea_levels(h,b,depth,sites,64)?
     [h.download(field)?,h.download(score)?,h.download(pixels)?,h.download(joint)?,h.download(sample)?,
-     h.download(sparse)?,h.download(words)?,h.download(partials)?,h.download(sums)?]
+     h.download(sparse)?,h.download(words)?,h.download(partials)?,h.download(sums)?,water]
 }
 pub fn check_gpu() needs { CudaApi, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
     let cpu = engine("cpu",3)?
     let gpu = engine("cuda",3)?
     defer gpu.close()
-    let table = depth_table()?
+    let table = sea_table()?
     let a = diagnostics(cpu,table)?
     let b = diagnostics(gpu,table)?
     say("CUDA cutoff sample and selection words match the dense score map")
-    let names: Vec<str> = ["tile","correlation","gather","pair scores","terrain","sparse","selection bits","products","reduction"]
+    let names: Vec<str> = ["tile","correlation","gather","pair scores","terrain","sparse","selection bits","products","reduction","sea level"]
     for i in 0u64..a.len() {
         let peak = 0.0f32
         let sum = 0.0f64

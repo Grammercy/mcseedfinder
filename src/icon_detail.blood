@@ -29,7 +29,7 @@ pub fn grade_icon(f: Frame,mask: [u8],width: u64,target: [f32],refmap: CoastRefe
     IconGrade { frame:place(f),score:icon_value(marks,s),marks,shore:s,ocean:picture.ocean,full }
 }
 
-pub fn detailed_icons(o: Options,picks: [IconPick]) -> Vec<IconPick>
+pub fn detailed_icons(o: Options,picks: [IconPick],sea: bool) -> Vec<IconPick>
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
     let t=load_target(o.mask)?
     let earth=is_earth(t)
@@ -37,7 +37,7 @@ pub fn detailed_icons(o: Options,picks: [IconPick]) -> Vec<IconPick>
     let target=resize(t.land,CANVAS,COAST_WIDTH)
     let h=engine(o.device,o.threads)?
     defer h.close()
-    let table=h.upload(depth_table()?)?
+    let table=preview_table(h,sea)?
     defer h.release(table)
     let b=noise_basis()
     let first=0u64
@@ -46,7 +46,7 @@ pub fn detailed_icons(o: Options,picks: [IconPick]) -> Vec<IconPick>
     while first<picks.len() {
         let end=std.num.min(first+96,picks.len())
         let rows=[picks[i].frame for i in first..end]
-        let values=sketches(h,b,table,rows,COAST_WIDTH,COAST_WIDTH/2,COAST_WIDTH)?
+        let values=preview_locations(h,b,table,rows,COAST_WIDTH,sea)?
         let n=COAST_WIDTH*COAST_WIDTH/2
         for i in 0u64..rows.len() {
             let offset=i*n
