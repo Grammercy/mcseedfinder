@@ -4,7 +4,10 @@ namespace earthfinder;
 // Sampling at 32-block intervals costs sixteen values per map. Four
 // adjacent maps then fit in one word and three rows describe the wall.
 @derive(Copy)
-pub struct PanelCode { pub a: u64,pub b: u64,pub c: u64,pub area: u64 }
+pub struct PanelCode {
+    pub a: u64,pub b: u64,pub c: u64,pub area: u64
+    pub strokes: [u64;3] = [0u64;3]
+}
 
 @inline(always) @overflow(wrap)
 pub fn panel_code(a: u64,b: u64,c: u64) -> PanelCode {
@@ -23,6 +26,42 @@ pub fn panel_target(src: [u8]) -> PanelCode {
         }
     }
     panel_code(words[0],words[1],words[2])
+}
+
+// A thin feature can leave fewer than eight of a cell's sixteen samples
+// on its side of the coast. Keep the line when it crosses the center.
+@overflow(wrap)
+pub fn panel_silhouette(src: [u8],guide: FilmMask) -> PanelCode {
+    let t=panel_target(src)
+    let bits=[t.a,t.b,t.c]
+    let marked=[0u64;3]
+    for y in 0u64..12 {
+        for x in 0u64..16 {
+            let count=0u64
+            let land=0u64
+            let center=false
+            for j in 0u64..4 {
+                let row=4*y+j
+                let run=(guide.details[row]>>(4*x))&15
+                count+=run.popcount()
+                land+=(run&(guide.land[row]>>(4*x))).popcount()
+                if (j==1 || j==2) && run&6!=0 { center=true }
+            }
+            if !center || count<4 || (land*3>count && land*3<count*2) { continue }
+            let mask=1u64<<(16*(x/4)+4*(y%4)+x%4)
+            marked[y/4]|=mask
+            if land*2>count { bits[y/4]|=mask }
+            else { bits[y/4]&=~mask }
+        }
+    }
+    let result=panel_code(bits[0],bits[1],bits[2])
+    result.strokes=marked
+    result
+}
+
+@inline(always)
+pub fn PanelCode.stroke_error(v: PanelCode,w: PanelCode) -> u64 {
+    2*(((v.a^w.a)&v.strokes[0]).popcount()+((v.b^w.b)&v.strokes[1]).popcount()+((v.c^w.c)&v.strokes[2]).popcount())
 }
 
 @derive(Copy,std.Json)
@@ -119,6 +158,9 @@ pub fn survey_panels(targets: [PanelCode],map: [f32],f: Frame,mut best: Vec<Vec<
             for i in bins[key] {
                 if blank && targets[i].area!=code.area { continue }
                 let score=targets[i].error(code)
+                if score>=limit[i] { continue }
+                // The extra cost cannot lower the occupancy bound.
+                score+=targets[i].stroke_error(code)
                 if score>=limit[i] { continue }
                 let v=PanelHit { x:f.west()+128*(x-1).to_i64(),z:f.north()+128*y.to_i64()-64,error:score }
                 keep_panel(mut best[i],v)

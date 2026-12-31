@@ -141,7 +141,7 @@ earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [-
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
 earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
 earthfinder coasts SURVEY ... [--out FILE.json]
-earthfinder film-cast GUIDE.gray FRAMES.txt FIRST_SEED SEEDS REGIONS SHOTS.tsv
+earthfinder film-cast GUIDE.gray FRAMES.txt FIRST_SEED SEEDS REGIONS SHOTS.tsv [SPARES.csv]
 earthfinder film-refine GUIDE.gray CANDIDATES.txt OUT_DIR
 earthfinder film-keys GUIDE.gray COUNT POSES.gray
 earthfinder film-search GUIDE.gray SEED START REGIONS KEEP OUT.json

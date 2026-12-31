@@ -50,7 +50,13 @@ pub fn cast_shortlist(pools: [Vec<Vec<PanelHit>>],count: u64,first: i64,choices:
     for i in 0u64..count {
         let index=[j for j in 0u64..seeds]
         index.sort_by(|a: u64,b: u64| -> std.Ordering { descending(cost[i*seeds+b],cost[i*seeds+a]) })
-        for k in 0u64..std.num.min(seeds,choices) { chosen[i*seeds+index[k]]=true }
+        let used=[0u64;2]
+        for j in index {
+            let side=j%2
+            if used[side]>=(choices+1-side)/2 { continue }
+            chosen[i*seeds+j]=true
+            used[side]+=1
+        }
         chosen[i*seeds+safe[i]]=true
     }
     let slots: Vec<CastSlot> = []
@@ -103,8 +109,43 @@ pub fn cast_ids(text: str,n: u64) -> Vec<u64> fails { Problem } {
     ids
 }
 
+// Keep only worlds unused by the assignment. The same spare seed can
+// suit several poses. A later pass can decide which pose needs it most.
+priv fn cast_spares(ids: [u64],seeds: u64,slots: [CastSlot],wins: [u64],cost: [f32],chosen: [u64]) -> str {
+    let taken=Vec.filled(seeds,false)
+    for k in chosen { taken[k]=true }
+    let csv="frame,seed,x,z,fit,assigned_fit\n"
+    for i in 0u64..ids.len() {
+        let initial=1.0f32-cost[i*seeds+chosen[i]]
+        for k in 0u64..seeds {
+            let cell=i*seeds+k
+            if taken[k] || wins[cell]>=slots.len() { continue }
+            let f=slots[wins[cell]].frame
+            let fit=1.0f32-cost[cell]
+            csv.push("${ids[i]},${f.seed},${f.x},${f.z},$fit,$initial\n")
+        }
+    }
+    csv
+}
+
+test "spare candidates exclude every assigned seed and unscored pose" {
+    let slots: Vec<CastSlot> = []
+    for j in 0u64..8 {
+        let frame=Frame { seed:7+(j%4).to_i64(),x:64,z:128,width:768 }
+        slots.push(CastSlot { shot:j/4,cell:j,frame })
+    }
+    let which=[0u64,1,2,8,4,5,6,7]
+    let csv=cast_spares([20u64,30],4,slots,which,Vec.filled(8,0.25f32),[0u64,2])
+    let rows=std.text.lines(csv.trim())
+    assert rows.len()==4
+    assert rows[1]=="20,8,64,128,0.75,0.75"
+    assert rows[2]=="30,8,64,128,0.75,0.75"
+    assert rows[3]=="30,10,64,128,0.75,0.75"
+}
+
 pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Env,CudaApi,std.tasks.Tasks } fails { Problem } {
-    if args.len()!=6 { fail Problem { message:"Use film-cast GUIDE.gray FRAMES.txt FIRST_SEED SEEDS REGIONS SHOTS.tsv" } }
+    if args.len()<6 || args.len()>7 { fail Problem { message:"Use film-cast GUIDE.gray FRAMES.txt FIRST_SEED SEEDS REGIONS SHOTS.tsv [SPARES.csv]" } }
+    if args.len()==7 && args[6]==args[5] { fail Problem { message:"Use different files for the job list and spare worlds" } }
     let data=read_file(args[0])?
     let ids=cast_ids(read_text(args[1])?,guide_count(data)?)?
     let n=ids.len()
@@ -114,8 +155,10 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
     if seeds<n || seeds>512 || regions<1 || regions>65536 || base>9223372036854775807-(seeds-1).to_i64() {
         fail Problem { message:"Provide an in-range batch with at least one seed per frame, up to 512 seeds and 65,536 regions" }
     }
-    let targets=[panel_target(data.view_range(i*3072,(i+1)*3072)) for i in ids]
     let guides=[film_target(data.view_range(i*3072,(i+1)*3072)) for i in ids]
+    let solid=[panel_target(data.view_range(i*3072,(i+1)*3072)) for i in ids]
+    let targets=[panel_silhouette(data.view_range(ids[i]*3072,(ids[i]+1)*3072),guides[i]) for i in 0u64..n]
+    let ordinary=[panel_limits(t) for t in solid]
     let bounds=[panel_limits(t) for t in targets]
     let initial: Vec<Vec<u64>> = []
     for _ in 0u64..4096 { initial.push([i for i in 0u64..n]) }
@@ -127,8 +170,18 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
     let start=std.sys.Clock.now()
     let pools: Vec<Vec<Vec<PanelHit>>> = []
     for s in 0u64..seeds {
-        let v=cast_pool(h,b,table,base+s.to_i64(),regions,targets,bounds,initial,16)?
+        // A body and a thin extension can occupy the same low-resolution
+        // cell. Divide the worlds between the two readings of the guide.
+        let v=if s%2==0 && seeds>1 {
+            cast_pool(h,b,table,base+s.to_i64(),regions,solid,ordinary,initial,16)?
+        } else {
+            cast_pool(h,b,table,base+s.to_i64(),regions,targets,bounds,initial,16)?
+        }
         pools.push(move v)
+        if seeds>=96 && (s+1)%32==0 {
+            let ms=(std.sys.Clock.now()-start)/1000000
+            say("${s+1} of $seeds worlds searched in $ms ms")
+        }
     }
     let elapsed=(std.sys.Clock.now()-start)/1000000
     let walls=regions*7750*seeds
@@ -147,6 +200,7 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
         sum+=1.0f32-cost[cell]
         out.push("${ids[i]}\t${f.seed}\t${f.x}\t${f.z}\n")
     }
+    if args.len()==7 { atomic_text(args[6],cast_spares(ids,seeds,slots,wins,cost,chosen))? }
     atomic_text(args[5],out)?
     say("${slots.len()} probes, $n distinct seeds, mean estimated score ${sum/n.to_f32()}, ${(std.sys.Clock.now()-start)/1000000} ms overall")
 }
@@ -155,4 +209,15 @@ test "a cast cannot ask for two copies of the same frame" {
     assert cast_ids("7\n0\n3",8)?.eq([7u64,0,3])
     assert (try cast_ids("0 1 0",6)).is_err()
     assert (try cast_ids("1 2 3",3)).is_err()
+}
+
+test "stroke penalties cannot push every thin candidate out of the shortlist" {
+    let pools: Vec<Vec<Vec<PanelHit>>> = []
+    for error in [1u64,11,2,12,3,13] {
+        pools.push([[PanelHit { x:64,z:0,error }]])
+    }
+    let hits=cast_shortlist(pools,1,100,4)?
+    assert [hit.frame.seed for hit in hits].eq([100i64,101,102,103])
+    let one=cast_shortlist(pools[0..1],1,100,4)?
+    assert one.len()==1 && one[0].frame.seed==100
 }

@@ -104,6 +104,21 @@ test "the match gives thin features credit and distinguishes an empty view from 
     assert panel_grade(desired,all).detail<0.5
     assert panel_grade(all,none).accuracy==0.0 && panel_grade(none,none).score>0.99
 }
+test "one-cell lines survive the coarse search in both polarities" {
+    for bg in [0u8,255u8] {
+        let img=Vec.filled(3072,bg)
+        for x in 8u64..56 { img[21*64+x]=255-bg }
+        let guide=film_target(img)
+        let coarse=panel_target(img)
+        let marked=panel_silhouette(img,guide)
+        assert marked.area==if bg==0 {12u64} else {180u64}
+        assert marked.stroke_error(coarse)==24 && marked.stroke_error(marked)==0
+        let flat=film_target(Vec.filled(3072,bg))
+        assert missing_strokes(guide,guide)==0.0
+        assert missing_strokes(guide,flat)>0.2
+    }
+}
+
 test "a hole through a solid silhouette costs more than a rough bank" {
     let source=Vec.filled(48,0x0000ffffffff0000u64)
     let gap=source.clone()

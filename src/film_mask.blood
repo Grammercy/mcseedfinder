@@ -109,8 +109,21 @@ pub fn film_interior(t: FilmMask,w: FilmMask) -> f32 {
     1.0f32-a.max(b)
 }
 
+// Matching the right color on a narrow feature is only useful when
+// a coast is nearby. A broad land mass could otherwise cover every line.
+@overflow(wrap)
+pub fn missing_strokes(t: FilmMask,w: FilmMask) -> f32 {
+    let hits=0u64
+    for j in 0u64..48 {
+        let same=~(t.land[j]^w.land[j])
+        hits+=(t.details[j]&same&(w.band[j]|w.details[j])).popcount()
+    }
+    (t.weight-hits).to_f32()/(t.weight+24).to_f32()
+}
+
 pub fn film_fit(t: FilmMask,w: FilmMask,grade: PanelScore) -> f32 {
-    0.70f32*grade.score+0.13f32*grade.edge+0.17f32*film_interior(t,w)
+    let shape=0.70f32*grade.score+0.13f32*grade.edge+0.17f32*film_interior(t,w)
+    (shape-0.075f32*missing_strokes(t,w)).max(0.0)
 }
 
 @overflow(wrap)

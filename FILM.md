@@ -93,6 +93,8 @@ bash verify/film-video.sh "$d/unique" "$d/unique.mp4"
 
 `film-cast` compares all selected poses against the same landscape samples. The three numbers after the frame list are the first seed, seed count and regions per seed. In the example, seeds 49001 through 49012 compete for eight frames. The solver minimizes the total cost of the assignment. If two frames prefer the same world, it considers the alternatives for both before giving the seed to one.
 
+At the first pass, a narrow arm or gap can fall between samples. The search splits the seeds into two groups. One group follows the majority color in each cell. The other keeps thin lines that cross the center of a cell. Both groups contribute candidates for the finer pass, which checks for a shoreline alongside each line.
+
 Each job contains the zero-based frame index, seed, center X and center Z. Java starts a fresh world for each row, checks the seed and all twelve map centers and releases the temporary world after capture. The map files stay in the output folder.
 
 For longer films, use groups of up to 256 frames. Give each group a separate range of seeds. A group can include frames from different scenes. Assemble the list of wall folders in playback order, one per source frame. `film-sequence` rejects missing or extra walls and repeated seeds across groups. It keeps the given order. Use `film-compose` only when holding shots or repeating seeds is acceptable.
@@ -112,6 +114,10 @@ while read -r frame; do printf '%s/worlds/%s\n' "$d" "$frame"; done < "$d/frames
 The solver matches whole walls to frames. It checks both sides of the coastline and measures how much of each solid region survives away from the boundary. It then tries nearby swaps to reduce flicker in areas where the guide holds still. A frame can lose at most 0.012 of its original shape score. Each selected world still appears just once.
 
 Open `choice/selection.csv` to compare the old and new scores. The `chosen` column points to a one-based line in the candidate list. The edge score measures how often boundaries agree within one cell of the 64 × 48 grid. Accuracy counts every cell, so it can be high even when a small subject disappears.
+
+Optional spare worlds help when a tree line or a frozen lake changes the shape in the actual maps. Add a seventh argument such as `"$d/spares.csv"` to `film-cast`. The table lists the best surviving center for each scored frame and unused seed. `fit` and `assigned_fit` are estimates for the spare and original location. Compare the actual captures before deciding which ones to replace.
+
+To try a spare, copy the first four fields to a new tab-separated job list and run `film-seeds` in a fresh directory. Use each frame number and each seed at most once in that list. Append the new capture paths after the original set for `film-refine`.
 
 ## Inspect the maps offline
 

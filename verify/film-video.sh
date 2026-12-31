@@ -25,7 +25,7 @@ filter+="scale=1024:768:flags=neighbor,setsar=1,ass=labels.ass,format=yuv420p[vi
   ffmpeg -hide_banner -nostdin -v error -n -f rawvideo -pix_fmt rgb24 -video_size 512x384 \
     -framerate "$fps" -i pipe:0 "${source_args[@]}" -filter_complex_threads 1 \
     -filter_complex "$filter" -map '[video]' -frames:v "$count" -an -map_metadata -1 -threads:v 2 -g "$((fps * 2))" \
-    -c:v libx264 -crf 15 -preset veryfast -movflags +faststart "$output"
+    -c:v libx264 -crf 17 -preset medium -movflags +faststart "$output"
 )
 frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of csv=p=0 "$output")
 if [[ $frames != "$count" ]]; then
