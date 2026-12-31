@@ -66,6 +66,14 @@ The solver pairs compatible peaks and reads Minecraft's Overworld offset spline 
 
 The CPU implementation uses Blood tasks and SIMD. It caches each axis's fractional coordinates and groups rows that use the same gradients. The NVIDIA backend compiles [the shared work items](src/field.blood) through Blood's LLVM output and the NVPTX backend. [The adapter](src/ptx.blood) binds thread indices, lengths, and device traps. [The runtime](src/driver.blood) loads the driver dynamically.
 
+## Reuse terrain across nine centers
+
+[`--sweep`](src/sweep.blood) checks the original center and the eight centers one cell away. In the fast Earth search, the first terrain estimate covers 26 × 13 cells. Each of the nine views reads a 22 × 11 rectangle from this estimate. That takes 338 terrain samples per location. Estimating the nine rectangles separately would take 2,178.
+
+The [scoring kernel](src/field.blood) reads the rows at the pitch of the larger image. It stops coastline comparisons at the edge of each rectangle so land outside a view cannot affect that view's edge score. Equal scores keep the original center. The fast search carries up to 148 distinct centers into the next step by default. It tries the original width and two alternatives, 6.5% wider and 6.5% narrower. The strongest 68 proceed to the usual refinement at 32 cells across.
+
+For a custom PNG, the sweep reads 24 × 12 rectangles from a 28 × 14 estimate. It keeps up to 128 centers for the width check. The default patch fraction is 0.00078 and the beam is 1,512. Explicit values of `--fraction` and `--beam` take precedence.
+
 ## Choose seeds from offsets
 
 [The signature](src/signature.blood) describes how the octave offsets line up before the solver constructs a tile. `plan` evaluates these signatures in a deterministic pool. The pool size counts inexpensive offset evaluations. Only the selected seeds advance to the inverse search.

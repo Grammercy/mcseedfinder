@@ -71,6 +71,24 @@ Each hunt selected 24 seeds from 8,192 signatures and used two CPU threads. The 
 
 In `bench --stages`, correlation now includes the cutoff and mask generation. The peaks stage measures the transfer, unpacking and grouping of positions. Compare the sum of those two stages across versions.
 
+## Moving the center
+
+The [position sweep](METHOD.md#reuse-terrain-across-nine-centers) cut mean search time for the [heart and ring](results/blood/measurements/sweep-shapes.tsv) from **353 to 250 ms** on CUDA. The sweep was faster in all 72 comparisons. Mean sampled land overlap changed from 70.33% to 70.53%. The estimated difference was +0.20 percentage points with an approximate 95% interval of −0.52 to +0.91. These percentages describe the two custom masks only.
+
+I tried both masks on the same 36 seeds. Sixteen used grid 18 and width 14, the other 20 used grid 16 and width 16. I alternated which method ran first, asked for six results and timed the search after setup. Java sampled 462,360 base terrain columns in 127 distinct windows. Each window used a stride of 16 blocks. I grouped the paired differences by seed for the interval because each seed contributed two shapes.
+
+For Earth, four [paired runs](results/blood/measurements/sweep-time.tsv) took 163.13 seconds with a beam of 304 and 154.23 seconds with `--sweep` and its default beam of 148. Each run used `--quadratic --grid 16 --columns 16 --fraction 0.00087 --ice 0.009 --limit 24` with two CPU threads and CUDA. Each process had a CPU quota of 14% of one core. The comparison includes the change in beam size.
+
+The runs selected the same 512 seeds. I compared the top [coastline previews and Java samples](results/blood/measurements/sweep-earth.tsv) for each seed. After rounding centers to four blocks and widths to 64, 96 pairs shared the same window. I counted those differences as zero. Java sampled 3,848,168 base terrain columns across the other 416 pairs at a stride of 16. The coastline rank changed by +0.37 percentage points on average, with an approximate 95% interval of −0.03 to +0.77. Sampled land overlap changed by +0.08 points, with an interval of −0.19 to +0.34. Neither measurement establishes a consistent improvement in shape.
+
+## Waiting for CUDA
+
+I compared the driver's default scheduling with blocking synchronization in [six pairs of runs](results/blood/measurements/gpu-wait.tsv). Each pair used the same 64 seeds, with the order reversed on alternate runs. All 384 sets of checkpoints, the selected jobs, the observations and the leaderboards matched byte for byte.
+
+The host spent **21.34 CPU seconds** on the blocking runs and **29.42 CPU seconds** under the default policy. Elapsed time fell from 210.20 to 153.22 seconds in total. These runs shared an RTX 2070 and each had a CPU quota of 14% of one core. The time saved depends on how much CPU time the host can use while the GPU is busy.
+
+Both runs used `hunt --device cuda --threads 2 --sweep --quadratic --grid 17 --columns 14 16 --fraction 0.00087 --ice 0.009 --limit 24`. The timing file includes the pool, start index, wall time and CPU time for each process.
+
 ## Changes I left out
 
 A GPU memory pool increased the median time of a complete calibrated search from 84.84 to 85.36 ms across 40 runs per build. The ranges were 55.31 to 181.18 ms and 53.79 to 187.44 ms. I kept the simpler allocator. Two variants that processed more filter taps per loop also failed to show a repeatable reduction in the total time.

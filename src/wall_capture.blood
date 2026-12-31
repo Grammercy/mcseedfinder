@@ -46,7 +46,7 @@ pub fn wall_options(mask: [u8],f: Frame,t: Target,fit_wall: bool) -> Vec<IconGra
             for x in 0u64..=(2*(rows-h)) {
                 let crop=Crop { x:x*128,z:z*128,width,iou:0.0 }
                 let land=sampled_crop(mask,f.width,crop,CANVAS)
-                candidates.push(grade_icon(crop.frame(f),land,CANVAS,t.land,refmap))
+                candidates.push(grade_frame(crop.frame(f),land,CANVAS,t.land,refmap,is_earth(t)))
             }
         }
     }
@@ -129,15 +129,16 @@ pub fn wall_capture(args: [str])
         else { rest.push(key.clone()) }
     }
     let o=options(rest)?
-    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some() && !exact) ||
+    if o.out.is_empty() || (!root.is_empty() && o.frame.is_some() && !exact) ||
         (fit_window && (fit_wall || pick!=1)) || (exact && (fit_wall || fit_window || pick!=1)) {
-        fail Problem { message:"Use wall-capture (--frame X Z WIDTH | --window X Z WIDTH | --from RAW_DIR) --out DIR [--world]" }
+        fail Problem { message:"Use wall-capture [MASK] (--frame X Z WIDTH | --window X Z WIDTH | --from RAW_DIR) --out DIR [--world]" }
     }
     if radius is .Some(r) {
         if !exact || root.is_empty() || r>128 {
             fail Problem { message:"Use --refine-radius 0–128 with --from RAW_DIR and --window X Z WIDTH" }
         }
     }
+    let t=load_target(o.mask)?
     let dir=scratch(o.out)?
     defer discard(dir)
     let log=""
@@ -159,7 +160,6 @@ pub fn wall_capture(args: [str])
             fail Problem { message:"Generated map wall does not match the requested location" }
         }
     }
-    let t=Target.earth()?
     let land=map_silhouette(root,source.frame)?
     let choices: Vec<IconGrade> = []
     if exact || fit_window {
@@ -170,12 +170,14 @@ pub fn wall_capture(args: [str])
             let start=wall_crop(source.frame,request)?
             if radius is .Some(r) { fit_near(source.mask(),source.frame.width,t.land,start,r,o.threads)? }
             else { start }
+        } else if !is_earth(t) {
+            fit(land,source.frame.width,t.land,o.threads)?
         } else {
             let anchor=fit_map(land,source.frame.width,t,refs,o.threads)?
             fit_tile_edges(land,source.frame.width,anchor,t,refs[0])
         }
         let mask=sampled_crop(land,source.frame.width,crop,CANVAS)
-        choices.push(grade_icon(crop.frame(source.frame),mask,CANVAS,t.land,refs[0]))
+        choices.push(grade_frame(crop.frame(source.frame),mask,CANVAS,t.land,refs[0],is_earth(t)))
     } else { choices=wall_options(land,source.frame,t,fit_wall) }
     if pick==0 || pick>choices.len() { fail Problem { message:"Invalid wall number, choose 1 to ${choices.len()}" } }
     let f=choices[pick-1].frame.frame()?

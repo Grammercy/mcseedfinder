@@ -72,7 +72,7 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
     let explore=rapid && !rest.contains("--columns") && !rest.contains("--grid")
     if rapid {
         if !rest.contains("--columns") { single.columns=[16] }
-        if !rest.contains("--beam") { single.beam=255 }
+        if !rest.contains("--beam") { single.beam=if single.sweep { 148u64 } else { 255u64 } }
         if !rest.contains("--fraction") { single.fraction=0.00056 }
     }
     wall_sizes(single)?
@@ -140,6 +140,7 @@ priv struct RunConfig {
     start: u64, pool: u64, take: u64, bonus: f64, rapid: bool, fraction: f64, beam: u64
 }
 pub fn BatchOptions.checkpoint_format(b: BatchOptions) -> u64 {
+    if b.single.sweep { return 8 }
     if b.single.wall { return if b.rapid { 7u64 } else { 6u64 } }
     if b.quadratic { return 5 }
     if b.shorelines { return 4 }

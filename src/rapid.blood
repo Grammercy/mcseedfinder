@@ -98,13 +98,18 @@ pub fn rapid_proposals(r: Rapid,h: Engine,t: Target,m: Model,plan: Plan,v: Strat
             for pose in p.poses { combined.push(pose) }
             continue
         }
+        if r.search.sweep {
+            let shifted=advance_centers(h,t,r.search,m,p.poses)?
+            for pose in shifted { combined.push(pose) }
+            continue
+        }
         let scores=evaluate(r.search,h,t,m,p.poses,r.coarse[(w-8)/2],5,0.026,0.19)?
         for i in 0u64..scores.len() { p.poses[i].score=scores[i] }
         let improved=distinct(move p.poses,keep)
         for pose in improved { combined.push(pose) }
     }
     if r.search.wall { return combined }
-    distinct(move combined,keep*2)
+    distinct(move combined,if r.search.sweep { beam } else { keep*2 })
 }
 
 pub fn fast_search(mut r: Rapid,h: Engine,t: Target,seed: i64,plan: Plan,v: Strategy,bonus: f64,fraction: f64,beam: u64)
@@ -115,6 +120,7 @@ pub fn fast_search(mut r: Rapid,h: Engine,t: Target,seed: i64,plan: Plan,v: Stra
     let poses=rapid_proposals(r,h,t,m,plan,v,fraction,beam)?
     if poses.is_empty() { return [] }
     let improved=if r.search.wall { rank_walls(r.search,h,t,m,poses,beam)? }
+        else if r.search.sweep { finish_sweep(r.search,h,t,m,poses)? }
         else { refine(r.search,h,t,m,move poses)? }
     assess(r.search,h,t,r.target,m,improved,bonus)?
 }

@@ -29,6 +29,13 @@ pub fn grade_icon(f: Frame,mask: [u8],width: u64,target: [f32],refmap: CoastRefe
     IconGrade { frame:place(f),score:icon_value(marks,s),marks,shore:s,ocean:picture.ocean,full }
 }
 
+// Use the same target and weights for a search preview and its filled maps.
+priv fn grade_frame(f: Frame,mask: [u8],width: u64,target: [f32],refmap: CoastReference,earth: bool) -> IconGrade {
+    let row=grade_icon(f,mask,width,target,refmap)
+    if !earth { row.score=0.68*row.shore.outline+0.24*row.shore.clear_water+0.08*row.full }
+    row
+}
+
 pub fn detailed_icons(o: Options,picks: [IconPick],sea: bool) -> Vec<IconPick>
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
     let t=load_target(o.mask)?
@@ -51,9 +58,7 @@ pub fn detailed_icons(o: Options,picks: [IconPick],sea: bool) -> Vec<IconPick>
         for i in 0u64..rows.len() {
             let offset=i*n
             let mask=[if values[offset+j]>=0.5 { 255u8 } else { 0u8 } for j in 0u64..n]
-            let row=grade_icon(rows[i],mask,COAST_WIDTH,target,refmap)
-            if !earth { row.score=0.68*row.shore.outline+0.24*row.shore.clear_water+0.08*row.full }
-            results.push(move row)
+            results.push(grade_frame(rows[i],mask,COAST_WIDTH,target,refmap,earth))
         }
         first=end
         if first%960==0 || first==picks.len() {

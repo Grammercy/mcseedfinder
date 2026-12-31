@@ -4,9 +4,8 @@ pub fn run_search(o: Options,target: Target) -> Vec<Frame> needs { CudaApi,std.s
     let start=std.sys.Clock.now()
     let h=engine(o.device,o.threads)?
     defer h.close()
-    let s=prepare(h,target,o.grid,o.columns)?
+    let s=configured_search(h,target,o)?
     defer s.close(h)
-    s.wall=o.wall
     let m=h.model(s.basis,o.seed)?
     defer m.close(h)
     let found=search(s,h,target,m,o.limit,o.fraction,o.beam)?

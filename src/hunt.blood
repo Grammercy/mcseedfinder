@@ -91,9 +91,9 @@ priv fn run_hunt(b: BatchOptions,t: Target,plan: [Job],cache: str,root: str) -> 
     if b.rapid {
         fast.push(rapid(h,t,b.shorelines,b.quadratic)?)
         fast[0].search.wall=o.wall
+        fast[0].search.sweep=o.sweep
     } else {
-        ordinary.push(prepare(h,t,o.grid,o.columns)?)
-        ordinary[0].wall=o.wall
+        ordinary.push(configured_search(h,t,o)?)
     }
     let n=0u64
     let during=std.sys.Clock.now()

@@ -10,6 +10,7 @@ pub struct Options {
     pub verify: u64 = 0
     pub world: bool = false
     pub wall: bool = false
+    pub sweep: bool = false
     pub out: str = ""
     pub threads: u64 = 6
     pub fraction: f64 = 0.00053
@@ -38,6 +39,8 @@ pub fn search_options(args: [str]) -> Options fails { Problem } {
 }
 priv fn parse_options(args: [str],searching: bool) -> Options fails { Problem } {
     let opt=Options {}
+    let explicit_beam=false
+    let explicit_fraction=false
     let i=0u64
     while i<args.len() {
         let key=args[i]
@@ -50,13 +53,18 @@ priv fn parse_options(args: [str],searching: bool) -> Options fails { Problem } 
             "--grid" => { opt.grid=arg_u64(next_arg(args,mut i)?)? },
             "--limit" => { opt.limit=arg_u64(next_arg(args,mut i)?)? },
             "--verify" => { opt.verify=arg_u64(next_arg(args,mut i)?)? },
+            "--sweep" => {
+                if !searching { fail Problem { message:"This command does not search for a position" } }
+                opt.sweep=true
+            },
             "--wall" => {
                 if !searching { fail Problem { message:"This command does not search for map walls" } }
                 opt.wall=true
             },
             "--world" => { opt.world=true },
-            "--beam" => { opt.beam=arg_u64(next_arg(args,mut i)?)? },
+            "--beam" => { explicit_beam=true; opt.beam=arg_u64(next_arg(args,mut i)?)? },
             "--fraction" => {
+                explicit_fraction=true
                 let p=next_arg(args,mut i)?
                 opt.fraction=std.num.parse_f64(p) catch { _ => fail Problem { message:"Invalid patch fraction $p" } }
             },
@@ -84,6 +92,13 @@ priv fn parse_options(args: [str],searching: bool) -> Options fails { Problem } 
                 opt.mask=key.clone()
             },
         }
+    }
+    if opt.sweep && (opt.wall || opt.frame.is_some()) {
+        fail Problem { message:"A sweep needs a movable center. Omit --wall and --frame." }
+    }
+    if opt.sweep && !opt.mask.is_empty() {
+        if !explicit_beam { opt.beam=1512 }
+        if !explicit_fraction { opt.fraction=0.00078 }
     }
     if opt.columns.is_empty() { opt.columns=[14,18,22] }
     for w in opt.columns {
@@ -113,23 +128,23 @@ pub fn usage() -> str {
 Search one signed 64-bit seed
 earthfinder [MASK] [--seed N] [--device auto|cpu|cuda] [--out DIR]
             [--grid M] [--columns W ...] [--threads N] [--limit N]
-            [--verify N] [--world] [--wall] [--fraction P] [--beam N]
+            [--verify N] [--world] [--wall|--sweep] [--fraction P] [--beam N]
 earthfinder [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
 
 Search selected offsets
 earthfinder plan [MASK] [--pool N --take N --start N --rounds N]
-earthfinder hunt [MASK] --out DIR [--wall] [--resume] [--ice WEIGHT] [--shorelines|--quadratic|--thorough]
+earthfinder hunt [MASK] --out DIR [--wall|--sweep] [--resume] [--ice WEIGHT] [--shorelines|--quadratic|--thorough]
             [--model MODEL.npz|analytic] [--pool N --take N --start N --rounds N]
             [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|cuda]
-earthfinder adapt --out DIR --cycles N [--wall] [--shorelines|--quadratic] [--take N --rounds N --start N --resume]
+earthfinder adapt --out DIR --cycles N [--wall|--sweep] [--shorelines|--quadratic] [--take N --rounds N --start N --resume]
 earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [--probe N]
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
 earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
 earthfinder coasts SURVEY ... [--out FILE.json]
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
-earthfinder wall-capture --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]
-earthfinder wall-capture (--seed N | --from DIR) --window X Z WIDTH --out DIR
-earthfinder wall-capture --from DIR --window X Z WIDTH --refine-radius N --out DIR
+earthfinder wall-capture [MASK] --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]
+earthfinder wall-capture [MASK] (--seed N | --from DIR) --window X Z WIDTH --out DIR
+earthfinder wall-capture [MASK] --from DIR --window X Z WIDTH --refine-radius N --out DIR
 earthfinder wall-save SURVEY [--threads N]
 earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]

@@ -476,16 +476,21 @@ pub fn k_bits(i: u64, start: u64, mut out: [f32], cfg: [f32], scores: [f32], cut
 
 @inline(always) @overflow(wrap)
 pub fn ray_energy(a: [f32],base: u64,p: u64,w: u64,d: u64,size: u64) -> f32 {
-    let v=a[base+p]
-    let dx=if p%w+d<w { a[base+p+d]-v } else { 0.0f32 }
-    let dz=if p+d*w<size { a[base+p+d*w]-v } else { 0.0f32 }
+    window_energy(a,base+p,p,w,w,d,size)
+}
+
+@inline(always) @overflow(wrap)
+priv fn window_energy(a: [f32],index: u64,p: u64,w: u64,pitch: u64,d: u64,size: u64) -> f32 {
+    let v=a[index]
+    let dx=if p%w+d<w { a[index+d]-v } else { 0.0f32 }
+    let dz=if p+d*w<size { a[index+d*pitch]-v } else { 0.0f32 }
     dx*dx+dz*dz
 }
 
 // One warp per dot product. Split the independent partial sums to keep the portable
 // CPU implementation and generated GPU module on the same reduction order.
 @inline(always) @overflow(wrap)
-pub fn k_product(i: u64, start: u64, mut out: [f32], cfg: [f32], pictures: [f32], fields: [f32]) {
+pub fn k_window_product(i: u64, start: u64, mut out: [f32], cfg: [f32], pictures: [f32], fields: [f32]) {
     let size = cfg[0].to_u64()
     let n = cfg[1].to_u64()
     let k = i/32
@@ -493,7 +498,21 @@ pub fn k_product(i: u64, start: u64, mut out: [f32], cfg: [f32], pictures: [f32]
     let right = k%n*size
     let p = i%32
     let sum = 0.0f32
-    if cfg.len()>2 && k%n==n-1 {
+    if cfg.len()==5 {
+        // Nine crops share one field with a two-cell horizontal border
+        // and a one-cell vertical border. Keep the same partial sums.
+        let w=cfg[2].to_u64()
+        let pitch=cfg[4].to_u64()
+        let image=k/n
+        let origin=(image/9)*(pitch*pitch/2)+(image%9)/3*pitch+image%3+1
+        while p<size {
+            let index=origin+(p/w)*pitch+p%w
+            let v=if k%n==n-1 && cfg[3]>0.0 { window_energy(pictures,index,p,w,pitch,cfg[3].to_u64(),size) }
+                else { pictures[index] }
+            sum+=v*fields[right+p]
+            p+=32
+        }
+    } else if cfg.len()>2 && k%n==n-1 {
         let w=cfg[2].to_u64()
         let span=cfg[3].to_u64()
         while p<size {

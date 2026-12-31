@@ -157,3 +157,21 @@ test "map wall preserves Mojang colors, row order and the 127 to 128 seam" {
     cells[16383]=3
     assert (try place_tile(mut img,0,cells,p)).is_err()
 }
+
+test "whole map picks for a PNG use its coasts and clear water" {
+    provide { std.sys.Host } {
+        let shape=load_target("data/heart.png")?
+        let f=Frame { seed:709,x: -64,z: -64,width:1024 }
+        let land=[if p>=0.5 { 255u8 } else { 0u8 } for p in shape.land]
+        let picks=wall_options(land,f,shape,true)
+        assert picks.len()==7
+        let best=picks[0]
+        assert best.frame.x==f.x && best.frame.z==f.z && best.frame.width==1024
+        assert best.full==1.0
+        let expected=0.68*best.shore.outline+0.24*best.shore.clear_water+0.08*best.full
+        assert best.score==expected && picks[1].score<best.score
+        let earth=Target.earth()?
+        let rows=wall_options(land,f,earth,false)
+        assert rows.len()==1 && rows[0].score==icon_value(rows[0].marks,rows[0].shore)
+    }
+}

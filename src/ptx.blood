@@ -7,7 +7,7 @@ pub fn Kernel.name(op: Kernel) -> str {
     match op {
         .Expand => "k_expand", .Tile => "k_tile", .Score => "k_strip",
         .Gather => "k_gather", .Pairs => "k_pairs", .Sample => "k_sample",
-        .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_product",
+        .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_window_product",
         .Reduce => "k_reduce", .Sketch => "k_sketch", .Mark => "k_mark",
         .Probe => "k_probe", .Patch => "k_patch", .Quadratic => "k_quadratic", .Sea => "k_sea",
     }

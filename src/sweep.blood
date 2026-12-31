@@ -1,0 +1,55 @@
+namespace earthfinder;
+
+priv fn sweep_scores(h: Engine,t: Target,f: Fields,pictures: Buffer)
+    -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let counts=measurements_for_windows(h,f,pictures,true)?
+    if f.edge_span>0 { coast_scores(t,f,counts) } else { shape_scores(t,f,counts) }
+}
+
+priv fn shift_pose(p: Pose,choice: u64,width: u64,score: f32) -> Pose {
+    let delta=p.width/width.to_f32()
+    Pose { x:p.x+((choice%3).to_f32()-1.0)*delta,z:p.z+((choice/3).to_f32()-1.0)*delta,width:p.width,score }
+}
+
+priv fn advance_centers(h: Engine,t: Target,s: Search,m: Model,poses: [Pose])
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    if poses.is_empty() { return [] }
+    let step=s.stages[0]
+    let span=step.width+4
+    let expanded: Vec<Pose> = Vec.with_capacity(poses.len())
+    for p in poses {
+        expanded.push(Pose { x:p.x,z:p.z,width:p.width*span.to_f32()/step.width.to_f32(),score:p.score })
+    }
+    let field=images(s,h,m,expanded,span,step.layers,step.smoothing,0.14,s.climate)?
+    defer h.release(field)
+    let scores=sweep_scores(h,t,s.fields[0],field)?
+    let choices: Vec<Pose> = Vec.with_capacity(poses.len())
+    for j in 0u64..poses.len() {
+        let best=j*9+4
+        for k in (j*9)..(j*9+9) { if scores[k]>scores[best] { best=k } }
+        choices.push(shift_pose(poses[j],best%9,step.width,scores[best]))
+    }
+    choices
+}
+
+priv fn finish_sweep(s: Search,h: Engine,t: Target,m: Model,poses: [Pose])
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let step=s.stages[0]
+    let alternatives: Vec<Pose> = Vec.with_capacity(poses.len()*3)
+    for p in poses {
+        for scale in [1.0f32,0.935,1.065] {
+            alternatives.push(Pose { x:p.x,z:p.z,width:p.width*scale,score:p.score })
+        }
+    }
+    let scores=evaluate(s,h,t,m,alternatives,s.fields[0],step.layers,step.smoothing,0.14)?
+    let improved: Vec<Pose> = Vec.with_capacity(poses.len())
+    for j in 0u64..poses.len() {
+        let best=j*3
+        for k in (j*3+1)..(j*3+3) { if scores[k]>scores[best] { best=k } }
+        let p=alternatives[best]
+        p.score=scores[best]
+        improved.push(p)
+    }
+    let reshaped=distinct(move improved,step.keep)
+    refine_from(s,h,t,m,move reshaped,1)?
+}

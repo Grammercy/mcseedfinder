@@ -39,6 +39,17 @@ Open `estimate-1.png` in each output directory. Read the signed seed, coordinate
 
 For your own shape, pass a PNG with white land and a dark or transparent background. A 1024 × 512 image gives exact control over the target. Center the shape on a 2:1 canvas if its aspect ratio differs. The solver keeps north up. X increases to the right and Z increases down.
 
+## Try nine nearby centers
+
+A good coastline can fall between search points. Add `--sweep` to move the center by one cell in each direction before refining the width. Start with the heart or your own PNG. For Earth, use the same option with `hunt` or `adapt`.
+
+```bash
+build/earthfinder data/heart.png --seed 42 --sweep --out run/heart-sweep
+build/earthfinder hunt --quadratic --sweep --pool 4096 --take 12 --out run/earth-sweep
+```
+
+Use a fresh output directory. `--sweep` needs a movable center, so it cannot be combined with `--wall` or `--frame`. The [timing results](BENCHMARKS.md#moving-the-center) cover both custom shapes and Earth.
+
 ## Check the first choice
 
 ```bash
@@ -77,6 +88,16 @@ The finder surveys the requested blocks and fills each map that touches the view
 
 If you kept the raw output of `verify/run.sh surface-maps`, replace `--seed N` with `--from RAW_DIR`. You can try different windows inside that survey without generating any new chunks.
 
+To make a wall for your own shape, put the same PNG after `wall-capture` and after the survey directory in `audit`. This heart occupies part of a 10 × 5 wall.
+
+```bash
+build/earthfinder wall-capture data/heart.png --seed 25173695666161 --window -12056997 11122687 1088 --out run/heart-wall
+build/earthfinder audit run/heart-wall data/heart.png
+build/earthfinder wall-save run/heart-wall
+```
+
+The overlap score covers the requested window. The save and `maps/stitched.png` include the surrounding blocks on every complete tile.
+
 Use `--frame` to specify the edges of a complete 2:1 wall.
 
 ```bash
@@ -107,6 +128,8 @@ This finds X 6526100, Z −17895043 at a width of 1,288 blocks. Overlap rises fr
 To cover a survey with partial tiles at the edges, run `build/earthfinder map-wall run/best --out run/best/maps`. The command saves the complete grid and an exact crop called `window.png` when the two differ.
 
 ## Use an NVIDIA GPU
+
+Run `build/earthfinder gpu-build` again after updating the finder. The sweep needs the new scoring kernel.
 
 Install a compatible NVIDIA driver and LLVM 21 with the NVPTX backend. The GPU build uses `opt-21` and `llc-21`. Set `LLVM_SUFFIX` to an empty string if those tools have unversioned names.
 
@@ -139,7 +162,7 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. With `--wall`, the calibrated search uses format 7 and `--thorough` uses format 6. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. With `--wall`, the calibrated search uses format 7 and `--thorough` uses format 6. A sweep uses format 8. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
 
 ## Search whole maps
 

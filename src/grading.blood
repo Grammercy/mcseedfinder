@@ -64,10 +64,24 @@ pub fn agreement(t: Target,field: Fields,counts: [f32],base: u64) -> f32 {
 }
 
 pub fn project(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi, std.tasks.Tasks } fails { Problem } {
+    measurements_for_windows(h,f,pictures,false)?
+}
+
+priv fn measurements_for_windows(h: Engine,f: Fields,pictures: Buffer,sweep: bool)
+    -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let size=f.land.len()
     let outputs=pictures.length/size*f.columns
     let config: Vec<f32>=[size.to_f32(),f.columns.to_f32()]
-    if f.edge_span>0 { config.push(f.width.to_f32()); config.push(f.edge_span.to_f32()) }
+    if sweep || f.edge_span>0 { config.push(f.width.to_f32()); config.push(f.edge_span.to_f32()) }
+    if sweep {
+        let pitch=f.width+4
+        let area=pitch*pitch/2
+        if size!=f.width*f.width/2 || f.width%2!=0 || pictures.length==0 || pictures.length%area!=0 {
+            fail Problem { message:"Invalid dimensions for a position sweep" }
+        }
+        config.push(pitch.to_f32())
+        outputs=(pictures.length/area)*9*f.columns
+    }
     let cfg=h.upload(move config)?
     defer h.release(cfg)
     let none = Buffer {}
@@ -84,6 +98,10 @@ pub fn project(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi
 
 pub fn grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi, std.tasks.Tasks } fails { Problem } {
     let counts=project(h,f,pictures)?
+    shape_scores(t,f,counts)
+}
+
+priv fn shape_scores(t: Target,f: Fields,counts: [f32]) -> Vec<f32> {
     let n=counts.len()/f.columns
     let result: Vec<f32> = Vec.with_capacity(n)
     for i in 0u64..n { result.push(agreement(t,f,counts,i*f.columns)) }
@@ -91,8 +109,11 @@ pub fn grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs {
 }
 
 pub fn coast_grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
-    let counts=project(h,f,pictures)?
-    let result: Vec<f32> = []
+    coast_scores(t,f,project(h,f,pictures)?)
+}
+
+priv fn coast_scores(t: Target,f: Fields,counts: [f32]) -> Vec<f32> {
+    let result: Vec<f32> = Vec.with_capacity(counts.len()/f.columns)
     for i in 0u64..(counts.len()/f.columns) {
         let k=i*f.columns
         let hit=counts[k]

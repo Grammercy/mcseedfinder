@@ -26,6 +26,7 @@ pub struct Search {
     pub fields: Vec<Fields>
     pub climate: u64 = 0
     pub wall: bool = false
+    pub sweep: bool = false
 }
 pub fn Search.close(s: Search,h: Engine) needs { CudaApi } {
     for f in s.filters { f.close(h) }
@@ -47,6 +48,25 @@ pub fn prepare(h: Engine,t: Target,m: u64,columns: [u64]) -> Search needs { Cuda
         s.fields.push(move field)
     }
     s.fields.push(measurements(t,h,160)?)
+    s
+}
+
+// Apply the same options to a single seed and a resumable batch.
+priv fn configured_search(h: Engine,t: Target,o: Options) -> Search
+    needs { CudaApi,std.sys.Env,std.sys.Fs } fails { Problem } {
+    let s=prepare(h,t,o.grid,o.columns)?
+    s.wall=o.wall
+    s.sweep=o.sweep
+    if s.sweep && !is_earth(t) {
+        // Estimate the waterline at the join, then use the full climate
+        // model for the smaller set of neighboring views.
+        for i in 0u64..s.filters.len() {
+            s.filters[i].tuning.threshold=0.159
+            s.filters[i].tuning.sigma=0.043
+        }
+        let sizes=[72u64,34,18,9,6]
+        for i in 0u64..sizes.len() { s.stages[i].keep=std.num.max(sizes[i],o.limit) }
+    }
     s
 }
 
@@ -79,8 +99,13 @@ priv fn neighbors(p: Pose,step: f32,mut out: Vec<Pose>) {
 
 pub fn refine(s: Search,h: Engine,t: Target,m: Model,move start: Vec<Pose>)
     -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    refine_from(s,h,t,m,move start,0)?
+}
+
+priv fn refine_from(s: Search,h: Engine,t: Target,m: Model,move start: Vec<Pose>,begin: u64)
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let poses=move start
-    for k in 0u64..s.stages.len() {
+    for k in begin..s.stages.len() {
         let step=s.stages[k]
         let winners: Vec<Pose> = Vec.with_capacity(poses.len())
         // Bound the GPU reduction scratch independently of the number of templates.
@@ -194,6 +219,12 @@ pub fn search(s: Search,h: Engine,t: Target,m: Model,limit: u64,fraction: f64,ke
     let poses=proposals(s,h,m,fraction,keep,mut passes)?
     if poses.is_empty() { return Found { passes,matches:[] } }
     let improved=if s.wall { rank_walls(s,h,t,m,poses,keep)? }
+        else if s.sweep {
+            let shifted=advance_centers(h,t,s,m,poses)?
+            let budget=if is_earth(t) { s.stages[0].keep } else { 128u64 }
+            let chosen=distinct(move shifted,budget)
+            finish_sweep(s,h,t,m,chosen)?
+        }
         else { refine(s,h,t,m,move poses)? }
     let matches=shortlist(s,h,t,m,improved,limit)?
     Found { passes,matches }

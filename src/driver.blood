@@ -50,7 +50,7 @@ priv fn fn_name(k: Kernel) -> std.ffi.CStr {
     match k {
         .Expand => c"k_expand", .Tile => c"k_tile", .Score => c"k_strip",
         .Gather => c"k_gather", .Pairs => c"k_pairs", .Sample => c"k_sample",
-        .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_product",
+        .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_window_product",
         .Reduce => c"k_reduce", .Sketch => c"k_sketch", .Mark => c"k_mark",
         .Probe => c"k_probe", .Patch => c"k_patch", .Quadratic => c"k_quadratic", .Sea => c"k_sea",
     }
@@ -74,7 +74,9 @@ pub fn load_driver(path: str) -> Driver needs { std.sys.Fs, CudaApi } fails { Pr
     cuda_ok(CudaApi.device(gpu_symbol(lib,c"cuDeviceGet")?,mut id,0),"cuDeviceGet")?
     let context = 0u64
     let destroy = gpu_symbol(lib,c"cuCtxDestroy_v2")?
-    cuda_ok(CudaApi.create(gpu_symbol(lib,c"cuCtxCreate_v2")?,mut context,0,id),"cuCtxCreate")?
+    // Let the host thread sleep when a transfer has to wait for the GPU.
+    let blocking_sync=4u32 // CU_CTX_SCHED_BLOCKING_SYNC
+    cuda_ok(CudaApi.create(gpu_symbol(lib,c"cuCtxCreate_v2")?,mut context,blocking_sync,id),"cuCtxCreate")?
     errdefer { let _ = CudaApi.drop_handle(destroy,context) }
     let module = 0u64
     cuda_ok(CudaApi.module_load(gpu_symbol(lib,c"cuModuleLoadData")?,mut module,code),"cuModuleLoadData")?
@@ -82,7 +84,9 @@ pub fn load_driver(path: str) -> Driver needs { std.sys.Fs, CudaApi } fails { Pr
     let functions: Vec<u64> = []
     for k in kernels() {
         let f = 0u64
-        cuda_ok(CudaApi.function(func,mut f,module,fn_name(k)),k.name())?
+        let rc=CudaApi.function(func,mut f,module,fn_name(k))
+        if rc==500 { fail Problem { message:"The GPU module is missing ${k.name()}. Run earthfinder gpu-build." } }
+        cuda_ok(rc,k.name())?
         functions.push(f)
     }
     let allocate = gpu_symbol(lib,c"cuMemAlloc_v2")?
