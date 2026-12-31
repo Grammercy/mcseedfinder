@@ -1,0 +1,205 @@
+namespace earthfinder;
+
+// Reduce each scanline to its land intervals. Resizing only changes
+// where each interval starts and ends on the output raster.
+priv struct LandRun { lo: u64, hi: u64 }
+priv struct LandRows { spans: Vec<LandRun>, start: Vec<u64> }
+priv fn land_runs(mask: [u8],w: u64) -> LandRows {
+    let s=LandRows { spans:[],start:[0u64] }
+    for z in 0u64..w/2 {
+        let x=0u64
+        while x<w {
+            if mask[z*w+x]!=255 { x+=1;continue }
+            let lo=x
+            while x<w && mask[z*w+x]==255 {x+=1}
+            s.spans.push(LandRun {lo,hi:x})
+        }
+        s.start.push(s.spans.len())
+    }
+    s
+}
+
+@overflow(wrap)
+priv fn raster_row(runs: [LandRun],x: u64,width: u64,first: [u64],mut row: [u64]) -> u64 {
+    let n=0u64
+    for word in mut row { word=0 }
+    for span in runs {
+        if span.hi<=x || span.lo>=x+width { continue }
+        let a=first[std.num.max(x,span.lo)-x]
+        let b=first[std.num.min(x+width,span.hi)-x]
+        if a>=b { continue }
+        n+=b-a
+        let lo=a/64
+        let hi=(b-1)/64
+        let head=0xffffffffffffffffu64<<(a%64)
+        let tail=0xffffffffffffffffu64>>(63-(b-1)%64)
+        if lo==hi { row[lo]|=head&tail }
+        else {
+            row[lo]|=head
+            for j in lo+1..hi { row[j]=0xffffffffffffffffu64 }
+            row[hi]|=tail
+        }
+    }
+    n
+}
+
+// A zero block cannot contribute to the intersection, so the inner loop
+// visits only blocks with some target land.
+priv struct LandTarget {
+    bits: Vec<u64>, positions: Vec<u64>, required: u64
+}
+@overflow(wrap)
+priv fn target_blocks(mask: [f32]) -> LandTarget {
+    let t=LandTarget { bits:[],positions:[],required:0 }
+    for i in 0u64..(mask.len()/64) {
+        let word=0u64
+        for j in 0u64..64 { if mask[i*64+j]>=0.5 { word|=1u64<<j } }
+        if word!=0 { t.bits.push(word); t.positions.push(i);t.required+=word.popcount() }
+    }
+    t
+}
+
+// Each group covers up to four offsets per axis at a fixed width. For a
+// given pixel, those offsets read a 4 × 4 square starting at the same
+// source block. The intersection can use any land in the square. The
+// union must include at least the pixels that are always land.
+priv const FIT_GROUP: u64 = 4;
+priv struct BoundsRows { lower: LandRows, upper: LandRows }
+@overflow(wrap)
+priv fn land_bounds(mask: [u8],n: u64) -> BoundsRows {
+    let lo=Vec.filled(mask.len(),0u8)
+    let hi=Vec.filled(mask.len(),0u8)
+    let h=n/2
+    let columns=Vec.filled(n,0u64)
+    for i in 0u64..h {
+        let y=h-1-i
+        let total=0u64
+        let height=std.num.min(FIT_GROUP,h-y)
+        for j in 0u64..n {
+            let x=n-1-j
+            if mask[y*n+x]==255 { columns[x]+=1 }
+            if y+FIT_GROUP<h && mask[(y+FIT_GROUP)*n+x]==255 { columns[x]-=1 }
+            total+=columns[x]
+            if x+FIT_GROUP<n { total-=columns[x+FIT_GROUP] }
+            if total>0 { hi[y*n+x]=255 }
+            if total==height*std.num.min(FIT_GROUP,n-x) { lo[y*n+x]=255 }
+        }
+    }
+    BoundsRows { lower:land_runs(lo,n),upper:land_runs(hi,n) }
+}
+
+priv struct PackedRows { bits: Vec<u64>, area: Vec<u64> }
+
+priv fn packed_rows(size: u64) -> PackedRows {
+    PackedRows { bits:Vec.filled(size/2*(CANVAS/64),0u64),area:Vec.filled(size/2,0u64) }
+}
+@overflow(wrap)
+priv fn pack_rows(mut p: PackedRows,s: LandRows,x: u64,z0: u64,end: u64,width: u64,first: [u64]) {
+    let n=CANVAS/64
+    for z in z0..end {
+        let spans=s.spans[s.start[z]..s.start[z+1]]
+        p.area[z]=raster_row(spans,x,width,first,mut p.bits[z*n..z*n+n])
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn land_hits(p: PackedRows,z: u64,sample: [u64],t: LandTarget) -> u64 {
+    let score=0u64
+    let k=z*(CANVAS/64)
+    for i in 0u64..sample.len() {
+        score+=(t.bits[i]&p.bits[k+sample[i]]).popcount()
+    }
+    score
+}
+
+@inline(always) @overflow(wrap)
+priv fn land_ratio(p: PackedRows,t: LandTarget,index: [u64],z: u64,numerator: u64,inside: u64) -> f64 {
+    let mass=t.required
+    for y in 0u64..CANVAS/2 { mass+=p.area[z+index[y]] }
+    numerator.to_f64()/std.num.max(1u64,mass-inside).to_f64()
+}
+@overflow(wrap)
+priv fn fit_width(s: LandRows,bounds: BoundsRows,t: LandTarget,size: u64,
+    anchor: Crop,radius: u64,width: u64) -> Crop {
+    let best=anchor
+    let cx=anchor.x+anchor.width/2
+    let cz=anchor.z+anchor.width/4
+    // The width can grow by at most twice the radius. Even at a
+    // survey boundary, there is a legal center at each retained width.
+    let x0=std.num.max(cx,width/2+radius)-width/2-radius
+    let z0=std.num.max(cz,width/4+radius)-width/4-radius
+    let x1=std.num.min(cx+radius,size-width/2)-width/2
+    let z1=std.num.min(cz+radius,size/2-width/4)-width/4
+    let words=CANVAS/64
+    let index=raster_indices(width,CANVAS)
+    // first[i] is the first output pixel whose source is at least i.
+    // Using the same indices as the scorer preserves rounding at both ends.
+    let first=Vec.filled(width+1,0u64)
+    let j=0u64
+    for i in 0u64..=width {
+        while j<CANVAS && index[j]<i { j+=1 }
+        first[i]=j
+    }
+    let lo=packed_rows(size)
+    let hi=packed_rows(size)
+    let exact=packed_rows(size)
+    let sample=[index[p/words]*words+p%words for p in t.positions]
+    let pass=Vec.filled(1+(z1-z0)/FIT_GROUP,false)
+    for col in 0u64..=(x1-x0)/FIT_GROUP {
+        let start=x0+col*FIT_GROUP
+        let stop=std.num.min(start+FIT_GROUP-1,x1)
+        pack_rows(mut lo,bounds.lower,start,z0,z1+width/2,width,first)
+        pack_rows(mut hi,bounds.upper,start,z0,z1+width/2,width,first)
+        let any=false
+        for block in 0u64..pass.len() {
+            let z=z0+block*FIT_GROUP
+            let possible=land_hits(hi,z,sample,t)
+            let certain=land_hits(lo,z,sample,t)
+            pass[block]=land_ratio(lo,t,index,z,possible,certain)>best.iou
+            any=any||pass[block]
+        }
+        if !any { continue }
+        for x in start..=stop {
+            pack_rows(mut exact,s,x,z0,z1+width/2,width,first)
+            for z in z0..=z1 {
+                if !pass[(z-z0)/FIT_GROUP] { continue }
+                let hit=land_hits(exact,z,sample,t)
+                let score=land_ratio(exact,t,index,z,hit,hit)
+                if score>best.iou { best=Crop { x,z,width,iou:score } }
+            }
+        }
+    }
+    best
+}
+
+pub fn fit_near(raw: [u8],side: u64,target: [f32],anchor: Crop,radius: u64,threads: u64)
+    -> Crop needs { std.tasks.Tasks } fails { Problem } {
+    if side==0 || side>4096 || side%4!=0 || anchor.width==0 || anchor.width%4!=0 || anchor.width>side ||
+        anchor.x>side-anchor.width || anchor.z>(side-anchor.width)/2 || raw.len()!=side*side/2 ||
+        target.len()!=CELLS || threads==0 || radius>128 {
+        fail Problem { message:"Expected a 2:1 survey, a window inside it and a radius up to 128 blocks" }
+    }
+    let start=anchor
+    start.iou=overlap(sampled_crop(raw,side,anchor,CANVAS),target,[],false).iou
+    if radius==0 || start.iou==1.0 { return start }
+    let blocks=target_blocks(target)
+    let rows=land_runs(raw,side)
+    if blocks.required==0 || rows.spans.is_empty() { return start }
+    let bounds=land_bounds(raw,side)
+    let delta=4*(radius/2)
+    let low=std.num.max(anchor.width,delta+4)-delta
+    let high=std.num.min(side,anchor.width+delta)
+    let n=1+(high-low)/4
+    let by_scale=Vec.filled(n,anchor)
+    let batch=1+(n-1)/threads
+    std.tasks.par_for_chunks_mut(mut by_scale,batch,|part: u64,mut group: [Crop]| -> () {
+        for i in 0u64..group.len() {
+            group[i]=fit_width(rows,bounds,blocks,side,start,radius,low+4*(part*batch+i))
+        }
+    })
+    // The original window wins a tie. Otherwise use the first maximum
+    // in ascending width, X and Z order, independent of the worker count.
+    let best=start
+    for item in by_scale { if item.iou>best.iou { best=item } }
+    best
+}

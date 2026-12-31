@@ -107,6 +107,7 @@ pub fn wall_capture(args: [str])
     let fit_wall=false
     let fit_window=false
     let exact=false
+    let radius: Option<u64> = .None
     let pick=1u64
     let i=0u64
     while i<args.len() {
@@ -118,6 +119,10 @@ pub fn wall_capture(args: [str])
             exact=key=="--window"
             rest.push("--frame")
         }
+        else if key=="--refine-radius" {
+            if radius.is_some() { fail Problem { message:"Choose one refinement radius" } }
+            radius=.Some(arg_u64(next_arg(args,mut i)?)?)
+        }
         else if key=="--fit" { fit_wall=true }
         else if key=="--fit-window" { fit_window=true }
         else if key=="--pick" { pick=arg_u64(next_arg(args,mut i)?)? }
@@ -127,6 +132,11 @@ pub fn wall_capture(args: [str])
     if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some() && !exact) ||
         (fit_window && (fit_wall || pick!=1)) || (exact && (fit_wall || fit_window || pick!=1)) {
         fail Problem { message:"Use wall-capture (--frame X Z WIDTH | --window X Z WIDTH | --from RAW_DIR) --out DIR [--world]" }
+    }
+    if radius is .Some(r) {
+        if !exact || root.is_empty() || r>128 {
+            fail Problem { message:"Use --refine-radius 0–128 with --from RAW_DIR and --window X Z WIDTH" }
+        }
     }
     let dir=scratch(o.out)?
     defer discard(dir)
@@ -157,7 +167,9 @@ pub fn wall_capture(args: [str])
         let crop=if exact {
             let .Some(request)=o.frame else { fail Problem { message:"Missing map window" } }
             if !generate && !rest.contains("--seed") { request.seed=source.frame.seed }
-            wall_crop(source.frame,request)?
+            let start=wall_crop(source.frame,request)?
+            if radius is .Some(r) { fit_near(source.mask(),source.frame.width,t.land,start,r,o.threads)? }
+            else { start }
         } else {
             let anchor=fit_map(land,source.frame.width,t,refs,o.threads)?
             fit_tile_edges(land,source.frame.width,anchor,t,refs[0])

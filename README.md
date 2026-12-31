@@ -94,4 +94,4 @@ The [central view of 410357471375](results/improved/410357471375/maps/window.png
 
 For a wider Atlantic, try [29231098129361](results/improved/29231098129361/maps/window.png). Its [survey](results/improved/29231098129361/surface.npz) scored 57.63%.
 
-A higher overlap can hide a missing continent. Seed 25700892991913 scores 55.87% even though South America is underwater. The search also checks the direction of each coastline and the width of the seas between continents.
+To [maximize land overlap near a view](METHOD.md#maximize-land-overlap-around-a-window), add `--refine-radius 32` to a `wall-capture --from` command with `--window`. A higher overlap can hide a missing continent. Seed 25700892991913 scores 55.87% even though South America is underwater. The search also checks the direction of each coastline and the width of the seas between continents.

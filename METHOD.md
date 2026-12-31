@@ -143,6 +143,19 @@ The fitter tests the nearest shifts that would add or remove a column or row. Ea
 
 In 28 saved surveys the check moved five windows. On those five, the mean share of the measured border occupied by land fell from 12.31% to 5.24%. Mean full overlap in the five windows fell from 50.87% to 50.54%. These measurements use the map colors for the border and finished terrain for the overlap.
 
+## Maximize land overlap around a window
+
+[`--refine-radius R`](src/registration.blood) searches a finished survey. It shifts the center by up to `R` blocks on each axis. It tries widths within `2R` blocks of the requested width, in steps of four. The radius can be 0 through 128. Every view must fit inside the survey.
+
+At a fixed width, moving the center one block moves every sampled source pixel one block. For a group of four by four adjacent centers, each target pixel reads from a four by four square on the ground. That gives two bounds.
+
+* Count a possible hit wherever the target calls for land and the square contains at least one land block.
+* Count an unavoidable extra wherever the target calls for water and the square contains only land.
+
+The best possible overlap in the group is at most `possible hits / (target land + unavoidable extras)`. If this cannot improve the current score, the search skips the group. The remaining windows use the same 1,024 × 512 sampling grid and surface rule as `score`. The search packs land runs into 64-bit words and counts intersections with a population count.
+
+The requested view wins a tie. Otherwise the first maximum in ascending width, X and Z order wins. The guarantee covers just this neighborhood. A different location or seed can still do better.
+
 ## Check the gaps between continents
 
 An ocean can match most of its target pixels and still have a land bridge across it. [The ocean check](src/passages.blood) measures each pixel's distance to land. It follows four-connected water paths that move forward or sideways through each corridor. Each path gets the distance to land at its narrowest point. The best path sets the reported radius. Zero means the corridor is blocked under this rule.

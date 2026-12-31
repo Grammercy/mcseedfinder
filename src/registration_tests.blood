@@ -1,0 +1,81 @@
+namespace earthfinder;
+
+// Reference search for small neighborhoods. Sample each pixel exactly as
+// the survey scorer would, without interval packing or pruning.
+priv fn enumerate_crops(raw: [u8],side: u64,land: [f32],c: Crop,r: u64) -> Crop {
+    let best=c
+    best.iou=overlap(sampled_crop(raw,side,c,CANVAS),land,[],false).iou
+    let start=c.frame(Frame { seed:1,x:0,z:0,width:side })
+    for i in 1u64..=side/4 {
+        let width=i*4
+        if width+2*r<c.width || c.width+2*r<width { continue }
+        for x in 0u64..=(side-width) {
+            for z in 0u64..=(side-width)/2 {
+                let next=Crop { x,z,width,iou:0.0 }
+                let frame=next.frame(Frame { seed:1,x:0,z:0,width:side })
+                if (frame.x-start.x).abs()>r.to_i64() || (frame.z-start.z).abs()>r.to_i64() { continue }
+                next.iou=overlap(sampled_crop(raw,side,next,CANVAS),land,[],false).iou
+                if next.iou>best.iou { best=next }
+            }
+        }
+    }
+    best
+}
+
+test "nearby windows match a direct search at the corners and in the interior" {
+    provide { std.tasks.PoolTasks } {
+        let side=28u64
+        let raw=[if (i*71+i/side*13)%47<23 { 255u8 } else { 0u8 } for i in 0u64..(side*side/2)]
+        let target=[if (i%CANVAS+3*(i/CANVAS))%350<172 { 0.5f32 } else { 0.49f32 } for i in 0u64..CELLS]
+        for c in [Crop { x:0,z:0,width:20,iou:1.0 },Crop { x:8,z:4,width:20,iou:0.0 },
+            Crop { x:5,z:2,width:16,iou:0.0 }] {
+            let expected=enumerate_crops(raw,side,target,c,2)
+            let actual=fit_near(raw,side,target,c,2,2)?
+            assert actual.x==expected.x && actual.z==expected.z && actual.width==expected.width
+            assert actual.iou==expected.iou
+        }
+    }
+}
+
+test "a one-block shift and a scale change survive downsampling on either axis" {
+    provide { std.tasks.PoolTasks } {
+        let side=1076u64
+        let mask=Vec.filled(side*side/2,0u8)
+        for z in 0u64..side/2 {
+            for x in 0u64..side {
+                if (x+z/37)%183<118 && (z+2*(x/43))%101<59 { mask[z*side+x]=255 }
+            }
+        }
+        let want=Crop { x:21,z:9,width:1048,iou:0.0 }
+        let target=[p.to_f32()/255.0 for p in sampled_crop(mask,side,want,CANVAS)]
+        let anchor=Crop { x:18,z:9,width:1052,iou:1.0 }
+        for n in [1u64,3] {
+            let actual=fit_near(mask,side,target,anchor,5,n)?
+            assert actual.iou==1.0 && actual.x==want.x && actual.z==want.z && actual.width==want.width
+        }
+    }
+}
+
+test "ties keep the requested window and invalid surveys fail before scanning" {
+    provide { std.tasks.PoolTasks } {
+        let mask=Vec.filled(16*8,255u8)
+        let target=Vec.filled(CELLS,1.0f32)
+        target[0]=0.0
+        let c=Crop { x:5,z:1,width:8,iou:0.0 }
+        for radius in [0u64,1,8] {
+            let actual=fit_near(mask,16,target,c,radius,3)?
+            assert actual.iou==(CELLS-1).to_f64()/CELLS.to_f64()
+            assert actual.width==c.width && actual.x==c.x && actual.z==c.z
+        }
+        let blank=Vec.filled(CELLS,0.0f32)
+        assert fit_near(mask,16,blank,c,1,1)?.iou==0.0
+        assert fit_near(Vec.filled(mask.len(),0u8),16,target,c,1,1)?.iou==0.0
+        let bad=c
+        bad.z=5
+        assert (try fit_near(mask,16,target,bad,2,2)).is_err()
+        assert (try fit_near(mask,16,target,c,129,1)).is_err()
+        assert (try fit_near(mask,16,target,c,1,0)).is_err()
+        assert (try fit_near(mask,12,target,c,1,1)).is_err()
+        assert (try fit_near(mask,16,[],c,1,1)).is_err()
+    }
+}

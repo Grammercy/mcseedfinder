@@ -96,7 +96,13 @@ build/earthfinder wall-capture --from run/survey --fit-window --out run/framed
 build/earthfinder wall-save run/framed
 ```
 
-Keep `run/survey` to try another window without generating the world again.
+Keep `run/survey` to try another window without generating the world again. To maximize land overlap near a particular view, add `--refine-radius` and give the distance in blocks.
+
+```bash
+build/earthfinder wall-capture --from run/survey --window 6526120 -17895066 1284 --refine-radius 32 --out run/overlap
+```
+
+This finds X 6526100, Z −17895043 at a width of 1,288 blocks. Overlap rises from 50.01% to 54.47%. Check both `maps/window.png` and `maps/stitched.png` before picking a wall. A tighter fit can cut through a coast at the edge of a map.
 
 To cover a survey with partial tiles at the edges, run `build/earthfinder map-wall run/best --out run/best/maps`. The command saves the complete grid and an exact crop called `window.png` when the two differ.
 
