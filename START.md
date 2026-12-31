@@ -107,7 +107,7 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The current coastline search uses format 3. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
 
 ## Try a different outline on the same locations
 
@@ -118,6 +118,8 @@ build/earthfinder confirm run/edges --wall --verify 1 --out run/aligned
 ```
 
 The first command stores one small terrain estimate per location. Run it again as the hunt grows. It skips batches whose coordinates have stayed the same.
+
+To try every location retained for a seed, run `build/earthfinder sketch run/batch --alternates --out run/extra`. Pass `run/extra` to `recognize`. This works on a single hunt, even while it runs. The finder scores the locations separately and keeps the best framing per seed. On a 256-seed hunt I could check 2,304 locations by rereading the checkpoints.
 
 The second command checks the sides of the coast, then measures the leading outlines at 256 × 128. Compare `estimates-1.png` with `base-samples-1.png`. Minecraft supplies the samples in the second picture. Their order follows `probes.json`. Match by seed when comparing ranks.
 

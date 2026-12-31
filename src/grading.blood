@@ -6,6 +6,7 @@ pub struct Fields {
     pub mass: f32
     pub land: Vec<f32>
     pub packed: Buffer
+    pub edge_span: u64 = 0
 }
 pub fn Fields.close(f: Fields,h: Engine) needs { CudaApi } { h.release(f.packed) }
 
@@ -65,7 +66,9 @@ pub fn agreement(t: Target,field: Fields,counts: [f32],base: u64) -> f32 {
 pub fn project(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi, std.tasks.Tasks } fails { Problem } {
     let size=f.land.len()
     let outputs=pictures.length/size*f.columns
-    let cfg=h.upload([size.to_f32(),f.columns.to_f32()])?
+    let config: Vec<f32>=[size.to_f32(),f.columns.to_f32()]
+    if f.edge_span>0 { config.push(f.width.to_f32()); config.push(f.edge_span.to_f32()) }
+    let cfg=h.upload(move config)?
     defer h.release(cfg)
     let none = Buffer {}
     let partial=h.calculate(.Product,outputs*32,cfg,pictures,f.packed,none,none,none)?
@@ -87,7 +90,7 @@ pub fn grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs {
     result
 }
 
-pub fn coast_grade(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+pub fn coast_grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let counts=project(h,f,pictures)?
     let result: Vec<f32> = []
     for i in 0u64..(counts.len()/f.columns) {
@@ -96,7 +99,16 @@ pub fn coast_grade(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { Cud
         let sea=counts[k+1]
         let edge=counts[k+2]
         let spill=counts[k+3]
-        result.push(0.53*edge-0.24*spill+0.23*hit/(f.mass+sea))
+        let energy=counts[k+10]
+        let sum=0.0f32
+        let minimum=1.0f32
+        for j in 0u64..6 {
+            let r=t.regions[j]
+            let v=counts[k+4+j]+r.water.to_f32()/r.spots.len().to_f32()
+            if j<4 { minimum=minimum.min(v) }
+            sum+=r.weight*v.min(r.minimum+0.08)
+        }
+        result.push(0.38*(edge-energy)-0.17*spill+0.26*hit/(f.mass+sea)+0.024*sum+0.05*minimum)
     }
     result
 }

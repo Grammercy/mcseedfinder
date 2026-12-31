@@ -21,13 +21,21 @@ pub fn quick_steps() -> Vec<Stage> {
 pub fn coast_fields(t: Target,h: Engine,w: u64) -> Fields needs { CudaApi } fails { Problem } {
     let land=resize(t.land,CANVAS,w)
     let detail=boundary_filter(land,w,0.50)
+    let span=std.num.max(1u64,(w+7)/15)
+    let edge=edge_loss(land,w,span)
     let ocean=sea_filter(t,w)
     let data=land.clone()
     let total=0.0f64
     for v in land { data.push(1.0-v); total+=v.to_f64() }
-    for v in detail { data.push(v) }
+    for i in 0u64..land.len() { data.push(0.36*detail[i]+0.64*edge.linear[i]) }
     for v in ocean { data.push(v) }
-    Fields { width:w,columns:4,mass:total.to_f32(),land,packed:h.upload(move data)? }
+    let ratio=(CANVAS*CANVAS).to_f32()/(w*w).to_f32()
+    for j in 0u64..6 {
+        let area=resize(t.maps[j],CANVAS,w)
+        for v in area { data.push(v*ratio) }
+    }
+    for v in edge.charge { data.push(0.64*v) }
+    Fields { width:w,columns:11,mass:total.to_f32(),land,packed:h.upload(move data)?,edge_span:span }
 }
 pub fn rapid(h: Engine,t: Target) -> Rapid needs { CudaApi,std.sys.Fs,std.sys.Env } fails { Problem } {
     let learned=archive_read(FILTERS)?

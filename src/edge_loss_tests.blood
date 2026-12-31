@@ -1,0 +1,47 @@
+namespace earthfinder;
+
+test "signed edge loss ranks a target above its complement, a blank and an extra coast" {
+    let w=32u64
+    let mask=Vec.filled(512u64,0.0f32)
+    for row in 2u64..13 {
+        for x in 6u64..15 { mask[row*w+x]=1.0 }
+    }
+    let blank_map=Vec.filled(mask.len(),0.0f32)
+    let inverse=[1.0f32-v for v in mask]
+    let extra=mask.clone()
+    for z in 0u64..16 { extra[z*w+23]=1.0 }
+    for d in 1u64..=4 {
+        let e=edge_loss(mask,w,d)
+        assert (e.score(mask)-1.0).abs()<0.000001
+        assert e.score(blank_map)==0.0 && e.score(inverse)<0.0
+        assert e.score(extra)<e.score(mask)
+        for i in 0u64..w { assert ray_energy(mask,0,15*w+i,w,d,512)==0.0 }
+    }
+}
+
+test "edge energy is charged on the right pose and lane across partial rows" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        test_edge_product()?
+    } } }
+}
+priv fn test_edge_product() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" },2)?
+    defer h.close()
+    let w=22u64
+    let pixels=w*w/2
+    let original=[((29*i+27)%71).to_f32()/70.0 for i in 0u64..pixels]
+    let edge=edge_loss(original,w,2)
+    let both=edge.linear.clone()
+    for q in edge.charge { both.push(q) }
+    let f=Fields { width:w,land:original,columns:2,edge_span:2,packed:h.upload(move both)?,mass:0.0 }
+    defer f.close(h)
+    let samples=[((67*i+19)%41).to_f32()/40.0 for i in 0u64..(5*pixels)]
+    let device=h.upload(samples.clone())?
+    defer h.release(device)
+    let answer=project(h,f,device)?
+    for i in 0u64..5 {
+        let expected=edge.score(samples[pixels*i..pixels*(i+1)])
+        let actual=answer[2*i]-answer[2*i+1]
+        assert (actual.to_f64()-expected).abs()<0.00001
+    }
+}

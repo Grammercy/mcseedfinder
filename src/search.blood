@@ -60,7 +60,7 @@ pub fn evaluate(s: Search,h: Engine,t: Target,m: Model,poses: [Pose],field: Fiel
     -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let pictures=images(s,h,m,poses,field.width,layers,smoothing,mix,s.climate)?
     defer h.release(pictures)
-    if s.climate>0 { return coast_grade(h,field,pictures)? }
+    if s.climate>0 { return coast_grade(h,t,field,pictures)? }
     grade(h,t,field,pictures)?
 }
 

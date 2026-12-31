@@ -1,0 +1,11 @@
+block	variant	user_seconds	system_seconds	wall_seconds	peak_kib
+1	initial	42.96	1.36	14.71	631776
+1	group	14.98	1.21	6.47	632456
+2	group	15.22	1.26	8.95	632388
+2	initial	43.19	1.44	14.74	631988
+3	initial	42.96	1.41	15.96	632080
+3	group	14.73	1.11	6.63	631948
+4	group	14.68	1.21	5.92	632332
+4	initial	42.30	1.21	16.20	632208
+5	initial	43.68	1.44	19.64	631952
+5	group	15.33	1.17	8.56	632196

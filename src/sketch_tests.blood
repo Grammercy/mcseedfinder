@@ -27,6 +27,40 @@ test "compact previews reproduce expanded noise for repeated seeds and negative 
         check_sketches()?
     } } }
 }
+
+test "previewing a seed keeps alternate locations and refreshes changed checkpoints" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        check_alternates()?
+    } } }
+}
+priv fn check_alternates() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let root=scratch("build/alternate-previews")?
+    defer discard(root)
+    mkdir("$root/checkpoints")?
+    mkdir("$root/cache")?
+    let job=Job { seed:"42",index:17,axis:0,rank:1,prior:0.8,grid:16,columns:[16],mode:0,knob:1 }
+    let jobs: Vec<Job> = [job.clone()]
+    atomic_text("$root/jobs.json",std.json.encode(jobs))?
+    let h=engine("cpu",2)?
+    defer h.close()
+    let table=h.upload(Vec.filled(161*65*81,0.0f32))?
+    defer h.release(table)
+    let b=noise_basis()
+    let a=Rated { frame:Frame { seed:42,x: -320,z:4312,width:768 },rank:0.5,quality:Quality {} }
+    let other=a
+    other.frame.x+=7890
+    let path="$root/checkpoints/17.json"
+    save_checkpoint(path,job,[a,other])?
+    let (n,fresh)=checkpoint_previews(h,b,table,root,"$root/cache")?
+    assert n==2 && fresh==2
+    let (seen,reused)=checkpoint_previews(h,b,table,root,"$root/cache")?
+    assert seen==2 && reused==0
+    other.frame.x+=2
+    save_checkpoint(path,job,[a,other])?
+    let (_,updated)=checkpoint_previews(h,b,table,root,"$root/cache")?
+    let actual=open_sketches("$root/cache/batch-alternates-0.npz")?
+    assert updated==2 && actual.frames[0].x==a.frame.x && actual.frames[1].x==other.frame.x
+}
 priv fn check_sketches() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
     let frames=[
         Frame { seed:123,x: -29600001,z:10670349,width:1792 },

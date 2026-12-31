@@ -2,7 +2,7 @@
 
 I timed repeated searches on an Intel Core i7-10750H and NVIDIA GeForce RTX 2070 under Linux. Other jobs shared the CPU and GPU. The ranges below include the resulting variation.
 
-All runs used Blood 0.0.22 in release mode, seed 42, the Earth mask, grid 16 and a single 16-column filter. Each experiment alternated the old and new builds. The timing starts after the target, device, and reusable search tables are ready. Minecraft verification runs separately.
+The timing runs below used Blood 0.0.22 in release mode, seed 42, the Earth mask, grid 16 and a single 16-column filter. Each experiment alternated the old and new builds. The timing starts after the target, device, and reusable search tables are ready. Minecraft verification runs separately.
 
 ## Coordinate reconstruction
 
@@ -61,4 +61,20 @@ build/earthfinder bench --fast --device cuda --seed 42 --grid 16 --columns 16 --
 
 Use the same options with `--device cpu` to measure CPU execution. Compare the selected frame, pass counts, scores and setup cost as well as elapsed time. For a new optimization, alternate the order of the builds and repeat both commands under similar load.
 
-The full repository includes one JSON line per timed run under `results/blood/measurements`. Files starting with `crt` cover the join, `tail` the quantile, and `pool` the allocator. There are 24 measurements per side for each proposal experiment and 40 per side for the full-search experiment.
+The [timings](results/blood/measurements) include one JSON line per run. Files starting with `crt` cover the join, `tail` the quantile, and `pool` the allocator. There are 24 measurements per side for each proposal experiment and 40 per side for the full-search experiment.
+
+## What changed when the search started scoring coastlines earlier?
+
+I ran the same 256 seeds through the [previous solver](https://github.com/Grammercy/mcseedfinder/commit/1218edbda3a8a6d82ed14fbdd7d5aa10aece5755) and the new one. Each solver picked its own locations. Minecraft Java 26.4.1 then sampled the best 64 from each run at a spacing of 16 blocks. The table shows averages for the ten highest ranked Java samples in each group.
+
+| Metric | Previous | Earlier coastline scoring |
+|---|---:|---:|
+| Land intersection over union | 0.493 | 0.448 |
+| Coastline score | 0.294 | 0.301 |
+| Open water score | 0.767 | 0.838 |
+| South America score | 0.427 | 0.572 |
+| Australia score | 0.258 | 0.323 |
+
+The new search found more room between continents at a cost in total land overlap. The change in coastline score was small. Across all 64 samples per run it went from 0.268 to 0.266. The open water score measures distance from land in the target oceans. A score of 0.838 does not mean that 83.8% of the ocean pixels matched.
+
+The [individual samples](results/blood/measurements/coasts.tsv) include the seed, location and rank. Each run started at offset 627179520 with a pool of 65536 and a take of 256. This experiment used the first location per seed. The optional `sketch --alternates` pass can also check the other retained locations.

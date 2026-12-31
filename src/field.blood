@@ -268,6 +268,14 @@ pub fn k_bits(i: u64, start: u64, mut out: [f32], cfg: [f32], scores: [f32], cut
     out[i-start]=std.f32.from_bits(word)
 }
 
+@inline(always) @overflow(wrap)
+pub fn ray_energy(a: [f32],base: u64,p: u64,w: u64,d: u64,size: u64) -> f32 {
+    let v=a[base+p]
+    let dx=if p%w+d<w { a[base+p+d]-v } else { 0.0f32 }
+    let dz=if p+d*w<size { a[base+p+d*w]-v } else { 0.0f32 }
+    dx*dx+dz*dz
+}
+
 // One warp per dot product. Split the independent partial sums to keep the portable
 // CPU implementation and generated GPU module on the same reduction order.
 @inline(always) @overflow(wrap)
@@ -279,9 +287,18 @@ pub fn k_product(i: u64, start: u64, mut out: [f32], cfg: [f32], pictures: [f32]
     let right = k%n*size
     let p = i%32
     let sum = 0.0f32
-    while p<size {
-        sum += pictures[left+p]*fields[right+p]
-        p+=32
+    if cfg.len()>2 && k%n==n-1 {
+        let w=cfg[2].to_u64()
+        let span=cfg[3].to_u64()
+        while p<size {
+            sum+=ray_energy(pictures,left,p,w,span,size)*fields[right+p]
+            p+=32
+        }
+    } else {
+        while p<size {
+            sum += pictures[left+p]*fields[right+p]
+            p+=32
+        }
     }
     out[i-start]=sum
 }

@@ -49,6 +49,10 @@ priv fn sketch_file(h: Engine,b: Basis,table: Buffer,input: str,output: str)
         for j in [0u64,10,11,12] { rows.push(v[k+j]) }
         frames.push(preview_frame(rows[4*i..4*i+4],input)?)
     }
+    save_previews(h,b,table,frames,rows,output)?
+}
+priv fn save_previews(h: Engine,b: Basis,table: Buffer,frames: [Frame],rows: [f64],output: str)
+    -> (u64,bool) needs { CudaApi,std.tasks.Tasks,std.sys.Fs } fails { Problem } {
     if std.sys.Fs.exists(output) ?? false {
         let archived=archive_read(output)?
         let (saved,_)=row_data(archived,"frames",[4])?
@@ -67,6 +71,46 @@ priv fn sketch_file(h: Engine,b: Basis,table: Buffer,input: str,output: str)
     array_put(mut packed,"land56","'|u1'","${frames.len()}, 40, 64",colors)?
     std.sys.Fs.write_atomic(output,packed.to_bytes()) catch { _ => fail Problem { message:"Cannot write $output" } }
     (frames.len(),true)
+}
+
+// Each checkpoint records several distinct locations on the same seed.
+// Keep them together while sampling. Adjacent rows can reuse the noise
+// permutations, and one weak crop need not eliminate a promising seed.
+pub fn checkpoint_previews(h: Engine,b: Basis,table: Buffer,input: str,output: str)
+    -> (u64,u64) needs { CudaApi,std.tasks.Tasks,std.sys.Fs } fails { Problem } {
+    let jobs=std.json.decode<Vec<Job>>(read_text("$input/jobs.json")?) catch { _ =>
+        fail Problem { message:"Expected a hunt schedule in $input/jobs.json" }
+    }
+    let first=0u64
+    let total=0u64
+    let sampled=0u64
+    while first<jobs.len() {
+        let end=std.num.min(jobs.len(),first+256)
+        let frames: Vec<Frame> = []
+        let rows: Vec<f64> = []
+        for i in first..end {
+            let j=jobs[i]
+            let path="$input/checkpoints/${j.index}.json"
+            if !(std.sys.Fs.exists(path) ?? false) { continue }
+            for candidate in read_checkpoint(path,j)? {
+                let f=candidate.frame
+                if f.seed< -9007199254740991 || f.seed>9007199254740991 { fail Problem { message:"Inexact numeric seed in $path" } }
+                rows.push(f.seed.to_f64())
+                rows.push(f.x.to_f64())
+                rows.push(f.z.to_f64())
+                rows.push(f.width.to_f64())
+                frames.push(f)
+            }
+        }
+        if !frames.is_empty() {
+            let (n,changed)=save_previews(h,b,table,frames,rows,"$output/batch-alternates-$first.npz")?
+            total+=n
+            if changed { sampled+=n }
+        }
+        first=end
+    }
+    if total==0 { fail Problem { message:"No completed candidate locations under $input/checkpoints" } }
+    (total,sampled)
 }
 
 pub fn sketch_inputs(folder: str) -> Vec<(str,str)> needs { std.sys.Fs } fails { Problem } {
@@ -95,17 +139,27 @@ pub fn sketch_command(args: [str])
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
     if args.is_empty() { fail Problem { message:"Use sketch BATCH_DIR --out CACHE_DIR [--device auto|cpu|cuda]" } }
     let folder=args[0]
-    let o=options(args[1..args.len()])?
+    let alternates=false
+    let rest: Vec<str> = []
+    for i in 1u64..args.len() {
+        if args[i]=="--alternates" { alternates=true } else { rest.push(args[i].clone()) }
+    }
+    let o=options(rest)?
     if o.out.is_empty() { fail Problem { message:"Supply --out CACHE_DIR for the preview grids" } }
     mkdir(o.out)?
     if absolute(folder)?==absolute(o.out)? { fail Problem { message:"Keep the preview cache separate from the original observations" } }
-    let files=sketch_inputs(folder)?
     let h=engine(o.device,o.threads)?
     defer h.close()
     let b=noise_basis()
     let table=h.upload(depth_table()?)?
     defer h.release(table)
     let start=std.sys.Clock.now()
+    if alternates {
+        let (locations,sampled)=checkpoint_previews(h,b,table,folder,o.out)?
+        say("${h.name()}  $locations locations  $sampled sampled  ${elapsed(start,std.sys.Clock.now())} ms")
+        return
+    }
+    let files=sketch_inputs(folder)?
     let total=0u64
     let recomputed=0u64
     for i in 0u64..files.len() {

@@ -1,0 +1,11 @@
+block	variant	user_seconds	system_seconds	wall_seconds	peak_kib
+1	initial	56.44	1.58	20.79	518540
+1	bands	25.28	1.31	11.28	518700
+2	bands	25.53	1.25	9.97	518536
+2	initial	56.11	1.29	17.84	518384
+3	initial	55.71	1.32	17.91	518408
+3	bands	25.22	1.23	9.35	518588
+4	bands	25.26	1.18	11.13	518876
+4	initial	56.65	1.45	19.32	518352
+5	initial	55.73	1.61	19.89	518252
+5	bands	25.83	1.17	11.70	518680

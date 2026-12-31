@@ -12,6 +12,9 @@ pub struct PolarTarget {
     pub oceania: Vec<f32>
     pub regions: Vec<Vec<f32>>
     pub detail: Vec<f32>
+    pub fine: EdgeLoss
+    pub broad: EdgeLoss
+    pub open: Vec<f32>
 }
 priv fn section(mask: [u8],seen: [u8],width: u64) -> Vec<f32> {
     let data=[if seen[i]!=0 && mask[i]!=0 { 1.0f32 } else { 0.0f32 } for i in 0u64..CELLS]
@@ -35,7 +38,11 @@ pub fn polar_target(t: Target,w: u64) -> PolarTarget needs { std.sys.Fs } fails 
     }
     let detail=resize(t.coast,CANVAS,w)
     normalize(mut detail)
-    PolarTarget { width:w,land:resize(t.land,CANVAS,w),visible,wanted_visible,south,north,oceania,regions,detail }
+    let land=resize(t.land,CANVAS,w)
+    let fine=edge_loss(land,w,std.num.max(1u64,(w+12)/25))
+    let broad=edge_loss(land,w,std.num.max(1u64,(w+5)/10))
+    let open=sea_filter(t,w)
+    PolarTarget { width:w,land,visible,wanted_visible,south,north,oceania,regions,detail,fine,broad,open }
 }
 
 @derive(Copy,std.Json)
@@ -57,6 +64,7 @@ pub struct Quality {
     pub detail: f64 = 0.0
     pub footprints: Option<Footprints> = .None
     pub shore: Option<Shore> = .None
+    pub outline: Option<OutlineEstimate> = .None
 }
 @derive(Copy)
 pub struct Rated { pub frame: Frame,pub rank: f64,pub quality: Quality }
@@ -72,6 +80,10 @@ pub fn Quality.balance(q: Quality) -> f64 {
 }
 pub fn Quality.score(q: Quality,ice_bonus: f64) -> f64 {
     let cold=0.52*q.south()+0.23*q.north()+0.25*q.south().min(q.north())
+    if q.outline is .Some(edge) {
+        let places=0.65*q.mean+0.20*q.australia.min(0.8)+0.15*q.weakest
+        return 0.58*edge.merit()+0.24*q.shape()+0.18*places+0.3*ice_bonus*cold
+    }
     q.shape()+0.37*q.balance()+ice_bonus*cold
 }
 
@@ -80,12 +92,16 @@ pub fn polar_row(t: Target,p: PolarTarget,raw: [f32],temp: [f32],c: [f32]) -> Qu
     let joint=[0.0f64;4]
     let union=[0.0f64;4]
     let dry=Vec.filled(raw.len(),0.0f32)
+    let mask=Vec.filled(raw.len(),0u8)
+    let spill=0.0f64
     let cover=Footprints { south:0.0,north:0.0,australia:0.0 }
     for i in 0u64..raw.len() {
         let land=raw[i]>0.5
         let ice=freezing(c[i],temp[i],raw[i])
         let surface=if land { 1.0f32 } else { ice }
         dry[i]=surface
+        if surface>=0.5 { mask[i]=255 }
+        spill+=(p.open[i]*surface).to_f64()
         cover.south+=(surface*p.south[i]).to_f64()
         cover.north+=(surface*p.north[i]).to_f64()
         cover.australia+=(surface*p.oceania[i]).to_f64()
@@ -111,6 +127,10 @@ pub fn polar_row(t: Target,p: PolarTarget,raw: [f32],temp: [f32],c: [f32]) -> Qu
         q.detail+=(surface*p.detail[i]).to_f64()
     }
     q.footprints=.Some(cover)
+    let marks=landmarks(mask,p.width)
+    let edges=0.30*p.fine.score(dry)+0.70*p.broad.score(dry)
+    q.outline=.Some(OutlineEstimate { edges,oceans:0.5*(1.0-spill)+0.5*marks.open.to_f64(),
+        marks:marks.wall().to_f64(),weakest:marks.weakest.to_f64() })
     q.ice_area/=raw.len().to_f64()
     q.full=joint[0]/union[0]
     q.visible=joint[1]/union[1]

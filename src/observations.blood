@@ -12,7 +12,10 @@ pub fn progress(jobs: u64,limit: u64,training: bool) -> Progress {
     let n=if training { jobs } else { 0u64 }
     Progress { leaders:[],examples:Vec.filled(n,.None),limit }
 }
-priv fn raw_label(row: Rated) -> f64 { 0.53*row.quality.full+0.47*row.quality.smooth }
+priv fn raw_label(row: Rated) -> f64 {
+    if row.quality.outline.is_some() { return row.quality.score(0.0) }
+    0.53*row.quality.full+0.47*row.quality.smooth
+}
 pub fn Progress.record(mut p: Progress,index: u64,rows: [Rated]) {
     if rows.is_empty() { return }
     let winner=rows[0]

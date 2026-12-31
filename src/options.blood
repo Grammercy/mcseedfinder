@@ -118,7 +118,7 @@ earthfinder coasts SURVEY ... [--out FILE.json]
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
 earthfinder wall-capture --seed N --frame X Z WIDTH --out DIR [--fit] [--pick N]
 earthfinder wall-save SURVEY [--threads N]
-earthfinder sketch RUN --out CACHE [--device auto|cpu|cuda]
+earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]
     [--keep N] [--wall] [--detail] [--sheets N] [--probe N] [--stride N]
 earthfinder calibrate KERNEL_DIR --out FILTERS.npz

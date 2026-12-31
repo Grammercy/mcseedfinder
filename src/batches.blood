@@ -130,7 +130,7 @@ pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails
     // The full search also uses it to discard candidates before checkpointing.
     let retained=if b.rapid { 0u64 } else { b.single.limit }
     let selection=std.text.to_hex([v for v in std.crypto.sha256(schedule)])
-    std.json.encode(RunConfig { format:2,version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
+    std.json.encode(RunConfig { format:if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
         start:b.start,pool:b.pool,take:b.take,bonus:b.bonus,rapid:b.rapid,fraction:b.single.fraction,beam:b.single.beam })
 }
 

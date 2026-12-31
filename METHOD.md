@@ -72,6 +72,10 @@ These filters can discard promising combinations. A better seed can exist in an 
 
 ## Compare coastlines
 
+During the inverse search the solver samples pairs of points a short distance apart. Let `t` be the change in land probability between the two target points, and `p` the same change in the candidate. Each pair contributes `2tp − 0.68p²` before normalization. The first term rewards a coast facing the right way. The second charges for a coast where the target has open water. The [filter](src/edge_loss.blood) combines the linear terms once. The [device code](src/field.blood) measures the remaining squared differences as it scores each candidate.
+
+At this stage the solver also checks the land and water around six continents. An empty South Atlantic can otherwise look like a good match when South America is missing. The last estimate combines two distances across the coast with a check on each major continent's shape. A polar bonus can break a close tie.
+
 [The preview cache](src/sketch_cache.blood) stores 64 × 40 one-byte samples per location. The original search frame occupies the middle 56 × 28 cells. The margin lets the finder move the frame or change its width without computing the noise again.
 
 [The outline test](src/rays.blood) packs each row into a 64-bit integer. With `--rays 2`, it compares points two cells to either side of a pixel, first horizontally and then vertically. A crossing counts when exactly one endpoint is land. A match requires a crossing at the same position in the target, with the land on the same side.
