@@ -164,6 +164,10 @@ A level-zero map covers 128 × 128 blocks. Its northwest corner lies at −64 pl
 
 The first noise period is exactly 4,096 maps wide. For a given patch on the first tile, the second patch can only move the result by a whole number of those periods. This preserves the distance to the nearest map boundary. [The coordinate join](src/wall_search.blood) rounds the width and aligns each axis on the first tile, then adds the periods selected by the second tile. This works at negative coordinates too.
 
+Rounding the center to a map boundary can move it by 64 blocks on each axis. That is less than one noise sample even on the finest supported grid. For calibrated patches under 32 columns wide, [the pairing step](src/field.blood) uses bilinear interpolation at the new center. The first patch determines the shift, so the finder can interpolate it once. The second patch includes a border one cell wide and can take a different shift for each pairing.
+
+This changes which pairs reach the shortlist. The final search still samples the wall at its actual position and width. A 32-column patch uses all of the available border, so the first comparison keeps the original center. Custom masks and `--thorough` also keep the original comparison.
+
 With `--wall`, the solver removes duplicate rectangles and ranks the remaining walls at increasing resolutions. The usual refinement tries 27 nearby positions and sizes at each step. Small changes would cut through map tiles, so this search spends that time comparing distinct walls. Each pair proposes its nearest aligned rectangle. A better view can still lie one map over. [The second pass](src/aligned.blood) in `recognize --wall` checks nearby alignments in the stored previews.
 
 ## Keep the coast inside the map wall

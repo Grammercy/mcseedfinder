@@ -139,7 +139,7 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. A hunt with `--wall` uses format 6. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. With `--wall`, the calibrated search uses format 7 and `--thorough` uses format 6. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
 
 ## Search whole maps
 

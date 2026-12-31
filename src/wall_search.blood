@@ -74,3 +74,25 @@ pub fn rank_walls(s: Search,h: Engine,t: Target,m: Model,start: [Pose],beam: u64
     }
     poses
 }
+
+// A wall can move at most half a map from the original patch centre.
+// At the finest supported grid that is still less than one sample.
+pub fn Grid.wall_step(g:Grid,p:u64,cells:u64,blocks:u64) -> f32 {
+    let x=g.axis(p.to_i64(),cells)
+    let aligned=nearest_wall_center(round_pixel(x),blocks)
+    ((aligned.to_f64()-x)/g.pitch()).to_f32()
+}
+
+pub fn wall_samples(g:Grid,side:u64,positions:[u64],mut params:Vec<f32>) -> u64 {
+    // The second patch needs a one-cell border because the displacement
+    // depends on which first patch it is paired with.
+    let width=g.wall_width()
+    params.push(width.to_f32())
+    if side!=0 { return (g.width+2)*(g.rows()+2) }
+    let n=g.m*337
+    let x=[g.wall_step(j,g.width,width) for j in 0u64..n]
+    let z=[g.wall_step(j,g.rows(),width/2) for j in 0u64..n]
+    for p in positions { params.push(x[p%n]) }
+    for p in positions { params.push(z[p/n]) }
+    g.width*g.rows()+2
+}

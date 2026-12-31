@@ -53,11 +53,64 @@ test "wall search isolates checkpoints while keeping seed selection fixed" {
         let t=Target.earth()?
         let b=batch_options(["--out",dir.clone(),"--wall","--pool","64","--take","4","--quadratic"])?
         let schedule=std.json.encode(jobs(t,b)?)
+        assert b.checkpoint_format()==7
+        b.rapid=false
+        assert b.checkpoint_format()==6
+        b.rapid=true
         let _=checkpoint_dir(b,schedule)?
         b.resume=true
         let _=checkpoint_dir(b,schedule)?
         b.single.wall=false
         assert schedule==std.json.encode(jobs(t,b)?)
         assert (try checkpoint_dir(b,schedule)).is_err()
+    }
+}
+
+test "each lifted pose keeps the fractional offset of its first patch" {
+    for (m,w,width) in [(16u64,16u64,1536u64),(17,14,1280),(14,16,1792),(20,16,1280),(24,30,2048),(5,8,2560)] {
+        let g=Grid { m,width:w }
+        for (cells,span) in [(w,width),(w/2,width/2)] {
+            for i in 0u64..950 {
+                let a=(i*703)%(337*m)
+                let b=(i*461%331)*m+a%m
+                let delta=g.wall_step(a,cells,span).to_f64()*g.pitch()
+                let x=g.center(a,b,cells)
+                let diff=nearest_wall_center(round_pixel(x),span).to_f64()-x
+                assert (diff-delta).abs()<0.00001
+                assert (delta/g.pitch()).abs()<=1.0
+            }
+        }
+    }
+}
+test "paired patches resample either side of the central cell" {
+    let width=12u64
+    let cells=72u64
+    let halo=14u64*8
+    let anchor=[0.0f32;296]
+    let counterpart=[0.0f32;448]
+    let actual=[0.0f32;4]
+    let mask=[0.0f32;72]
+    let field=Vec.filled(64*64,0.0f32)
+    let pos:Vec<f32> = []
+    for k in 0u64..4 { pos.push(std.f32.from_bits((20*64+20+k*3).to_u32())) }
+    let left=[32.0f32,12.0,0.0,1536.0,-0.49,-0.31,0.415,0.732,0.55,-0.21,-0.45,0.31]
+    let right=[32.0f32,12.0,1.0,1536.0]
+    for j in 0u64..field.len() { field[j]=(j%64).to_f32()*0.02-(j/64).to_f32()*0.025 }
+    for i in 0u64..4*(cells+2) { k_patch(i,0,mut anchor,left,field,pos) }
+    for i in 0u64..4*halo { k_patch(i,0,mut counterpart,right,field,pos) }
+    for i in 0u64..cells {
+        mask[i]=1.0/cells.to_f32()
+    }
+    let pairs=[0.0f32,3.0,1.0,2.0,2.0,1.0,3.0,0.0]
+    for k in 0u64..4 {
+        k_pairs(k,0,mut actual,[4.0,4.0,0.155,0.0016,12.0],pairs,anchor,counterpart,mask,[])
+        let ref_value=0.0f32
+        for i in 0u64..cells {
+            let px=20.0+(i%width).to_f32()+left[4+k]
+            let pz=20.0+(i/width).to_f32()+left[8+k]
+            let sum=(px*2.0+9.0)*0.02-pz*0.05+0.155
+            ref_value+=softsign(sum,0.0016)/cells.to_f32()
+        }
+        assert (actual[k]-ref_value).abs()<0.00001
     }
 }

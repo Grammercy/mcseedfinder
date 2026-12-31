@@ -194,6 +194,28 @@ pub fn k_patch(i: u64,start: u64,mut out: [f32],cfg: [f32],tiles: [f32],position
     let w=cfg[1].to_u64()
     let p=positions[i%positions.len()].to_bits().to_u64()
     let k=i/positions.len()
+    if cfg.len()>3 {
+        let rows=w/2
+        if cfg[2]==0.0 {
+            let m=positions.len()
+            let dx=cfg[4+i%m]
+            let dz=cfg[4+m+i%m]
+            if k==rows*w { out[i-start]=dx; return }
+            if k==rows*w+1 { out[i-start]=dz; return }
+            let at=p+k/w*row+k%w
+            let x0=if dx<0.0 { 0u64 } else { 1u64 }
+            let z0=if dz<0.0 { 0u64 } else { 1u64 }
+            let o=at-1-row+x0+row*z0
+            let u=dx+1.0-x0.to_f32()
+            let v=dz+1.0-z0.to_f32()
+            let a=lerp32(tiles[o],tiles[o+1],u)
+            let b=lerp32(tiles[o+row],tiles[o+row+1],u)
+            out[i-start]=lerp32(a,b,v)
+        } else {
+            out[i-start]=tiles[p-1-row+k/(w+2)*row+k%(w+2)]
+        }
+        return
+    }
     out[i-start]=tiles[p+k/w*row+k%w]
 }
 
@@ -252,6 +274,35 @@ pub fn dry_score(table: [f32], c: f32, e: f32, r: f32, smoothing: f32, mix: f32)
     lerp32(softsign(d+0.024,smoothing*smoothing),softsign(c+0.18,0.0016),mix)
 }
 
+// Each left patch is already interpolated at its wall centre. The last
+// two entries give the displacement to apply to its right partner.
+@inline(always) @overflow(wrap)
+pub fn wall_pair(a:[f32],b:[f32],left:u64,right:u64,na:u64,nb:u64,filter:[f32],cfg:[f32]) -> f32 {
+    let dx=a[na*filter.len()+left]
+    let dz=a[na*(filter.len()+1)+left]
+    let x=if dx<0.0 { 0u64 } else { 1u64 }
+    let z=if dz<0.0 { 0u64 } else { 1u64 }
+    let u=dx+1.0-x.to_f32()
+    let v=dz+1.0-z.to_f32()
+    let w=cfg[4].to_u64()
+    let stride=w+2
+    let corner=right+nb*(x+stride*z)
+    let total=0.0f32
+    for j in 0u64..(w/2) {
+        let start=corner+nb*j*stride
+        for i in 0u64..w {
+            let k=j*w+i
+            let upper=start+i*nb
+            let lower=upper+nb*stride
+            let top=lerp32(b[upper],b[upper+nb],u)
+            let bottom=lerp32(b[lower],b[lower+nb],u)
+            let c=a[na*k+left]+lerp32(top,bottom,v)+cfg[2]
+            total+=filter[k]*softsign(c,cfg[3])
+        }
+    }
+    total
+}
+
 // The host eliminates incompatible and out-of-bounds pairs before scoring.
 @inline(always) @overflow(wrap)
 pub fn k_pairs(i: u64, start: u64, mut out: [f32], cfg: [f32], ids: [f32], a: [f32], b: [f32], filter: [f32], table: [f32]) {
@@ -260,6 +311,10 @@ pub fn k_pairs(i: u64, start: u64, mut out: [f32], cfg: [f32], ids: [f32], a: [f
     let left = ids[2*i].to_u64()
     let right = ids[2*i+1].to_u64()
     let total = 0.0f32
+    if cfg.len()==5 {
+        out[i-start]=wall_pair(a,b,left,right,na,nb,filter,cfg)
+        return
+    }
     if cfg.len()>3 {
         for j in 0u64..filter.len() {
             let x=a[na*j+left]+b[nb*j+right]+cfg[2]

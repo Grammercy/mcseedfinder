@@ -231,7 +231,7 @@ pub fn select_peaks(h: Engine,bits: Buffer,n: u64,fraction: f64) -> Vec<u64> nee
 }
 
 pub struct Patches { pub index: Index, pub data: Buffer }
-pub fn patches(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,fraction: f64) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+pub fn patches(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,fraction: f64,wall: bool) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let g=f.grid
     let n=if side==0 { 337*g.m } else { 331*g.m }
     let curved=f.quadratic.length>0
@@ -241,9 +241,9 @@ pub fn patches(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,fraction
     let points=select_peaks(h,bits,n,budget)?
     if curved { points=quadratic_peaks(h,field,n,f,points)? }
     let index=groups(points,n,g.m)
-    gather_at(h,model,field,side,f,move index)?
+    gather_at(h,model,field,side,f,move index,wall)?
 }
-pub fn gather_at(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,move index: Index) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+pub fn gather_at(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,move index: Index,wall: bool) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let g=f.grid
     let n=if side==0 { 337*g.m } else { 331*g.m }
     let compact=f.tuning.sigma>0.0
@@ -255,9 +255,11 @@ pub fn gather_at(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,move i
     let pos=h.upload(move packed)?
     defer h.release(pos)
     let params: Vec<f32>=[n.to_f32(),g.width.to_f32(),side.to_f32()]
+    let entries=if wall && compact && g.width<32 { wall_samples(g,side,index.positions,mut params) }
+        else { g.width*g.rows() }
     let cfg=h.upload(move params)?
     defer h.release(cfg)
-    let total=g.width*g.rows()*pos.length
+    let total=entries*pos.length
     let data=if compact {
         h.calculate(.Patch,total,cfg,field,pos,Buffer {},Buffer {},Buffer {})?
     } else { h.calculate(.Gather,total,cfg,field,pos,model.planes,model.offsets,Buffer {})? }
@@ -326,9 +328,9 @@ pub fn pair_locations(a: Index,b: Index,g: Grid) -> PairList fails { Problem } {
 pub struct Proposals { pub pass: Pass, pub poses: Vec<Pose> }
 pub fn propose(h: Engine,model: Model,table: Buffer,left: Buffer,right: Buffer,f: Filter,
     fraction: f64,keep: u64,wall: bool) -> Proposals needs { CudaApi,std.tasks.Tasks } fails { Problem } {
-    let a=patches(h,model,left,0,f,fraction)?
+    let a=patches(h,model,left,0,f,fraction,wall)?
     defer h.release(a.data)
-    let b=patches(h,model,right,1,f,fraction)?
+    let b=patches(h,model,right,1,f,fraction,wall)?
     defer h.release(b.data)
     let grid=f.grid
     let pairs=pair_locations(a.index,b.index,grid)?
@@ -343,6 +345,7 @@ pub fn join_patches(h: Engine,table: Buffer,f: Filter,a: Patches,b: Patches,pair
     if f.tuning.sigma>0.0 {
         params.push(f.tuning.threshold)
         params.push(f.tuning.sigma*f.tuning.sigma)
+        if wall && grid.width<32 { params.push(grid.width.to_f32()) }
     } else { params.push(0.37) }
     let cfg=h.upload(move params)?
     defer h.release(cfg)

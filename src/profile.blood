@@ -39,9 +39,9 @@ priv fn profile_once(r: Rapid,h: Engine,o: Options,f: Filter) -> Breakdown
     let i=groups(select_peaks(h,one,a,cut)?,a,g.m)
     let j=groups(select_peaks(h,two,b,cut)?,b,g.m)
     let selected=h.timestamp()?
-    let left=gather_at(h,m,l,0,f,move i)?
+    let left=gather_at(h,m,l,0,f,move i,false)?
     defer h.release(left.data)
-    let right=gather_at(h,m,rmap,1,f,move j)?
+    let right=gather_at(h,m,rmap,1,f,move j,false)?
     defer h.release(right.data)
     let gathered=h.timestamp()?
     let pairs=pair_locations(left.index,right.index,g)?

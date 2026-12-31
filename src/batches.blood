@@ -139,6 +139,14 @@ priv struct RunConfig {
     retained: u64
     start: u64, pool: u64, take: u64, bonus: f64, rapid: bool, fraction: f64, beam: u64
 }
+pub fn BatchOptions.checkpoint_format(b: BatchOptions) -> u64 {
+    if b.single.wall { return if b.rapid { 7u64 } else { 6u64 } }
+    if b.quadratic { return 5 }
+    if b.shorelines { return 4 }
+    if b.rapid { return 3 }
+    2
+}
+
 pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails { Problem } {
     let target=if b.single.mask.is_empty() { "data/earth.png" } else { b.single.mask.clone() }
     let model=if b.model=="analytic" { "analytic" } else { digest(b.model)? }
@@ -150,7 +158,7 @@ pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails
     // The full search also uses it to discard candidates before checkpointing.
     let retained=if b.rapid { 0u64 } else { b.single.limit }
     let selection=std.text.to_hex([v for v in std.crypto.sha256(schedule)])
-    std.json.encode(RunConfig { format:if b.single.wall { 6u64 } else if b.quadratic { 5u64 } else if b.shorelines { 4u64 } else if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
+    std.json.encode(RunConfig { format:b.checkpoint_format(),version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
         start:b.start,pool:b.pool,take:b.take,bonus:b.bonus,rapid:b.rapid,fraction:b.single.fraction,beam:b.single.beam })
 }
 

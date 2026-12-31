@@ -177,6 +177,23 @@ build/earthfinder sketch "$out" --alternates --device cuda --threads 2 --out "$o
 build/earthfinder recognize "$out/more" --wall --rays 3 --keep 128 --sheets 1 --detail --device cuda --threads 2 --out "$out/all"
 ```
 
+## Sampling closer to the wall center
+
+On 512 seeds, interpolating the two noise patches at the aligned center changed the leading location for 175 seeds. It took 171.95 seconds to search all four groups, up from 167.24 seconds. The search took 2.8% longer and the coastline scores improved. The changes in land overlap and open water were inconclusive.
+
+Minecraft Java 26.4.1 checked both locations for each of the 175 changes. That covered 1,594,496 columns at a stride of 16 blocks. The first two columns of scores below cover those 175 pairs. The last column includes all 512 seeds, with zero change for the 337 that chose the same location. Values use a 0–100 scale and the intervals are approximate paired 95% ranges for the mean change.
+
+| Measure | Original center | Aligned center | Mean change across all seeds |
+|---|---:|---:|---:|
+| Land IoU | 42.28 | 42.40 | +0.04 ± 0.22 |
+| Coastline | 21.52 | 22.84 | +0.45 ± 0.21 |
+| Coastline by region | 31.45 | 32.98 | +0.52 ± 0.25 |
+| Open water | 75.48 | 75.87 | +0.13 ± 0.44 |
+| Straits | 28.25 | 30.14 | +0.65 ± 1.21 |
+| Combined rank | 40.85 | 43.43 | +0.88 ± 0.33 |
+
+Each [timed run](results/blood/measurements/alignment-time.tsv) used 128 seeds from a pool of 65,536 offset signatures. The two builds ran in alternating order with `--wall --quadratic --grid 16 --columns 16 --fraction 0.00087 --beam 280 --ice 0.009`. After each run, `sketch --alternates` and `recognize --wall --rays 3 --keep 128 --sea-level` selected one view per seed. The [paired measurements](results/blood/measurements/alignment.tsv) include the coordinates and both sets of scores. The Java rows describe sparse samples of base terrain. They do not measure the final map items.
+
 ## Predicting land at sea level
 
 Minecraft Java 26.4.1 sampled 353 locations, each in a different seed. None of these views were in the 80 used to tune the estimate. They come from a coastline search, so errors on these views may differ from errors at random coordinates.
