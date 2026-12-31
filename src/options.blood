@@ -117,6 +117,7 @@ earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
 earthfinder coasts SURVEY ... [--out FILE.json]
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
 earthfinder wall-capture --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]
+earthfinder wall-capture (--seed N | --from DIR) --window X Z WIDTH --out DIR
 earthfinder wall-save SURVEY [--threads N]
 earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]

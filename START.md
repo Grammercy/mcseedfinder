@@ -65,6 +65,19 @@ To explore an existing Default world with the same seed, enable commands and run
 
 ## Make a wall of Minecraft maps
 
+If you already know the center X, center Z and width of a view, pass them to `--window`. This example recreates the 988 × 494 view of Africa and Eurasia on 45 maps.
+
+```bash
+build/earthfinder wall-capture --seed 25700892991913 --window 22543240 -21199697 988 --out run/africa
+build/earthfinder wall-save run/africa
+```
+
+The finder surveys the requested blocks and fills each map that touches the view. Open `maps/window.png` for the exact view and `maps/stitched.png` for the full tiles. When the view fills the tiles exactly, the finder writes only `stitched.png`. Widths must be multiples of four up to 4,096 blocks. Every complete map must fit inside the world border.
+
+If you kept the raw output of `verify/run.sh surface-maps`, replace `--seed N` with `--from RAW_DIR`. You can try different windows inside that survey without generating any new chunks.
+
+Use `--frame` to specify the edges of a complete 2:1 wall.
+
 ```bash
 build/earthfinder wall-capture --seed 37179115896491 --frame -15927104 27561408 1536 --out run/americas
 build/earthfinder wall-save run/americas
@@ -74,7 +87,7 @@ The first command generates 4,608 finished chunks and fills 72 level 0 maps. Ope
 
 For a 2:1 wall, choose a width divisible by 256. The western and northern edges must both be 64 blocks below a multiple of 128. Add `--fit` to search for a better frame within the generated area. This keeps adjacent, complete maps in their original order.
 
-Use `--fit-window` when the best edge falls partway through a map. The finder measures the coastlines in Minecraft's map colors. It keeps every map that touches the chosen rectangle in `maps/stitched.png` and saves the exact rectangle as `maps/window.png` when the two differ. The playable wall always uses complete maps.
+Add `--fit-window` to a survey frame to have the finder pick the crop from the coastlines in Minecraft's map colors. The playable wall always uses complete maps.
 
 To cover a survey with partial tiles at the edges, run `build/earthfinder map-wall run/best --out run/best/maps`. The command saves the complete grid and an exact crop called `window.png` when the two differ.
 

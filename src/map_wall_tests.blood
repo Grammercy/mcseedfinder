@@ -1,5 +1,31 @@
 namespace earthfinder;
 
+test "an exact wall can cross tile seams and must keep every complete map inside the border" {
+    let f=Frame { seed: -7,x:map_corner(BORDER)-5,z: -map_corner(BORDER)+5,width:4 }
+    assert wall_in_bounds(f)
+    f.x=BORDER-2
+    assert f.valid() && !wall_in_bounds(f)
+    f.x=0
+    f.z= -BORDER+1
+    assert f.valid() && !wall_in_bounds(f)
+    f.z=0
+    f.width=4096
+    assert wall_in_bounds(f)
+    f.width=4100
+    assert !wall_in_bounds(f)
+    f.width=0
+    assert !wall_in_bounds(f)
+}
+
+test "an exact window round trips the first and last pixels of an unaligned survey" {
+    let outer=Frame { seed:42,x: -1937,z:429,width:1800 }
+    for (x,z,w) in [(0u64,0u64,1800u64),(0,0,4),(1796,898,4),(9,73,1008)] {
+        let wanted=Crop { x,z,width:w,iou:0.0 }
+        let crop=wall_crop(outer,wanted.frame(outer))?
+        assert crop.x==x && crop.z==z && crop.width==w
+    }
+}
+
 test "survey crop starts at the real map offset and crosses both seams without moving a pixel" {
     let f=Frame { seed:25700892991913,x:64,z: -64,width:8 }
     let img=image.Image { w:256,h:256,pixels:Vec.filled(4*65536,0u8) }
@@ -60,6 +86,29 @@ test "a small window across four maps keeps every covered tile even when no cent
             assert b.len()==16384 && b[0]==(i+4).to_u8() && b[16383]==b[0]
         }
         assert !(std.sys.Fs.exists("$root/out/map-0.bin") ?? true)
+    }
+}
+
+test "a map silhouette reads the inner corners of four unaligned tiles" {
+    provide { std.sys.Host } {
+        let dir=scratch("build/window-silhouette")?
+        defer discard(dir)
+        let f=Frame { seed:7,x: -64,z:64,width:8 }
+        write_text("$dir/maps.txt","2 -128 128\n0 -128 0\n3 0 128\n1 0 0\n")?
+        for i in 0u64..4 {
+            let pixels=Vec.filled(16384,(48+i).to_u8())
+            let x=if i%2==0 { 124u64 } else { 0u64 }
+            let z=if i<2 { 126u64 } else { 0u64 }
+            pixels[128*z+x+i]=5
+            write_file("$dir/map-$i.bin",pixels)?
+        }
+        let mask=map_silhouette(dir,f)?
+        assert mask.len()==32
+        for i in 0u64..32 {
+            assert (mask[i]==255)==(i==0 || i==5 || i==18 || i==23)
+        }
+        write_file("$dir/map-3.bin",Vec.filled(16384,0u8))?
+        assert (try map_silhouette(dir,f)).is_err()
     }
 }
 

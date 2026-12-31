@@ -8,7 +8,8 @@ pub fn map_silhouette(root: str,f: Frame) -> Vec<u8> needs { std.sys.Fs } fails 
     let used: Set<u64> = Set.new()
     let ids: Set<u64> = Set.new()
     let mask=Vec.filled(f.width*f.height(),0u8)
-    if !aligned_wall(f) { fail Problem { message:"A whole wall must align with the map grid" } }
+    let offset_x=(f.west()-grid.west).to_u64()
+    let offset_z=(f.north()-grid.north).to_u64()
     let lines=std.text.lines(read_text("$root/maps.txt")?.trim())
     for line in lines {
         let v=std.text.split_whitespace(line)
@@ -18,10 +19,16 @@ pub fn map_silhouette(root: str,f: Frame) -> Vec<u8> needs { std.sys.Fs } fails 
         if !used.insert(at) || !ids.insert(tile.id) { fail Problem { message:"Duplicate map in wall" } }
         let colors=read_file("$root/map-${tile.id}.bin")?
         if colors.len()!=16384 { fail Problem { message:"Wrong size for map ${tile.id}" } }
-        let origin=at/grid.columns*128*f.width+at%grid.columns*128
+        let col=at%grid.columns*128
+        let row=at/grid.columns*128
         for i in 0u64..16384 {
             if colors[i]<4 { fail Problem { message:"Unexplored map in the survey" } }
-            if colors[i]/4!=12 { mask[origin+i/128*f.width+i%128]=255 }
+            if colors[i]/4==12 { continue }
+            let x=col+i%128
+            let z=row+i/128
+            if x>=offset_x && z>=offset_z && x<offset_x+f.width && z<offset_z+f.height() {
+                mask[(z-offset_z)*f.width+x-offset_x]=255
+            }
         }
     }
     if lines.len()!=grid.columns*grid.rows { fail Problem { message:"Incomplete wall of maps" } }
@@ -49,17 +56,26 @@ pub fn wall_options(mask: [u8],f: Frame,t: Target,fit_wall: bool) -> Vec<IconGra
     candidates
 }
 
+pub fn wall_in_bounds(f: Frame) -> bool {
+    if !f.valid() || f.width>4096 { return false }
+    let g=map_grid(f)
+    g.west>= -BORDER && g.north>= -BORDER && g.west+128*g.columns.to_i64()<=BORDER &&
+        g.north+128*g.rows.to_i64()<=BORDER
+}
+pub fn wall_crop(source: Frame,f: Frame) -> Crop fails { Problem } {
+    if !f.valid() || !source.valid() { fail Problem { message:"Invalid surface or map rectangle" } }
+    let x=f.west()-source.west()
+    let z=f.north()-source.north()
+    if f.seed!=source.seed || x<0 || z<0 || x.to_u64()+f.width>source.width ||
+        z.to_u64()+f.height()>source.height() { fail Problem { message:"The map window falls outside the survey" } }
+    Crop { x:x.to_u64(),z:z.to_u64(),width:f.width,iou:0.0 }
+}
 pub fn surface_window(s: Surface,f: Frame) -> Surface fails { Problem } {
-    if !f.valid() || !s.frame.valid() || s.blocks.len()!=s.frame.width*s.frame.height()*11 {
-        fail Problem { message:"Invalid surface or map rectangle" }
-    }
-    let x=f.west()-s.frame.west()
-    let z=f.north()-s.frame.north()
-    if f.seed!=s.frame.seed || x<0 || z<0 || x.to_u64()+f.width>s.frame.width ||
-        z.to_u64()+f.height()>s.frame.height() { fail Problem { message:"Selected map wall is outside the finished survey" } }
+    let crop=wall_crop(s.frame,f)?
+    if s.blocks.len()!=s.frame.width*s.frame.height()*11 { fail Problem { message:"Invalid survey size" } }
     let rows: Vec<u8> = Vec.with_capacity(f.width*f.height()*11)
     for i in 0u64..f.height() {
-        let k=11*((z.to_u64()+i)*s.frame.width+x.to_u64())
+        let k=11*((crop.z+i)*s.frame.width+crop.x)
         rows.push_bytes(s.blocks.view_range(k,k+11*f.width))
     }
     Surface { frame:f,chunks:f.chunks(),blocks:rows,names:s.names.clone() }
@@ -90,34 +106,44 @@ pub fn wall_capture(args: [str])
     let root=""
     let fit_wall=false
     let fit_window=false
+    let exact=false
     let pick=1u64
     let i=0u64
     while i<args.len() {
         let key=args[i]
         i+=1
         if key=="--from" { root=next_arg(args,mut i)? }
+        else if key=="--window" || key=="--frame" {
+            if rest.contains("--frame") { fail Problem { message:"Choose one map window or one survey frame" } }
+            exact=key=="--window"
+            rest.push("--frame")
+        }
         else if key=="--fit" { fit_wall=true }
         else if key=="--fit-window" { fit_window=true }
         else if key=="--pick" { pick=arg_u64(next_arg(args,mut i)?)? }
         else { rest.push(key.clone()) }
     }
     let o=options(rest)?
-    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some()) || (fit_window && (fit_wall || pick!=1)) {
-        fail Problem { message:"Use wall-capture (--seed N --frame X Z WIDTH | --from RAW_DIR) --out DIR [--fit | --fit-window] [--world]" }
+    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some() && !exact) ||
+        (fit_window && (fit_wall || pick!=1)) || (exact && (fit_wall || fit_window || pick!=1)) {
+        fail Problem { message:"Use wall-capture (--frame X Z WIDTH | --window X Z WIDTH | --from RAW_DIR) --out DIR [--world]" }
     }
     let dir=scratch(o.out)?
     defer discard(dir)
     let log=""
-    if root.is_empty() {
-        let .Some(f)=o.frame else { fail Problem { message:"Give a map-aligned frame or use --from" } }
-        if !aligned_wall(f) || f.width>4096 {
+    let generate=root.is_empty()
+    if generate {
+        let .Some(f)=o.frame else { fail Problem { message:"Give a frame, a window or a finished survey with --from" } }
+        if !wall_in_bounds(f) { fail Problem { message:"Use a width up to 4096 with all filled maps inside the world border" } }
+        if !exact && !aligned_wall(f) {
             fail Problem { message:"Choose a width divisible by 256, at most 4096, with northwest corner at 128k - 64 on each axis" }
         }
         root=dir.clone()
         log=minecraft(["surface-maps","${f.seed}","${f.x}","${f.z}","${f.width}",root.clone()],root,o.threads)?
     }
     let source=raw_surface(root)?
-    if o.frame is .Some(f) {
+    if !exact && !aligned_wall(source.frame) { fail Problem { message:"A whole wall must align with the map grid" } }
+    if generate && o.frame is .Some(f) {
         let other=source.frame
         if f.seed!=other.seed || f.x!=other.x || f.z!=other.z || f.width!=other.width {
             fail Problem { message:"Generated map wall does not match the requested location" }
@@ -126,8 +152,12 @@ pub fn wall_capture(args: [str])
     let t=Target.earth()?
     let land=map_silhouette(root,source.frame)?
     let choices: Vec<IconGrade> = []
-    if fit_window {
-        let crop=fit_map(land,source.frame.width,t,coast_target(t),o.threads)?
+    if exact || fit_window {
+        let crop=if exact {
+            let .Some(request)=o.frame else { fail Problem { message:"Missing map window" } }
+            if !generate && !rest.contains("--seed") { request.seed=source.frame.seed }
+            wall_crop(source.frame,request)?
+        } else { fit_map(land,source.frame.width,t,coast_target(t),o.threads)? }
         let mask=sampled_crop(land,source.frame.width,crop,CANVAS)
         choices.push(grade_icon(crop.frame(source.frame),mask,CANVAS,t.land,earth_coasts(t)))
     } else { choices=wall_options(land,source.frame,t,fit_wall) }
