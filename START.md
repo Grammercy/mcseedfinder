@@ -17,14 +17,15 @@ build/earthfinder --help
 
 The bootstrap downloads the server files from Mojang and verifies their checksums. It stores them under `~/.cache/mcseedfinder`. Set `MCSEEDFINDER_CACHE` before setup to use a different directory. Leave the variable set for later commands.
 
-The CPU solver reads an Overworld density spline from the server JAR. Java runs when you request Minecraft measurements or a save. You can inspect the two bundled surveys before downloading Minecraft.
+The CPU solver reads an Overworld density spline from the server JAR. Java runs when you request Minecraft measurements or a save. You can inspect the three bundled surveys before downloading Minecraft.
 
 ```bash
+build/earthfinder score results/improved/29231098129361
 build/earthfinder score results/improved/8316642498411
 build/earthfinder regions results/improved/20618520708832
 ```
 
-The first command should report **57.08% full land overlap** and **60.84% visible overlap**.
+The first seed scores **57.63% full land overlap** and **60.26% visible overlap**. The second scores 57.08% and 60.84%.
 
 ## Search one seed
 
@@ -125,12 +126,13 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 - To pause at the next seed, create an empty `run/batch/stop` file. Remove the file and repeat the command with `--resume` to continue.
 - To check a particular sampled seed, replace `--verify 1` with `--pick SEED`. Repeat `--pick` for multiple seeds.
 - To cover more signatures, use `--rounds N` with a new output directory. Each round takes a separate pool of signatures. Set `--start` to choose the first index.
+- For clearer continent outlines, try `build/earthfinder hunt --shorelines --pool 4096 --take 12 --out run/coast`. You can also use `--shorelines` with `adapt`. This option applies to the fast Earth search at widths 12, 14, 16 and 18. [See the trade-off in open water](BENCHMARKS.md#how-much-does-the-shoreline-filter-change).
 - To drop the polar preference, set `--ice 0`. Custom masks use the analytic selector. Pass `--thorough` for the full set of search stages.
 - To combine Earth runs, use `build/earthfinder screen run/batch run/other --out run/mixed --probe 12`. The shortlist balances overall overlap, continent coverage, and separate ice objectives.
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The current coastline search uses format 3. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default and format 4 with `--shorelines`. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
 
 ## Try a different outline on the same locations
 

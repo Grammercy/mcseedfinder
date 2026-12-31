@@ -88,7 +88,7 @@ priv fn run_hunt(b: BatchOptions,t: Target,plan: [Job],cache: str,root: str) -> 
     let fast: Vec<Rapid> = []
     let ordinary: Vec<Search> = []
     defer release_solvers(fast,ordinary,h)
-    if b.rapid { fast.push(rapid(h,t)?) } else { ordinary.push(prepare(h,t,o.grid,o.columns)?) }
+    if b.rapid { fast.push(rapid(h,t,b.shorelines)?) } else { ordinary.push(prepare(h,t,o.grid,o.columns)?) }
     let n=0u64
     let during=std.sys.Clock.now()
     for i in 0u64..plan.len() {

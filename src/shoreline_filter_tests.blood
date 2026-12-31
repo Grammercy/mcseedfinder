@@ -1,0 +1,86 @@
+namespace earthfinder;
+
+test "shoreline selection keeps the seed schedule and protects both kinds of checkpoint" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let dir=scratch("build/shore-checkpoints")?
+        defer discard(dir)
+        let b=batch_options(["--out",dir.clone(),"--pool","64","--take","4"])?
+        let t=Target.earth()?
+        let order=std.json.encode(jobs(t,b)?)
+        assert !b.shorelines
+        let _=checkpoint_dir(b,order)?
+        b.resume=true
+        b.shorelines=true
+        assert order==std.json.encode(jobs(t,b)?)
+        assert (try checkpoint_dir(b,order)).is_err()
+        b.single.out="$dir/coast"
+        let _=checkpoint_dir(b,order)?
+        let _=checkpoint_dir(b,order)?
+        b.shorelines=false
+        assert (try checkpoint_dir(b,order)).is_err()
+    }
+}
+
+test "shoreline filters require a calibrated Earth search with a supported width" {
+    let b=batch_options(["--shorelines","--columns","12","22"])?
+    assert b.shorelines && b.rapid && !b.explore
+    let (a,n)=adaptive_options(["--cycles","1","--out","run","--shorelines"])?
+    assert n==1 && a.shorelines && a.explore
+    assert (try batch_options(["--shorelines","--thorough"])).is_err()
+    assert (try batch_options(["--shorelines","data/heart.png"])).is_err()
+    assert (try batch_options(["--shorelines","--columns","18","16","14"])).is_err()
+    assert (try batch_options(["--shorelines","--columns","10","20"])).is_err()
+}
+
+test "the shoreline blend preserves the average and leaves other widths alone" {
+    provide { std.sys.Host } {
+        let coast=shoreline_filters(true)?
+        let off=shoreline_filters(false)?
+        assert coast.len()==4 && off.is_empty()
+        for w in [8u64,10,12,14,16,18,20,22,32] {
+            let row=Vec.filled(w*w/2,0.0f32)
+            row[0]=0.5
+            row[1]= -0.5
+            let original=row.clone()
+            favor_shorelines(off,w,mut row)
+            assert original.eq(row)
+            favor_shorelines(coast,w,mut row)
+            if w>=12 && w<=18 {
+                let taps=coast[w/2-6]
+                let size=0.0f64
+                for i in 0u64..row.len() {
+                    size+=taps[i].abs().to_f64()
+                    assert (row[i]-(0.1*original[i]+0.9*taps[i])).abs()<0.0000001
+                }
+                assert average(row).abs()<0.000001 && (size-1.0).abs()<0.000002
+            } else { assert original.eq(row) }
+        }
+    }
+}
+
+test "training takes ranked frames and excludes held-out seeds and unmatched scales" {
+    provide { std.sys.Host } {
+        let dir=scratch("build/shore-training")?
+        defer discard(dir)
+        let path="$dir/views.json"
+        let inputs=[
+            Frame { seed:43,x:101,z:20,width:1040 },
+            Frame { seed:42,x:101,z:20,width:1400 },
+            Frame { seed: -44,x:101,z:20,width:1848 },
+            Frame { seed:33,x:101,z:20,width:1036 },
+            Frame { seed:32,x:101,z:20,width:1852 },
+        ]
+        let rows=[ShoreView { frame:place(f) } for f in inputs]
+        atomic_text(path,std.json.encode(rows))?
+        let keep=example_patches(path)?
+        assert keep.len()==2 && keep[0].frame.seed==43 && keep[1].frame.seed== -44
+        assert keep[0].weight==1.0 && (keep[1].weight-1.0/1.7).abs()<0.000001
+        let held: Vec<ShoreView> = [ShoreView { frame:place(inputs[1]) }]
+        atomic_text(path,std.json.encode(held))?
+        assert (try example_patches(path)).is_err()
+        atomic_text(path,"[]")?
+        assert (try example_patches(path)).is_err()
+        atomic_text(path,"[{}]")?
+        assert (try example_patches(path)).is_err()
+    }
+}

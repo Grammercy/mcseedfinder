@@ -5,7 +5,7 @@ pub fn locations(improved: bool) -> Vec<Location> {
     if improved {
         return [
             Location { key:"50227046684605",title:"Best shape" },
-            Location { key:"8316642498411",title:"Top score" },
+            Location { key:"8316642498411",title:"High visible overlap" },
             Location { key:"55071342910570",title:"All regions" },
             Location { key:"18858342965405",title:"Island Australia" },
             Location { key:"20618520708832",title:"Greenland ice" },

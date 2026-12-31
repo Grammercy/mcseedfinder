@@ -107,10 +107,10 @@ earthfinder [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
 
 Search selected offsets
 earthfinder plan [MASK] [--pool N --take N --start N --rounds N]
-earthfinder hunt [MASK] --out DIR [--resume] [--ice WEIGHT] [--thorough]
+earthfinder hunt [MASK] --out DIR [--resume] [--ice WEIGHT] [--shorelines|--thorough]
             [--model MODEL.npz|analytic] [--pool N --take N --start N --rounds N]
             [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|cuda]
-earthfinder adapt --out DIR --cycles N [--take N --rounds N --start N --resume]
+earthfinder adapt --out DIR --cycles N [--shorelines] [--take N --rounds N --start N --resume]
 earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [--probe N]
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
 earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
@@ -122,7 +122,7 @@ earthfinder wall-save SURVEY [--threads N]
 earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]
     [--keep N] [--wall] [--detail] [--sheets N] [--probe N] [--stride N]
-earthfinder calibrate KERNEL_DIR --out FILTERS.npz
+earthfinder calibrate KERNEL_DIR [--shorelines recognition.json] --out FILTERS.npz
 
 Inspect and share
 earthfinder capture [MASK] --seed N --frame X Z WIDTH --out DIR [--world]

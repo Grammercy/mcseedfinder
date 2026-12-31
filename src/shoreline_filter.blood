@@ -1,0 +1,25 @@
+namespace earthfinder;
+
+pub const SHORELINES: str = "data/shorelines.npz";
+
+pub fn shore_width(w: u64) -> bool { w>=12 && w<=18 && w%2==0 }
+
+pub fn shoreline_filters(enabled: bool) -> Vec<Vec<f32>> needs { std.sys.Fs } fails { Problem } {
+    let filters: Vec<Vec<f32>> = []
+    if !enabled { return filters }
+    let a=archive_read(SHORELINES)?
+    for w in [12u64,14,16,18] {
+        let v=array_floats(a,"w$w")?
+        if v.len()!=w*w/2 { fail Problem { message:"Invalid shoreline filter for width $w" } }
+        filters.push(move v)
+    }
+    filters
+}
+
+// Only the first correlation changes. Keep a tenth of the original
+// filter so that a seed's climate settings can still influence selection.
+pub fn favor_shorelines(filters: [Vec<f32>],w: u64,mut inverse: [f32]) {
+    if filters.is_empty() || !shore_width(w) { return }
+    let coast=filters[w/2-6]
+    for k in 0u64..inverse.len() { inverse[k]+=0.90*(coast[k]-inverse[k]) }
+}

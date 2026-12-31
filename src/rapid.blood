@@ -5,6 +5,7 @@ pub struct Rapid {
     pub target: PolarTarget
     pub coarse: Vec<Fields>
     pub learned: zip.Archive
+    pub outlines: Vec<Vec<f32>>
 }
 pub fn Rapid.close(r: Rapid,h: Engine) needs { CudaApi } {
     r.search.close(h)
@@ -37,12 +38,13 @@ pub fn coast_fields(t: Target,h: Engine,w: u64) -> Fields needs { CudaApi } fail
     for v in edge.charge { data.push(0.64*v) }
     Fields { width:w,columns:11,mass:total.to_f32(),land,packed:h.upload(move data)?,edge_span:span }
 }
-pub fn rapid(h: Engine,t: Target) -> Rapid needs { CudaApi,std.sys.Fs,std.sys.Env } fails { Problem } {
+pub fn rapid(h: Engine,t: Target,shorelines: bool) -> Rapid needs { CudaApi,std.sys.Fs,std.sys.Env } fails { Problem } {
     let learned=archive_read(FILTERS)?
+    let outlines=shoreline_filters(shorelines)?
     let target=polar_target(t,120)?
     let table=h.upload(depth_table()?)?
     let s=Search { basis:noise_basis(),table,m:0,filters:[],stages:quick_steps(),fields:[],climate:3 }
-    let r=Rapid { search:s,target,coarse:[],learned }
+    let r=Rapid { search:s,target,coarse:[],learned,outlines }
     errdefer r.close(h)
     for j in 0u64..13 { r.coarse.push(coast_fields(t,h,8+2*j)?) }
     for step in r.search.stages { r.search.fields.push(coast_fields(t,h,step.width)?) }
@@ -64,6 +66,7 @@ pub fn rapid_filter(r: Rapid,h: Engine,t: Target,g: Grid,v: Strategy) -> Filter 
         for i in 0u64..other.len() { c.inverse[i]=strengths[k]*c.inverse[i]+(1.0-strengths[k])*other[i] }
     }
     normalize(mut c.inverse)
+    favor_shorelines(r.outlines,g.width,mut c.inverse)
     let tuning=Tuning { reg:knobs[k],penalty:knobs[k]*1.04,bias:c.offset+offsets[k],threshold:sea[k],sigma:spread[k],stride:12 }
     let inverse=h.upload(c.inverse.clone())?
     errdefer h.release(inverse)

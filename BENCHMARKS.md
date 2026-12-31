@@ -103,3 +103,35 @@ I ran the same 256 seeds through the [previous solver](https://github.com/Gramme
 The new search found more room between continents at a cost in total land overlap. The change in coastline score was small. Across all 64 samples per run it went from 0.268 to 0.266. The open water score measures distance from land in the target oceans. A score of 0.838 does not mean that 83.8% of the ocean pixels matched.
 
 The [individual samples](results/blood/measurements/coasts.tsv) include the seed, location and rank. Each run started at offset 627179520 with a pool of 65536 and a take of 256. This experiment used the first location per seed. The optional `sketch --alternates` pass can also check the other retained locations.
+
+## How much does the shoreline filter change?
+
+Both runs selected the same 1,024 seeds from 262,144 offset signatures. None of the seeds appeared in the training list. Across all 1,024 previews, the mean outline score rose from 25.57 to 25.88 and predicted land overlap fell from 47.28% to 47.09%.
+
+In 449 cases the two proposed centers differed by more than 200 blocks in total east-west and north-south displacement. I sorted those seeds by remainder after division by 42,976,691 and took the first 128 for a paired comparison. I also checked the top 42 previews from each run. Those lists shared 20 seeds. Java Edition 26.4.1 sampled base terrain every 16 blocks and the finder adjusted each view on that grid.
+
+| Java samples | Search | Land overlap | Outline | Open water | Continent balance |
+|---|---|---:|---:|---:|---:|
+| Same 128 seeds | Default | 45.29% | 25.10 | 76.58 | 21.60 |
+| Same 128 seeds | `--shorelines` | 45.27% | 26.20 | 76.30 | 23.28 |
+| Top 42 per run | Default | 45.48% | 29.53 | 79.32 | 27.41 |
+| Top 42 per run | `--shorelines` | 45.39% | 30.88 | 77.28 | 29.79 |
+
+The last three columns are scores out of 100. The top 42 gained 1.35 outline points but lost 2.04 open water points. The [sample rows](results/blood/measurements/shoreline-samples.tsv) include both proposals and adjusted coordinates. The `pair` and `top42` columns select the groups above. A row can belong to both. These averages describe the sampled terrain. A finished map can change when Minecraft adds vegetation, ice and structures.
+
+To repeat the preview comparison on CUDA, run the commands below twice, using a fresh directory and adding `--shorelines` to the second hunt.
+
+```bash
+out=run/default
+build/earthfinder hunt --out "$out" --start 810024960 --pool 262144 --take 1024 --grid 18 --columns 16 --fraction 0.00087 --beam 280 --ice 0.009 --device cuda --threads 2 --limit 6
+build/earthfinder sketch "$out" --alternates --device cuda --threads 2 --out "$out/extra"
+build/earthfinder recognize "$out/extra" --rays 3 --keep 1024 --sheets 1 --detail --threads 2 --device cuda --out "$out/all"
+```
+
+To repeat the terrain check, use all 185 distinct seeds in the table. Run this once for each value of `out` above.
+
+```bash
+tail -n +2 results/blood/measurements/shoreline-samples.tsv | cut -f1 | sort -u | jq -R . > "$out/seeds.jsonl"
+jq --slurpfile ids "$out/seeds.jsonl" 'map(select(.frame.seed as $id | $ids | index($id)))' "$out/all/recognition.json" > "$out/picks.json"
+build/earthfinder recognize "$out/picks.json" --keep 185 --probe 185 --stride 16 --device cuda --threads 2 --out "$out/samples"
+```

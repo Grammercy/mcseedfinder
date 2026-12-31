@@ -82,6 +82,24 @@ With `--refine`, the finder fits two more grids of 92 and 128 columns and projec
 
 These filters can discard promising combinations. A better seed can exist in an unselected part of the pool, at another grid resolution, or elsewhere in the same world. The result is the best measured candidate so far.
 
+## Learn which patches make a clear shoreline
+
+`hunt --shorelines` changes the first filter on each noise tile. It leaves seed selection, coordinate reconstruction and scoring alone. For widths 12, 14, 16 and 18, the search mixes 90% of the [learned filter](data/shorelines.npz) with 10% of the usual climate filter. Other widths use the usual filter.
+
+I ranked 6,700 views by the shape and placement of their coastlines. [Training](src/shoreline_fit.blood) kept 4,523 views between 1,040 and 1,850 blocks wide, reserving seeds divisible by seven. For each view the fitter recovers both noise patches at the same coordinates. Each patch contributes the first five octaves of one stack. A view at zero-based rank `k` among `N` views carries weight `1 / (1 + 1.75 k / N)`.
+
+The fitter estimates a mean patch and a covariance matrix from those observations. It mixes 67% of that covariance with 33% of the background covariance, adds 0.001 to the diagonal and solves the resulting linear system with the mean patch on the right. It removes the mean of the filter coefficients and normalizes their absolute sum to one. The four filters take 2,556 bytes together.
+
+To reproduce the fit, extract the [ranked frames and background matrices](results/blood/measurements/shoreline-training.zip) from the repository. To try another ranking, replace `views.json` with the `recognition.json` from an Earth search.
+
+```bash
+unzip -q results/blood/measurements/shoreline-training.zip -d run/training
+build/earthfinder calibrate run/training --shorelines run/training/views.json --out run/shorelines.npz
+cmp data/shorelines.npz run/shorelines.npz
+```
+
+The [Java comparison](BENCHMARKS.md#how-much-does-the-shoreline-filter-change) measures how much this helped and where it cost open water.
+
 ## Compare coastlines
 
 During the inverse search the solver samples pairs of points a short distance apart. Let `t` be the change in land probability between the two target points, and `p` the same change in the candidate. Each pair contributes `2tp − 0.68p²` before normalization. The first term rewards a coast facing the right way. The second charges for a coast where the target has open water. The [filter](src/edge_loss.blood) combines the linear terms once. The [device code](src/field.blood) measures the remaining squared differences as it scores each candidate.

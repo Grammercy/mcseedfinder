@@ -1,0 +1,114 @@
+namespace earthfinder;
+
+// Learn both continentalness patches separately at the same location.
+// One observation is one seed and frame, with two equally weighted sides.
+priv struct PatchSamples { mean: Vec<f64>, cross: Vec<f64>, total: f64 }
+
+@overflow(wrap)
+priv fn PatchSamples.record(mut s: PatchSamples,x: [f64],weight: f64) {
+    s.total+=weight
+    for i in 0u64..x.len() {
+        let v=weight*x[i]
+        s.mean[i]+=v
+        for j in 0u64..=i { s.cross[i*x.len()+j]+=v*x[j] }
+    }
+}
+
+priv fn PatchSamples.filter(mut s: PatchSamples,null_cov: [f64]) -> Vec<f32> fails { Problem } {
+    let n=s.mean.len()
+    if s.total<=0.0 || null_cov.len()!=n*n { fail Problem { message:"Missing samples or wrong background covariance" } }
+    for i in 0u64..n { s.mean[i]/=s.total }
+    for i in 0u64..n {
+        for j in 0u64..=i {
+            let k=i*n+j
+            let covariance=s.cross[k]/s.total-s.mean[i]*s.mean[j]
+            s.cross[k]=0.67*covariance+(1.0-0.67)*null_cov[k]
+        }
+        s.cross[i*n+i]+=0.001
+    }
+    cholesky(mut s.cross,n)?
+    substitute(s.cross,mut s.mean)
+    let mean=mean64(s.mean)
+    let scale=0.0f64
+    for v in s.mean { scale+=(v-mean).abs() }
+    if scale<=0.0 || !scale.is_finite() { fail Problem { message:"The selected views have no contrast" } }
+    let taps=[(v/scale).to_f32() for v in s.mean]
+    let center=average(taps)
+    for i in 0u64..n { taps[i]-=center }
+    taps
+}
+
+@derive(std.Json)
+priv struct ShoreView { frame: Place }
+priv struct ExamplePatch { frame: Frame,weight: f64 }
+
+priv fn example_patches(source: str) -> Vec<ExamplePatch> needs { std.sys.Fs } fails { Problem } {
+    let rows=std.json.decode<Vec<ShoreView>>(read_text(source)?) catch { _ => fail Problem { message:"Expected a ranked list of views in $source" } }
+    let views: Vec<ExamplePatch> = []
+    for k in 0u64..rows.len() {
+        let f=rows[k].frame.frame()?
+        // Reserve one in seven seed numbers and keep the scale close
+        // to that used when selecting the continentalness patches.
+        if f.seed%7==0 || f.width<1040 || f.width>1850 { continue }
+        let weight=1.0/(1.0+1.75*k.to_f64()/rows.len().to_f64())
+        views.push(ExamplePatch { frame:f,weight })
+    }
+    if views.is_empty() { fail Problem { message:"No eligible frames in $source. Use widths 1040–1850 and seed numbers not divisible by seven." } }
+    views
+}
+
+@overflow(wrap)
+priv fn measure_patches(b: Basis,views: [ExamplePatch],w: u64) -> PatchSamples {
+    let n=w*w/2
+    let s=PatchSamples { mean:Vec.filled(n,0.0f64),cross:Vec.filled(n*n,0.0f64),total:0.0 }
+    let x=Vec.filled(n,0.0f64)
+    for view in views {
+        let f=view.frame
+        let world=b.world(f.seed)
+        let perm=[p.to_f32() for p in world.permutation]
+        let meta: Vec<f32> = []
+        world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut meta)
+        for i in 0u64..40 { meta.push(world.offsets[i*3+2]) }
+        let step=f.width.to_f32()/w.to_f32()
+        for side in 0u64..2 {
+            for j in 0u64..n {
+                let dx=((j%w).to_f32()-0.5*w.to_f32()+0.5)*step
+                let dz=((j/w).to_f32()-0.25*w.to_f32()+0.5)*step
+                let value=0.0f32
+                for oct in 0u64..5 { value+=compact_noise(perm,world.gradients,meta,0,0,side*9+oct,dx,dz) }
+                x[j]=value.to_f64()
+            }
+            s.record(x,view.weight)
+        }
+    }
+    s
+}
+
+pub fn train_shorelines(kernels: str,source: str,dest: str) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let views=example_patches(source)?
+    let b=noise_basis()
+    let a=zip.Archive.new()
+    for w in [12u64,14,16,18] {
+        let background=array_doubles(archive_read("$kernels/kernel$w.npz")?,"bg")?
+        let samples=measure_patches(b,views,w)
+        let v=samples.filter(background)?
+        floats_put(mut a,"w$w","${v.len()},",v)?
+    }
+    write_file(dest,a.to_bytes())?
+    say("Trained four shoreline filters from ${views.len()} views and saved them to $dest")
+}
+
+test "the linear classifier centers the filter and rejects a nonpositive covariance or uniform views" {
+    let s=PatchSamples { mean:[0.0,0.0],cross:[0.0,0.0,0.0,0.0],total:0.0 }
+    let bg: Vec<f64> = [1.0f64,0.0,0.0,1.0]
+    assert (try s.filter(bg)).is_err()
+    s.record([0.0,1.0],1.0)
+    s.record([1.0,0.0],3.0)
+    assert (try s.filter([1.0,0.0])).is_err()
+    let row=s.filter(bg)?
+    assert (row[0]-0.5).abs()<0.000001 && (row[1]+0.5).abs()<0.000001
+    let zero=PatchSamples { mean:[0.0,0.0],cross:[0.0,0.0,0.0,0.0],total:1.0 }
+    assert (try zero.filter(bg)).is_err()
+    let invalid=PatchSamples { mean:[1.0,1.0],cross:[1.0,0.0,0.0,1.0],total:1.0 }
+    assert (try invalid.filter([-2.0,0.0,0.0,1.0])).is_err()
+}
