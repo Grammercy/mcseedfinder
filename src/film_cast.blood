@@ -84,7 +84,7 @@ pub fn cast_score(h: Engine,b: Basis,table: Buffer,slots: [CastSlot],guides: [Fi
             let (lo,hi)=climate.range(b,s.frame)
             let mask=probe_mask(data[at..at+4608])
             let grade=panel_grade(guides[s.shot],mask)
-            let d=1.0f32-grade.score+panel_contrast(lo,hi)
+            let d=1.0f32-film_fit(guides[s.shot],mask,grade)+panel_contrast(lo,hi)
             if d<cost[s.cell] { cost[s.cell]=d; wins[s.cell]=j }
         }
         k=end
@@ -127,13 +127,13 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
     let start=std.sys.Clock.now()
     let pools: Vec<Vec<Vec<PanelHit>>> = []
     for s in 0u64..seeds {
-        let v=cast_pool(h,b,table,base+s.to_i64(),regions,targets,bounds,initial,12)?
+        let v=cast_pool(h,b,table,base+s.to_i64(),regions,targets,bounds,initial,16)?
         pools.push(move v)
     }
     let elapsed=(std.sys.Clock.now()-start)/1000000
     let walls=regions*7750*seeds
     say("$walls aligned walls for $n frames in $elapsed ms")
-    let slots=cast_shortlist(pools,n,base,18)?
+    let slots=cast_shortlist(pools,n,base,42)?
     let wins=Vec.filled(n*seeds,slots.len())
     let cost=Vec.filled(n*seeds,100.0f32)
     cast_score(h,b,table,slots,guides,mut cost,mut wins)?

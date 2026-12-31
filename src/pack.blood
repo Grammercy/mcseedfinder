@@ -34,9 +34,9 @@ pub fn bundle(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } 
 }
 pub fn package_files() -> Vec<str> needs { std.sys.Fs } fails { Problem } {
     let files: Vec<str> = [
-        "START.md","README.md","METHOD.md","BENCHMARKS.md","package.blood","package.lock",
-        "assets/icon.svg","assets/atlas.html",
-        "verify/bootstrap.sh","verify/run.sh","verify/log4j2.xml","verify/README.md",
+        "START.md","README.md","METHOD.md","BENCHMARKS.md","FILM.md","package.blood","package.lock",
+        "assets/icon.svg","assets/atlas.html","assets/film.html",
+        "verify/bootstrap.sh","verify/run.sh","verify/film-video.sh","verify/log4j2.xml","verify/README.md",
         "verify/src/TerrainMask.java","verify/src/SurfaceSurvey.java",
         "data/earth.png","data/heart.png","data/ring.png","data/visible.png",REFERENCE_MASK,
         "data/ne_110m_land.zip","data/selector.npz","data/filters.npz","data/shorelines.npz","data/quadratic.npz"
@@ -77,7 +77,7 @@ pub fn pack(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
 test "the source distribution includes the GPU, viewer and model without machine-local artifacts" {
     provide { std.sys.Host } {
         let files=package_files()?
-        for name in ["src/ptx.blood","src/device_graph.blood","src/viewport.blood","src/atlas.blood","data/selector.npz","data/shorelines.npz","data/quadratic.npz","verify/src/SurfaceSurvey.java","package.lock"] {
+        for name in ["src/ptx.blood","src/device_graph.blood","src/viewport.blood","src/atlas.blood","data/selector.npz","data/shorelines.npz","data/quadratic.npz","verify/src/SurfaceSurvey.java","package.lock","assets/film.html","verify/film-video.sh","FILM.md"] {
             let present=false
             for path in files { if path==name { present=true } }
             assert present

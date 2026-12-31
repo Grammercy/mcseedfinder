@@ -97,6 +97,22 @@ Each job contains the zero-based frame index, seed, center X and center Z. Java 
 
 For longer films, use groups of up to 256 frames. Give each group a separate range of seeds. A group can include frames from different scenes. Assemble the list of wall folders in playback order, one per source frame. `film-sequence` rejects missing or extra walls and repeated seeds across groups. It keeps the given order. Use `film-compose` only when holding shots or repeating seeds is acceptable.
 
+## Replace weak shots after Minecraft generates the maps
+
+A small island or a village can break a silhouette even when the coastline matches. Use the finished maps to check the shape again. Put the original wall folders in playback order, then append any alternatives. Every folder needs its own seed. The first pass also works without alternatives.
+
+```bash
+d=run/film
+bin=build/earthfinder
+while read -r frame; do printf '%s/worlds/%s\n' "$d" "$frame"; done < "$d/frames.txt" > "$d/candidates.txt"
+"$bin" film-refine "$d/short.gray" "$d/candidates.txt" "$d/choice"
+"$bin" film-sequence "$d/short.gray" "$d/choice/selected.txt" 30 "$d/refined"
+```
+
+The solver matches whole walls to frames. It checks both sides of the coastline and measures how much of each solid region survives away from the boundary. It then tries nearby swaps to reduce flicker in areas where the guide holds still. A frame can lose at most 0.012 of its original shape score. Each selected world still appears just once.
+
+Open `choice/selection.csv` to compare the old and new scores. The `chosen` column points to a one-based line in the candidate list. The edge score measures how often boundaries agree within one cell of the 64 × 48 grid. Accuracy counts every cell, so it can be high even when a small subject disappears.
+
 ## Inspect the maps offline
 
 The player contains the native palette and every map pixel. Switch between terrain, outline and both views with the 1, 2 and 3 keys. Use the arrow keys to advance one frame and press G to select a map and read its individual center. The coordinates printed on the film always refer to the full wall.

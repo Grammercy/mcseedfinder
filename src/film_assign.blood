@@ -4,7 +4,7 @@ namespace earthfinder;
 // is the pose, the second is the seed. A cheap local match can displace
 // another pose only if an augmenting path lowers the total cost.
 pub fn cast_assignment(cost: [f32],rows: u64,columns: u64) -> Vec<u64> fails { Problem } {
-    if rows<1 || rows>columns || columns>8192 || cost.len()!=rows*columns {
+    if rows<1 || rows>columns || columns>16384 || cost.len()!=rows*columns {
         fail Problem { message:"Supply a cost for each frame and seed, with at least one world per frame" }
     }
     let u=Vec.filled(rows+1,0.0f64)

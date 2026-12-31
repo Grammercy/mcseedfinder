@@ -87,6 +87,32 @@ pub struct PanelScore {
     pub land: f32,pub water: f32,pub edge: f32,pub detail: f32,pub accuracy: f32,pub score: f32
 }
 
+// A lake can trace the right outline while a large island breaks the
+// silhouette inside it. Give the smaller color its own error budget.
+// Exclude the boundary band so slightly rough shores do not count twice.
+@overflow(wrap)
+pub fn film_interior(t: FilmMask,w: FilmMask) -> f32 {
+    let land=0u64
+    let water=0u64
+    let lost=0u64
+    let added=0u64
+    for j in 0u64..48 {
+        let inner=t.land[j]&(~t.band[j])
+        let outer=~(t.land[j]|t.band[j])
+        land+=inner.popcount()
+        water+=outer.popcount()
+        lost+=(inner&(~w.land[j])).popcount()
+        added+=(outer&w.land[j]).popcount()
+    }
+    let a=lost.to_f32()/(land+12).to_f32()
+    let b=added.to_f32()/(water+12).to_f32()
+    1.0f32-a.max(b)
+}
+
+pub fn film_fit(t: FilmMask,w: FilmMask,grade: PanelScore) -> f32 {
+    0.70f32*grade.score+0.13f32*grade.edge+0.17f32*film_interior(t,w)
+}
+
 @overflow(wrap)
 pub fn panel_grade(t: FilmMask,w: FilmMask) -> PanelScore {
     let hit=0u64

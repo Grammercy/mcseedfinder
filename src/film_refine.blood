@@ -1,0 +1,147 @@
+namespace earthfinder;
+
+// A capture keeps its own world, grid and orientation. We can choose
+// another whole wall if a village, snow or an island obscures the pose.
+priv struct FilmView {
+    coast: FilmMask
+    tone: Vec<f32>
+}
+
+priv fn film_view(colors: [u8],palette: [u8]) -> FilmView {
+    // Sample each tile on a 32 x 32 grid to compare its average color.
+    let tone=Vec.filled(36,0.0f32)
+    for y in 0u64..96 {
+        for x in 0u64..128 {
+            let tile=3*(4*(y/32)+x/32)
+            let at=colors[(4*y+2)*512+4*x+2].to_u64()*4+1
+            for c in 0u64..3 { tone[tile+c]+=palette[at+c].to_f32() }
+        }
+    }
+    for i in 0u64..36 { tone[i]/=261120.0 }
+    FilmView { coast:film_coast(colors),tone }
+}
+
+// Only penalize flicker where the original image stays still. A real
+// change in the silhouette should be visible at the same instant.
+priv fn film_jitter(a: FilmMask,b: FilmMask,x: FilmView,y: FilmView) -> f32 {
+    let changed=0u64
+    let stable=0u64
+    for i in 0u64..48 {
+        let hold=~(a.land[i]^b.land[i])
+        changed+=((x.coast.land[i]^y.coast.land[i])&hold).popcount()
+        stable+=hold.popcount()
+    }
+    let tint=0.0f32
+    for i in 0u64..36 { tint+=(x.tone[i]-y.tone[i]).abs() }
+    0.12f32*changed.to_f32()/3072.0+0.04f32*(tint/36.0)*(stable.to_f32()/3072.0)
+}
+
+priv fn changes(t: [FilmMask],v: [FilmView],order: [u64],i: u64,j: u64) -> f32 {
+    let sum=0.0f32
+    if i>0 { sum+=film_jitter(t[i-1],t[i],v[order[i-1]],v[order[i]]) }
+    if i+1<order.len() { sum+=film_jitter(t[i],t[i+1],v[order[i]],v[order[i+1]]) }
+    if i+1<j { sum+=film_jitter(t[j-1],t[j],v[order[j-1]],v[order[j]]) }
+    if j+1<order.len() { sum+=film_jitter(t[j],t[j+1],v[order[j]],v[order[j+1]]) }
+    sum
+}
+
+priv fn steady_shots(t: [FilmMask],v: [FilmView],cost: [f32],mut order: [u64]) {
+    let n=order.len()
+    let m=v.len()
+    for pass in 0u64..4 {
+        let count=0u64
+        for step in 0u64..n {
+            let i=if pass%2==0 { step } else { n-1-step }
+            for j in i+1..std.num.min(i+61,n) {
+                let a=order[i]
+                let b=order[j]
+                let loss=cost[i*m+b]+cost[j*m+a]-cost[i*m+a]-cost[j*m+b]
+                if loss>0.012 { continue }
+                let old=changes(t,v,order,i,j)
+                order[i]=b
+                order[j]=a
+                if changes(t,v,order,i,j)+loss+0.00001<old { count+=1 }
+                else { order[i]=a; order[j]=b }
+            }
+        }
+        if count==0 { break }
+    }
+}
+
+// The first n walls are an already valid assignment in playback order.
+// The rest are alternatives. Each frame can give up at most 0.012 in
+// shape score so a good shot cannot be sacrificed to fix another one.
+priv fn choose_views(t: [FilmMask],v: [FilmView]) -> Vec<u64> fails { Problem } {
+    let n=t.len()
+    let m=v.len()
+    if n==0 || n>m || m>16384 || n*m>100000000 {
+        fail Problem { message:"Use at least one wall per frame and at most 100 million frame and wall pairs" }
+    }
+    let cost=Vec.filled(n*m,10000.0f32)
+    for i in 0u64..n {
+        let own=film_fit(t[i],v[i].coast,panel_grade(t[i],v[i].coast))
+        cost[i*m+i]=1.0f32-own
+        for j in 0u64..m {
+            if i==j { continue }
+            let grade=panel_grade(t[i],v[j].coast)
+            if 0.70f32*grade.score+0.13f32*grade.edge+0.182<own { continue }
+            let fit=film_fit(t[i],v[j].coast,grade)
+            if fit+0.012>=own { cost[i*m+j]=1.00001f32-fit }
+        }
+    }
+    let order=cast_assignment(cost,n,m)?
+    steady_shots(t,v,cost,mut order)
+    order
+}
+
+pub fn film_refine(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=3 { fail Problem { message:"Use film-refine GUIDE.gray CANDIDATES.txt OUT_DIR" } }
+    let guide=read_file(args[0])?
+    let n=guide_count(guide)?
+    let targets=[film_target(guide.view_range(i*3072,(i+1)*3072)) for i in 0u64..n]
+    let views: Vec<FilmView> = []
+    let origins: Vec<WallOrigin> = []
+    let palette: Vec<u8> = []
+    let folders: Vec<str> = []
+    for line in std.text.lines(read_text(args[1])?.trim()) {
+        if line.trim().is_empty() { continue }
+        let path=line.trim()
+        let w=film_wall(path,mut palette)?
+        origins.push(w.origin)
+        folders.push(path)
+        views.push(film_view(w.colors,palette))
+    }
+    let _=distinct_order(origins,views.len())?
+    let order=choose_views(targets,views)?
+    let paths=""
+    let csv="frame,seed,chosen,original_fit,fit,interior,edge,accuracy\n"
+    let changed=0u64
+    let before=0.0f64
+    let after=0.0f64
+    for i in 0u64..n {
+        let j=order[i]
+        if i!=j { changed+=1 }
+        paths.push("${folders[j]}\n")
+        let initial=film_fit(targets[i],views[i].coast,panel_grade(targets[i],views[i].coast))
+        let grade=panel_grade(targets[i],views[j].coast)
+        let fit=film_fit(targets[i],views[j].coast,grade)
+        let inner=film_interior(targets[i],views[j].coast)
+        before+=initial.to_f64()
+        after+=fit.to_f64()
+        csv.push("${i+1},${origins[j].seed},${j+1},$initial,$fit,$inner,${grade.edge},${grade.accuracy}\n")
+    }
+    let out=args[2]
+    mkdir(out)?
+    atomic_text("$out/selected.txt",paths)?
+    atomic_text("$out/selection.csv",csv)?
+    say("$changed of $n shots changed, mean shape score ${before/n.to_f64()} to ${after/n.to_f64()}")
+}
+
+test "finished walls can trade places or give way to an unused world" {
+    let a=film_mask(Vec.filled(48,0x00000000ffffffffu64))
+    let b=film_mask(Vec.filled(48,0xffffffff00000000u64))
+    let left=FilmView { coast:film_mask(Vec.filled(48,0x00000000ffffffffu64)),tone:Vec.filled(36,0.3f32) }
+    let right=FilmView { coast:film_mask(Vec.filled(48,0xffffffff00000000u64)),tone:Vec.filled(36,0.6f32) }
+    let empty=FilmView { coast:film_mask(Vec.filled(48,0u64)),tone:Vec.filled(36,0.0f32) }
+    assert choose_views([a,b],[right,empty,left])?.eq([2u64,0])
+}
