@@ -153,13 +153,17 @@ pub fn wall_capture(args: [str])
     let land=map_silhouette(root,source.frame)?
     let choices: Vec<IconGrade> = []
     if exact || fit_window {
+        let refs=[earth_coasts(t)]
         let crop=if exact {
             let .Some(request)=o.frame else { fail Problem { message:"Missing map window" } }
             if !generate && !rest.contains("--seed") { request.seed=source.frame.seed }
             wall_crop(source.frame,request)?
-        } else { fit_map(land,source.frame.width,t,coast_target(t),o.threads)? }
+        } else {
+            let anchor=fit_map(land,source.frame.width,t,refs,o.threads)?
+            fit_tile_edges(land,source.frame.width,anchor,t,refs[0])
+        }
         let mask=sampled_crop(land,source.frame.width,crop,CANVAS)
-        choices.push(grade_icon(crop.frame(source.frame),mask,CANVAS,t.land,earth_coasts(t)))
+        choices.push(grade_icon(crop.frame(source.frame),mask,CANVAS,t.land,refs[0]))
     } else { choices=wall_options(land,source.frame,t,fit_wall) }
     if pick==0 || pick>choices.len() { fail Problem { message:"Invalid wall number, choose 1 to ${choices.len()}" } }
     let f=choices[pick-1].frame.frame()?

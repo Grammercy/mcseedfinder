@@ -1,0 +1,55 @@
+namespace earthfinder;
+
+test "the nearest move in each direction crosses a tile seam" {
+    for a in [0u64,1,62,127,128,319] {
+        for width in [128u64,171,256,498] {
+            let changes=seam_moves(a,width)
+            let left=a.to_i64()
+            let last=(a+width-1).to_i64()
+            assert changes[0]==0
+            assert (left+changes[1]+1)%128==0 && changes[2]==changes[1]+129
+            assert (last+changes[3]+1)%128==0 && changes[4]==changes[3]+129
+            assert changes[1]<0 && changes[2]>0 && changes[3]<0 && changes[4]>0
+        }
+    }
+}
+
+test "the border check measures complete tiles and leaves room for Antarctica" {
+    let mask=Vec.filled(512*256,0u8)
+    let c=Crop { x:142,z:135,width:240,iou:0.0 }
+    for z in 236u64..256 { for x in 0u64..512 { mask[z*512+x]=255 } }
+    assert interrupted_shore(mask,512,c)==0.0
+    for z in 128u64..131 { for x in 170u64..342 { mask[z*512+x]=255 } }
+    assert interrupted_shore(mask,512,c)>0.30
+    c.z=128
+    assert interrupted_shore(mask,512,c)>0.30
+    c.z=127
+    assert interrupted_shore(mask,512,c)==0.0
+}
+
+test "automatic map fitting can restore a row without resizing the chosen window" {
+    provide { std.sys.Host } {
+        let t=Target.earth()?
+        let reference=earth_coasts(t)
+        let start=Crop { x:128,z:128,width:768,iou:0.0 }
+        let img=Vec.filled(CELLS,0u8)
+        let earth=resize(t.land,CANVAS,start.width)
+        for i in 0u64..earth.len() {
+            if earth[i]>=0.5 { img[(start.z+i/start.width)*CANVAS+start.x+i%start.width]=255 }
+        }
+        let good=fit_tile_edges(img,CANVAS,start,t,reference)
+        assert good.x==start.x && good.z==start.z
+        for z in 125u64..132 { for x in 320u64..660 { img[z*CANVAS+x]=255 } }
+        // Shifting this near-perfect silhouette would cost five points
+        // of full overlap, despite exposing a clean row above it.
+        let unchanged=fit_tile_edges(img,CANVAS,start,t,reference)
+        assert unchanged.x==start.x && unchanged.z==start.z
+        // Move the land one block north. The same seam now improves
+        // both the silhouette and the outer border.
+        for i in 0u64..(CELLS-CANVAS) { img[i]=img[i+CANVAS] }
+        assert interrupted_shore(img,CANVAS,start)>0.20
+        let fixed=fit_tile_edges(img,CANVAS,start,t,reference)
+        assert fixed.z==127 && fixed.x==128 && fixed.width==768
+        assert interrupted_shore(img,CANVAS,fixed)<interrupted_shore(img,CANVAS,start)
+    }
+}

@@ -87,7 +87,15 @@ The first command generates 4,608 finished chunks and fills 72 level 0 maps. Ope
 
 For a 2:1 wall, choose a width divisible by 256. The western and northern edges must both be 64 blocks below a multiple of 128. Add `--fit` to search for a better frame within the generated area. This keeps adjacent, complete maps in their original order.
 
-Add `--fit-window` to a survey frame to have the finder pick the crop from the coastlines in Minecraft's map colors. The playable wall always uses complete maps.
+Use `--fit-window` to let the finder choose the view from Minecraft's map colors. It checks the outer edges of the complete maps and can move the view slightly to keep the coastline in frame. Use `--window X Z WIDTH` for an exact crop. Both options keep every map item intact.
+
+```bash
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 21523034031740 6526144 -17895104 1536 run/survey
+build/earthfinder wall-capture --from run/survey --fit-window --out run/framed
+build/earthfinder wall-save run/framed
+```
+
+Keep `run/survey` to try another window without generating the world again.
 
 To cover a survey with partial tiles at the edges, run `build/earthfinder map-wall run/best --out run/best/maps`. The command saves the complete grid and an exact crop called `window.png` when the two differ.
 

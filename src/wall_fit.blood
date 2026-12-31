@@ -1,0 +1,64 @@
+namespace earthfinder;
+
+// The last row includes Antarctica. Only the other three edges of a
+// north-up world map should have sea outside the continents.
+priv fn interrupted_shore(mask: [u8],side: u64,c: Crop) -> f64 {
+    let x=c.x/128*128
+    let z=c.z/128*128
+    let r=(c.x+c.width+127)/128*128
+    let bottom=(c.z+c.width/2+127)/128*128
+    let n=0u64
+    for i in x..r {
+        if mask[z*side+i]!=0 && mask[(z+2)*side+i]!=0 { n+=1 }
+    }
+    let end=z+(bottom-z)*4/5
+    for j in z..end {
+        let offset=j*side
+        if mask[offset+x]!=0 && mask[offset+x+2]!=0 { n+=1 }
+        if mask[offset+r-1]!=0 && mask[offset+r-3]!=0 { n+=1 }
+    }
+    n.to_f64()/(r-x+2*(end-z)).to_f64()
+}
+
+// The set of map items changes only when an end of an interval crosses
+// a tile seam. These are the nearest offsets that add or drop one tile.
+priv fn seam_moves(origin: u64,size: u64) -> [i64;5] {
+    let a=(origin%128).to_i64()
+    let b=((origin+size-1)%128).to_i64()
+    [0i64,-a-1,128-a,-b-1,128-b]
+}
+
+priv fn fit_tile_edges(mask: [u8],side: u64,start: Crop,t: Target,reference: CoastReference) -> Crop {
+    if side%256!=0 || start.width<256 { return start }
+    // Ignore a few small islands and avoid moving an already clear wall.
+    let before=interrupted_shore(mask,side,start)
+    if before<=0.025 { return start }
+    let limit=std.num.min(72i64,(start.width/25).to_i64())
+    let border_weight=0.36f64
+    let max_loss=0.035f64
+    let best=start
+    let score=0.0f64
+    let target=resize(t.land,CANVAS,COAST_WIDTH)
+    let base=crop_estimate(reference,target,mask,side,start)
+    for dx in seam_moves(start.x,start.width) {
+        if dx.abs()>limit { continue }
+        for dz in seam_moves(start.z,start.width/2) {
+            if dz.abs()>limit || (dx==0 && dz==0) { continue }
+            let .Some(trial)=shifted_crop(start,side,dx,dz,0) else { continue }
+            let reduction=before-interrupted_shore(mask,side,trial)
+            if reduction<0.016 { continue }
+            let cost=(dx.abs()+dz.abs()).to_f64()/start.width.to_f64()
+            let change=crop_estimate(reference,target,mask,side,trial)-base
+            let gain=change+border_weight*reduction-0.15*cost
+            if change>= -max_loss && gain>score { score=gain; best=trial }
+        }
+    }
+    if score<=0.0 { return start }
+    // Verify on the full reference before accepting the same-size crop.
+    let (old,original)=final_estimate(reference,t.land,mask,side,start)
+    let (now,full)=final_estimate(reference,t.land,mask,side,best)
+    let improvement=before-interrupted_shore(mask,side,best)
+    if now+border_weight*improvement<=old || now+max_loss<old || full+0.03<original { return start }
+    best.iou=full
+    best
+}

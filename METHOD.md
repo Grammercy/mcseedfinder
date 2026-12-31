@@ -115,6 +115,16 @@ Land overlap is intersection over union. It counts shared land pixels and divide
 
 The finished survey includes ice and tree canopies. The regional report separates exposed ice, snow, and other materials. It labels eight-connected land at block resolution before it samples the footprint of each region. A component that touches the rectangle edge may continue outside the map.
 
+## Keep the coast inside the map wall
+
+On seed 21523034031740, the fitted view began seven blocks inside a row of maps. The resulting 11 × 5 wall cut through North America. Moving eight blocks north crossed a tile boundary and added a row of 11 maps above the northern coast. The automatic view covers 1,236 blocks across and measures 53.29% overlap. The hand-picked 1,284-block view in the gallery uses the same tiles.
+
+After fitting the view, [`--fit-window`](src/wall_fit.blood) checks land at the north edge of the complete wall and the northern four fifths of both sides. It skips the southern edge because Antarctica reaches it. It counts a border pixel when there is also land two blocks inward.
+
+The fitter tests the nearest shifts that would add or remove a column or row. Each axis can move by up to 4% of the view width, capped at 72 blocks. A shift must reduce the share of the border occupied by land and pass another check at the full reference resolution. A loss of more than three percentage points of overlap on the map colors disqualifies it. The view keeps its original width.
+
+In 28 saved surveys the check moved five windows. On those five, the mean share of the measured border occupied by land fell from 12.31% to 5.24%. Mean full overlap in the five windows fell from 50.87% to 50.54%. These measurements use the map colors for the border and finished terrain for the overlap.
+
 ## Check the gaps between continents
 
 An ocean can match most of its target pixels and still have a land bridge across it. [The ocean check](src/passages.blood) measures each pixel's distance to land. It follows four-connected water paths that move forward or sideways through each corridor. Each path gets the distance to land at its narrowest point. The best path sets the reported radius. Zero means the corridor is blocked under this rule.
