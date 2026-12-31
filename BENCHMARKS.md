@@ -46,6 +46,14 @@ The complete searches took 5.34 to 7.19 seconds before the changes and 2.72 to 4
 
 Use `--device cpu --threads 4 --count 3` with the benchmark commands below to measure this case. The CPU measurement files use the prefixes `cpu-rows`, `cpu-bands`, and `cpu-fast`. The scalar tile reference is in `cpu-original.jsonl`.
 
+## Reusing work across GPU rows and columns
+
+A GPU thread now samples four adjacent rows in one column. All four use the same horizontal coordinate. When they fall in the same noise cell, the thread can reuse the four corner gradients too. The patch filter reads two coefficients at a time in the original addition order.
+
+On the shared RTX 2070, the [eight paired hunts](results/blood/measurements/gpu-rows.tsv) took 41.35 seconds in total on the [previous build](https://github.com/Grammercy/mcseedfinder/commit/feb2f3fda22ec44b6f9b003c0208b04c9067bd06) and 38.96 seconds after the change. The new kernels won five pairs and lost three. All 192 seed checkpoints, the selected jobs and the eight shortlists matched byte for byte.
+
+Each pair used the same start offset, a pool of 8,192 signatures, 24 selected seeds and two CPU threads. The first build alternated each round. Times cover the search after seed selection. Another [216 paired trials](results/blood/measurements/gpu-widths.tsv) checked eight filter widths. Every trial returned the same center, width and predicted overlap. Some widths, particularly eight columns, ran slower in this test. The default Earth plans use 12 through 20 columns.
+
 ## Changes I left out
 
 A GPU memory pool increased the median time of a complete calibrated search from 84.84 to 85.36 ms across 40 runs per build. The ranges were 55.31 to 181.18 ms and 53.79 to 187.44 ms. I kept the simpler allocator. Two variants that processed more filter taps per loop also failed to show a repeatable reduction in the total time.

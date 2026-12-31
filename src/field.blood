@@ -18,14 +18,7 @@ pub fn perlin(p: [f32], layer: u64, x: f32, z: f32) -> f32 {
     let v = z-iz
     let a = ix.to_i32().to_u32().to_u64() & 255
     let b = iz.to_i32().to_u32().to_u64() & 255
-    let row = layer*262144+b*1024
-    let next = layer*262144+((b+1)&255)*1024
-    let left = a*4
-    let right = ((a+1)&255)*4
-    let fx = fade32(u)
-    let lo = lerp32(dot_plane(p,row+left,u,v),dot_plane(p,row+right,u-1.0,v),fx)
-    let hi = lerp32(dot_plane(p,next+left,u,v-1.0),dot_plane(p,next+right,u-1.0,v-1.0),fx)
-    lerp32(lo,hi,fade32(v))
+    sample_row(p,layer*262144,a*4,((a+1)&255)*4,b,u,v,fade32(u))
 }
 
 @inline(always) @overflow(wrap)
@@ -56,14 +49,23 @@ pub fn k_expand(i: u64, start: u64, mut out: [f32], perm: [f32], grad: [f32], of
     out[at+3] = 0.0
 }
 
+// The border is narrower than the tile. Each coordinate needs at most
+// one wrap, and even the largest supported padded tile fits a 32-bit index.
 @inline(always) @overflow(wrap)
-pub fn k_tile(i: u64, start: u64, mut out: [f32], cfg: [f32], planes: [f32], offsets: [f32]) {
-    let n = cfg[0].to_u64()
+priv fn tile_coord(index: u32,n: u32,margin: u32) -> u32 {
+    if margin>n { return (index+n-margin%n)%n }
+    if index<margin { return index+n-margin }
+    let t=index-margin
+    if t<n { t } else { t-n }
+}
+@inline(always) @overflow(wrap)
+pub fn tile_pixel(i: u64, start: u64, mut out: [f32], cfg: [f32], planes: [f32], offsets: [f32]) {
+    let n = cfg[0].to_u32()
     let base = 9*cfg[1].to_u64()
-    let margin = cfg[2].to_u64()
+    let margin = cfg[2].to_u32()
     let cols = n+2*margin
-    let x = ((i%cols+n-margin)%n).to_f32()*256.0/cfg[0]
-    let z = ((i/cols+n-margin)%n).to_f32()*256.0/cfg[0]
+    let x = tile_coord(i.to_u32()%cols,n,margin).to_f32()*256.0/cfg[0]
+    let z = tile_coord(i.to_u32()/cols,n,margin).to_f32()*256.0/cfg[0]
     let total = 0.0f32
     for j in 0u64..5 {
         total += layer_value(planes,offsets,base+j,x,z)
@@ -71,6 +73,89 @@ pub fn k_tile(i: u64, start: u64, mut out: [f32], cfg: [f32], planes: [f32], off
         z *= 2.0
     }
     out[i-start] = total
+}
+
+@inline(always) @overflow(wrap)
+priv fn sample_row(p: [f32],base: u64,left: u64,right: u64,cell: u64,u: f32,v: f32,fx: f32) -> f32 {
+    let row=base+cell*1024
+    let next=base+((cell+1)&255)*1024
+    let lo=lerp32(dot_plane(p,row+left,u,v),dot_plane(p,row+right,u-1.0,v),fx)
+    let hi=lerp32(dot_plane(p,next+left,u,v-1.0),dot_plane(p,next+right,u-1.0,v-1.0),fx)
+    lerp32(lo,hi,fade32(v))
+}
+
+// A device thread owns four adjacent rows in the same column. They have
+// identical horizontal phases, and often share all four corner gradients.
+@inline(always) @overflow(wrap)
+pub fn k_tile(i: u64,start: u64,mut out: [f32],cfg: [f32],planes: [f32],offsets: [f32]) {
+    let n=cfg[0].to_u32()
+    let margin=cfg[2].to_u32()
+    let w=n+2*margin
+    // CPU workers can receive an arbitrary slice of a tile. A four-row
+    // write would cross those slice boundaries.
+    if start!=0 || out.len()!=(w*w).to_u64() {
+        tile_pixel(i,start,mut out,cfg,planes,offsets)
+        return
+    }
+    if i.to_u32()>=((w+3)/4)*w { return }
+    let row=i.to_u32()/w*4
+    let col=i.to_u32()%w
+    let index=(row*w+col).to_u64()
+    let stride=w.to_u64()
+    if row+4>w {
+        for j in 0u32..(w-row) { tile_pixel(index+j.to_u64()*stride,start,mut out,cfg,planes,offsets) }
+        return
+    }
+    let x=tile_coord(col,n,margin).to_f32()*256.0/cfg[0]
+    let z0=tile_coord(row,n,margin).to_f32()*256.0/cfg[0]
+    let z1=tile_coord(row+1,n,margin).to_f32()*256.0/cfg[0]
+    let z2=tile_coord(row+2,n,margin).to_f32()*256.0/cfg[0]
+    let z3=tile_coord(row+3,n,margin).to_f32()*256.0/cfg[0]
+    let total0=0.0f32
+    let total1=0.0f32
+    let total2=0.0f32
+    let total3=0.0f32
+    let first=9*cfg[1].to_u64()
+    for a in 0u64..5 {
+        let layer=first+a
+        let base=layer*262144
+        let h=x+offsets[layer*3]
+        let ix=h.floor()
+        let left=(ix.to_i32().to_u32().to_u64()&255)*4
+        let right=(left+4)&1023
+        let u=h-ix
+        let fx=fade32(u)
+        let dz=offsets[layer*3+1]
+        let za=z0+dz
+        let zb=z1+dz
+        let zc=z2+dz
+        let zd=z3+dz
+        let ia=za.floor()
+        let ib=zb.floor()
+        let ic=zc.floor()
+        let id=zd.floor()
+        let c=ia.to_i32().to_u32().to_u64()&255
+        total0+=sample_row(planes,base,left,right,c,u,za-ia,fx)
+        if ia==id && ib==ia && ic==ia {
+            total1+=sample_row(planes,base,left,right,c,u,zb-ib,fx)
+            total2+=sample_row(planes,base,left,right,c,u,zc-ic,fx)
+            total3+=sample_row(planes,base,left,right,c,u,zd-id,fx)
+        } else {
+            total1+=sample_row(planes,base,left,right,ib.to_i32().to_u32().to_u64()&255,u,zb-ib,fx)
+            total2+=sample_row(planes,base,left,right,ic.to_i32().to_u32().to_u64()&255,u,zc-ic,fx)
+            total3+=sample_row(planes,base,left,right,id.to_i32().to_u32().to_u64()&255,u,zd-id,fx)
+        }
+        x*=2.0
+        z0*=2.0
+        z1*=2.0
+        z2*=2.0
+        z3*=2.0
+    }
+    let pos=index-start
+    out[pos]=total0
+    out[pos+stride]=total1
+    out[pos+2*stride]=total2
+    out[pos+3*stride]=total3
 }
 
 @inline(always)
@@ -317,14 +402,15 @@ pub fn k_strip(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],filter: 
     let n=cfg[0].to_u64()
     let w=cfg[1].to_u64()
     let index=i*4
-    let x=index%n
+    let x=(index.to_u32()%n.to_u32()).to_u64()
     if x+4>n {
         for k in 0u64..4 {
             if index+k<n*n { k_score(index+k,start,mut out,cfg,field,filter) }
         }
         return
     }
-    let p=(index/n+16-w/4)*(n+32)+x+16-w/2
+    let z=(index.to_u32()/n.to_u32()).to_u64()
+    let p=(z+16-w/4)*(n+32)+x+16-w/2
     let a=0.0f32
     let b=0.0f32
     let c=0.0f32
@@ -342,24 +428,29 @@ pub fn k_strip(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],filter: 
         let v0=field[row]
         let v1=field[row+1]
         let v2=field[row+2]
-        for tap in 0u64..w {
+        // Every legal template has an even width. Read two coefficients
+        // together so the next load can start before the first tap finishes.
+        for pair in 0u64..(w/2) {
+            let tap=pair*2
             let v3=field[row+tap+3]
+            let v4=field[row+tap+4]
             let f=filter[j*w+tap]
-            a+=v0*f
-            b+=v1*f
-            c+=v2*f
-            d+=v3*f
-            sa+=v0
-            sb+=v1
-            sc+=v2
-            sd+=v3
-            qa+=v0*v0
-            qb+=v1*v1
-            qc+=v2*v2
-            qd+=v3*v3
-            v0=v1
-            v1=v2
-            v2=v3
+            let g=filter[j*w+tap+1]
+            a=a+v0*f+v1*g
+            b=b+v1*f+v2*g
+            c=c+v2*f+v3*g
+            d=d+v3*f+v4*g
+            sa=sa+v0+v1
+            sb=sb+v1+v2
+            sc=sc+v2+v3
+            sd=sd+v3+v4
+            qa=qa+v0*v0+v1*v1
+            qb=qb+v1*v1+v2*v2
+            qc=qc+v2*v2+v3*v3
+            qd=qd+v3*v3+v4*v4
+            v0=v2
+            v1=v3
+            v2=v4
         }
     }
     let k=index-start

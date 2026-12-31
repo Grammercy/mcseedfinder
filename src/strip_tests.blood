@@ -1,7 +1,7 @@
 namespace earthfinder;
 test "four-column kernel preserves exact scalar scores with wrapping rows and ragged tails" {
     for n in [25u64,26,27,28,53] {
-        for w in [8u64,14,18,32] {
+        for w in [8u64,10,12,14,16,18,20,22,24,26,28,30,32] {
             let cfg=[n.to_f32(),w.to_f32(),0.7f32,0.728f32,0.102f32]
             let field=[((k*13+7)%109).to_f32()/109.0-0.5 for k in 0u64..((n+32)*(n+32))]
             let filter=[((k*3+1)%17).to_f32()/109.0-0.08 for k in 0u64..(w*w/2)]
