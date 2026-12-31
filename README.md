@@ -26,14 +26,15 @@ The [solver](METHOD.md) works backward from two repeating noise patterns to coor
 
 ## Try a seed
 
-![Seed 34046926861239 on 72 adjacent Minecraft maps](results/improved/34046926861239/maps/stitched.png)
+![Seed 21523034031740 on 66 adjacent Minecraft maps](results/improved/21523034031740/maps/stitched.png)
 
-Start with **34046926861239**. A narrow channel separates the two Americas. Across the Atlantic, the orange coastline tapers to a sandy cape. Australia sits on its own just above the southern coast. Asia is short, and most of Antarctica is warm.
+Start with **21523034031740**. On the left, a channel runs between the Americas. Across the Atlantic, Africa tapers to a point below a long stretch of green coastline. The small sandy island is Australia. South America almost touches Antarctica, which is mostly forest. Greenland is missing.
 
 Use **Java Edition 26.4.1** with the default Overworld and structures enabled. The teleports take you to dry ground near the center of each view. They require commands.
 
 | Seed and view | What to look for | Teleport | In game | Save |
 |---|---|---|---|---|
+| [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
 | [34046926861239](results/improved/34046926861239/maps/window.png) | Green Americas, orange Africa and Australia | `/tp @s 14937406 95 -24422930` | [12 × 6](results/improved/34046926861239/client/wall.png) | [Download](results/improved/34046926861239/maps/Map-wall.zip) |
 | [25700892991913](results/improved/25700892991913/maps/window.png) | Africa and the long coast of Eurasia. South America is missing. | `/tp @s 22543310 83 -21199646` | [9 × 5](results/improved/25700892991913/client/wall.png) | [Download](results/improved/25700892991913/maps/Map-wall.zip) |
 | [85822729842536](results/improved/85822729842536/maps/window.png) | A pointed North America and a broad Atlantic. Australia is missing. | `/tp @s -19218348 64 18667825` | [12 × 7](results/improved/85822729842536/client/wall.png) | [Download](results/improved/85822729842536/maps/Map-wall.zip) |
@@ -44,27 +45,30 @@ The [wider view of 37179115896491](results/windows/37179115896491/maps/stitched.
 
 Extract the `Earth-wall-…` folder from a download into your Minecraft `saves` directory. Open it in Singleplayer. You start on a viewing platform beside the maps. The platform and item frames are additions to the save. Generating the seed yourself gives you the natural terrain.
 
-## Recreate the first view
+## Recreate the map walls
 
-Each picture uses level 0 maps. One pixel covers one block. The finder reads the colors that Minecraft saved and places the tiles in coordinate order, with north at the top.
+Each level 0 map covers 128 × 128 blocks. The finder reads the colors Minecraft saved and stitches the maps together in coordinate order, with north at the top.
+
+For the first seed, I surveyed 1,536 × 768 blocks. The [central view](results/improved/21523034031740/maps/window.png) covers 1,284 × 642 blocks. The [wall](results/improved/21523034031740/maps/stitched.png) keeps all 66 maps that touch it, including the water north of the continents.
 
 ```bash
-build/earthfinder wall-capture --seed 34046926861239 --window 14937368 -24422866 1456 --out run/cape
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 21523034031740 6526144 -17895104 1536 run/survey
+build/earthfinder wall-capture --from run/survey --window 6526120 -17895066 1284 --out run/strait
+build/earthfinder wall-save run/strait
+```
+
+For **34046926861239**, use the same steps with a wider survey.
+
+```bash
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 34046926861239 14937408 -24422912 1792 run/wide
+build/earthfinder wall-capture --from run/wide --window 14937368 -24422866 1456 --out run/cape
 build/earthfinder wall-save run/cape
 ```
 
-The [1,456 × 728 view](results/improved/34046926861239/maps/window.png) covers part of the [1,536 × 768 wall](results/improved/34046926861239/maps/stitched.png). The wall always keeps complete tiles.
-
-I picked this view from a larger survey. Generating only the smaller area changed 494 map pixels in the view. Both runs measured the same land overlap. To use the original survey boundaries, run these commands instead.
-
-```bash
-JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 34046926861239 14937408 -24422912 1792 run/survey
-build/earthfinder wall-capture --from run/survey --window 14937368 -24422866 1456 --out run/cape
-build/earthfinder wall-save run/cape
-```
+You can also generate just the maps around a view with `wall-capture --seed 34046926861239 --window 14937368 -24422866 1456 --out run/small`. On this seed, the smaller survey changed 494 of the 1,059,968 pixels in the view. Both runs gave the same land overlap.
 
 ## How close is it?
 
-Divide the land shared by the target and the Minecraft surface by the land on either map. Ice and tree canopies count as land. The first view scores 52.03% against the full Earth target. Including every pixel on the wall gives 45.87%.
+Divide the land shared by the target and the Minecraft surface by the land on either map. Ice and tree canopies count as land. The central view of 21523034031740 scores 50.01% against the full Earth target. The central view of 34046926861239 scores 52.03%, or 45.87% with every tile on its wall included.
 
 A higher overlap can hide a missing continent. Seed 25700892991913 scores 55.87% even though South America is underwater. The search also checks the direction of each coastline and the width of the seas between continents.
