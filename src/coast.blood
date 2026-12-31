@@ -1,0 +1,194 @@
+namespace earthfinder;
+
+// Exterior shoreline at four map scales. A lake inside a continent does
+// not create an extra coastline. A channel to the open sea still counts.
+pub const COAST_WIDTH: u64 = 256;
+pub struct ContourBand { pub horizontal: Vec<f32>,pub vertical: Vec<f32>,pub energy: f64 }
+pub struct CoastReference {
+    pub bands: Vec<ContourBand>
+    pub water: Vec<u32>
+    pub ocean: Passages
+}
+@derive(Copy,std.Json)
+pub struct CoastRegions {
+    pub north_america: f64,pub south_america: f64,pub eurasia: f64,pub africa: f64
+    pub australia: f64,pub antarctica: f64,pub greenland: f64
+}
+@derive(Copy,std.Json)
+pub struct Shore {
+    pub fine: f64, pub local: f64, pub regional: f64, pub broad: f64
+    pub continents: CoastRegions, pub balanced: f64
+    pub outline: f64, pub clear_water: f64, pub straits: f64, pub rank: f64
+}
+
+pub fn exterior(land: [f32],width: u64) -> Vec<f32> {
+    let sea=[if x<0.5 { 1u8 } else { 0u8 } for x in land]
+    let group=components(sea,width,false)
+    let lakes=Vec.filled(group.pieces.len()+1,false)
+    for p in group.pieces { lakes[p.id.to_u64()]= !p.edge }
+    [if lakes[group.ids[i].to_u64()] { 1.0f32 } else { land[i] } for i in 0u64..land.len()]
+}
+
+// Smooth once before taking the derivative. Replicate the nearest sample
+// at the borders so the edges of the rectangle add no artificial coastline.
+pub fn soft_map(land: [f32],w: u64) -> Vec<f32> {
+    let tmp=Vec.filled(land.len(),0.0f32)
+    for z in 0u64..(w/2) {
+        let j=z*w
+        tmp[j]=0.25*(3.0*land[j]+land[j+1])
+        for x in 1u64..(w-1) {
+            let i=j+x
+            tmp[i]=0.25*(land[i-1]+2.0*land[i]+land[i+1])
+        }
+        tmp[j+w-1]=0.25*(land[j+w-2]+3.0*land[j+w-1])
+    }
+    let out=Vec.filled(land.len(),0.0f32)
+    for z in 0u64..(w/2) {
+        let k=z*w
+        let lo=if z==0 { k } else { k-w }
+        let hi=if k+w==land.len() { k } else { k+w }
+        for x in 0u64..w { out[k+x]=0.25*(tmp[lo+x]+2.0*tmp[k+x]+tmp[hi+x]) }
+    }
+    out
+}
+
+pub fn normals(land: [f32],w: u64) -> ContourBand {
+    let smooth=soft_map(land,w)
+    let horizontal=Vec.filled(land.len(),0.0f32)
+    let vertical=Vec.filled(land.len(),0.0f32)
+    let energy=0.0f64
+    for z in 0u64..(w/2) {
+        let lo=if z==0 { 0u64 } else { w }
+        let hi=if z+1==w/2 { 0u64 } else { w }
+        for x in 0u64..w {
+            let i=z*w+x
+            let l=if x==0 { i } else { i-1 }
+            let r=if x+1==w { i } else { i+1 }
+            let dx=smooth[r]-smooth[l]
+            let dz=smooth[i+hi]-smooth[i-lo]
+            horizontal[i]=dx
+            vertical[i]=dz
+            energy+=(dx*dx+dz*dz).to_f64()
+        }
+    }
+    ContourBand { horizontal,vertical,energy }
+}
+
+// The groups partition the map, including its oceans. They allow short
+// coasts like South America and Australia to count even if the model
+// matches a much longer northern shoreline. Coordinates are reference
+// pixels. These are scoring regions, not political or geological borders.
+pub fn shore_zone(x: u64,z: u64) -> u64 {
+    if z>=425 { return 5 }
+    if x<449 {
+        if z<112 && x>=329 { return 6 }
+        if z>=220 { return 1 }
+        return 0
+    }
+    if x<652 && z>=153 { return 3 }
+    if x>=793 && z>=282 { return 4 }
+    2
+}
+pub fn ContourBand.matching(a: ContourBand,b: ContourBand,w: u64,weight: f64,mut groups: [f64]) -> f64 {
+    let norm=a.energy+b.energy
+    if norm==0.0 { return 0.0 }
+    let dot=0.0f64
+    let energy=[0.0f64;7]
+    let agreement=[0.0f64;7]
+    let spacing=CANVAS/w
+    for i in 0u64..a.horizontal.len() {
+        let ax=a.horizontal[i]
+        let az=a.vertical[i]
+        let bx=b.horizontal[i]
+        let bz=b.vertical[i]
+        let k=shore_zone((i%w)*spacing+spacing/2,(i/w)*spacing+spacing/2)
+        let product=(ax*bx+az*bz).to_f64()
+        dot+=product
+        energy[k]+=(ax*ax+az*az).to_f64()+(bx*bx+bz*bz).to_f64()
+        agreement[k]+=product
+    }
+    for j in 0u64..7 {
+        if energy[j]>0.0 { groups[j]+=weight*(2.0*agreement[j]/energy[j]).max(0.0).min(1.0) }
+    }
+    (2.0*dot/norm).max(0.0).min(1.0)
+}
+
+pub fn earth_coasts(t: Target) -> CoastReference {
+    let refmap=coast_reference(t.land,CANVAS)
+    refmap.ocean=passages([if v>=0.5 { 255u8 } else { 0u8 } for v in t.land],CANVAS)
+    refmap
+}
+
+pub fn coast_reference(land: [f32],w: u64) -> CoastReference {
+    let image=resize(land,w,COAST_WIDTH)
+    let water=clearance([if v<0.5 { 1u8 } else { 0u8 } for v in image],COAST_WIDTH)
+    let ocean=waterways(water,COAST_WIDTH)
+    let surface=exterior(image,COAST_WIDTH)
+    let bands: Vec<ContourBand> = []
+    let size=COAST_WIDTH
+    for j in 0u64..4 {
+        bands.push(normals(surface,size))
+        if j<3 {
+            surface=resize(surface,size,size/2)
+            size/=2
+        }
+    }
+    CoastReference { bands,water,ocean }
+}
+
+// Water clearance is capped at 32 reference pixels. A false island in
+// the middle of an ocean thus damages more than its exact land pixels.
+pub fn open_water(a: [u32],b: [u32]) -> f64 {
+    let total=0u64
+    let clear=0u64
+    for i in 0u64..a.len() {
+        let need=std.num.min(a[i],64u32)
+        total+=need.to_u64()
+        clear+=std.num.min(need,b[i]).to_u64()
+    }
+    clear.to_f64()/std.num.max(total,1u64).to_f64()
+}
+
+priv fn crossing(actual: f64,want: f64) -> f64 {
+    if want==0.0 { return 1.0 }
+    (actual/want).min(1.0)
+}
+// An absent continent must not earn credit for making its ocean wider.
+pub fn crossings(a: Passages,b: Passages,coasts: [f64]) -> f64 {
+    let atlantic=coasts[0].min(coasts[1]).min(coasts[3])
+    let southern=coasts[1].min(coasts[4]).min(coasts[5])
+    let indian=coasts[2].min(coasts[3]).min(coasts[4])
+    0.45*crossing(b.atlantic,a.atlantic)*(atlantic/0.24).min(1.0)
+        +0.35*crossing(b.southern,a.southern)*(southern/0.24).min(1.0)
+        +0.20*crossing(b.indian,a.indian)*(indian/0.24).min(1.0)
+}
+pub fn regional_coast(continents: [f64]) -> f64 {
+    let weight=[0.16f64,0.18,0.18,0.17,0.14,0.12,0.05]
+    let sum=0.0f64
+    let reciprocal=0.0f64
+    for i in 0u64..7 {
+        sum+=weight[i]*continents[i]
+        reciprocal+=weight[i]/(0.05+continents[i])
+    }
+    0.42*sum+0.58*(1.0/reciprocal-0.05)
+}
+
+pub fn CoastReference.compare(a: CoastReference,b: CoastReference,land_iou: f64,ocean: Passages) -> Shore {
+    let continents=[0.0f64;7]
+    let fine=a.bands[0].matching(b.bands[0],256,0.14,mut continents)
+    let local=a.bands[1].matching(b.bands[1],128,0.34,mut continents)
+    let regional=a.bands[2].matching(b.bands[2],64,0.36,mut continents)
+    let broad=a.bands[3].matching(b.bands[3],32,0.16,mut continents)
+    let balanced=regional_coast(continents)
+    let outline=0.40*(0.14*fine+0.34*local+0.36*regional+0.16*broad)+0.60*balanced
+    let clear_water=open_water(a.water,b.water)
+    let straits=crossings(a.ocean,ocean,continents)
+    let rank=0.68*outline+0.15*clear_water+0.12*straits+0.05*land_iou
+    let areas=CoastRegions { north_america:continents[0],south_america:continents[1],eurasia:continents[2],
+        africa:continents[3],australia:continents[4],antarctica:continents[5],greenland:continents[6] }
+    Shore { fine,local,regional,broad,continents:areas,balanced,outline,clear_water,straits,rank }
+}
+pub fn shoreline(reference: CoastReference,mask: [u8],w: u64,land_iou: f64,ocean: Passages) -> Shore {
+    let picture=coast_reference([if p==255 { 1.0f32 } else { 0.0f32 } for p in mask],w)
+    reference.compare(picture,land_iou,ocean)
+}

@@ -1,0 +1,82 @@
+namespace earthfinder;
+
+pub const REFERENCE_MASK: str = "data/reference-mask.png";
+
+// Keep the land class and the four visibility decisions. The original
+// image is not needed to repeat any of the reported measurements.
+pub fn reference_classes(img: image.Image) -> image.Image {
+    let out=image.Image { w:img.w,h:img.h,pixels:Vec.filled(4*CELLS,255u8) }
+    for j in 0u64..CELLS {
+        let i=j*4
+        let r=img.pixels[i].to_i64()
+        let g=img.pixels[i+1].to_i64()
+        let d=r-g
+        let land=g>=130
+        if r<100 || d< -25 {
+            out.pixels[i]=if land { 143 } else { 21 }
+            out.pixels[i+1]=if land { 201 } else { 61 }
+            out.pixels[i+2]=if land { 174 } else { 84 }
+        } else {
+            let green=if land { 205i64 } else { 126i64 }
+            let diff=if d< -15 { -20i64 } else if d< -5 { -10i64 } else if d<10 { 0i64 } else { 34i64 }
+            out.pixels[i]=(green+diff).to_u8()
+            out.pixels[i+1]=green.to_u8()
+            out.pixels[i+2]=if land { 140 } else { 96 }
+        }
+    }
+    out
+}
+
+pub fn screenshot(path: str) -> image.Image needs { std.sys.Fs } fails { Problem } {
+    let img=decode_image(path)?
+    if img.w!=1024 || img.h!=512 { fail Problem { message:"Use the original 1024 by 512 screenshot" } }
+    img
+}
+pub fn reference_land(img: image.Image) -> Vec<u8> {
+    [if img.pixels[i*4+1]>=130 { 255u8 } else { 0u8 } for i in 0u64..CELLS]
+}
+pub fn unobscured(img: image.Image,threshold: i64) -> Vec<u8> {
+    let visible=Vec.filled(CELLS,0u8)
+    for i in 0u64..CELLS {
+        let r=img.pixels[i*4].to_i64()
+        let g=img.pixels[i*4+1].to_i64()
+        if r<100 || r-g<threshold { visible[i]=255 }
+    }
+    visible
+}
+pub fn baseline(img: image.Image,land: [f32]) -> str {
+    let mask=reference_land(img)
+    let visible=unobscured(img,-15)
+    let agree=mask.clone()
+    let differ=mask.clone()
+    for j in 0u64..CELLS {
+        if visible[j]!=0 { continue }
+        agree[j]=if land[j]>=0.5 { 255u8 } else { 0u8 }
+        differ[j]=255-agree[j]
+    }
+    let json=r#"{"visible":"#
+    json.push(std.json.encode(overlap(mask,land,visible,false)))
+    json.push(",\"if_all_hidden_pixels_match\":${std.json.encode(overlap(agree,land,[],false))}")
+    json.push(",\"if_no_hidden_pixels_match\":${std.json.encode(overlap(differ,land,[],false))}")
+    json.push(",\"sensitivity\":{")
+    for c in [-25i64,-5,10] {
+        if c!= -25 { json.push(",") }
+        let o=overlap(mask,land,unobscured(img,c),false)
+        json.push("\"$c\":${std.json.encode(o)}")
+    }
+    json.push("}}")
+    json
+}
+pub fn baseline_command(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let o=options(args)?
+    let path=if o.mask.is_empty() { REFERENCE_MASK } else { o.mask.clone() }
+    let img=screenshot(path)?
+    let result=baseline(img,read_mask("data/earth.png")?)
+    if !o.out.is_empty() {
+        mkdir(o.out)?
+        save_png("${o.out}/reference-mask.png",reference_classes(img))?
+        save_gray("${o.out}/visible.png",unobscured(img,-15),CANVAS)?
+        write_text("${o.out}/baseline.json","$result\n")?
+    }
+    say(result)
+}

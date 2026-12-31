@@ -1,0 +1,12 @@
+namespace earthfinder;
+test "historical cohorts reproduce all 784 seeds, batch positions and objective IDs" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let table=historical_selection()?
+        let lines=std.text.lines(table)
+        assert lines.len()==785
+        if std.sys.Fs.exists("results/shortlist.tsv") ?? false {
+            let expected=std.text.lines(read_text("results/shortlist.tsv")?)
+            for i in 0u64..expected.len() { assert lines[i]==expected[i] }
+        }
+    }
+}

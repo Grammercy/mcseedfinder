@@ -1,0 +1,161 @@
+namespace earthfinder;
+
+pub struct Target {
+    pub land: Vec<f32>
+    pub regions: Vec<Region>
+    pub maps: Vec<Vec<f32>>
+    pub importance: Vec<f32>
+    pub coast: Vec<f32>
+    pub visible: Vec<u8>
+}
+
+pub fn is_earth(t: Target) -> bool { !t.regions.is_empty() }
+pub fn Target.custom(move land: Vec<f32>) -> Target {
+    let gaps = negative_space(land)
+    let importance = Vec.filled(CELLS,1.0f32)
+    for gap in gaps {
+        for i in 0u64..CELLS {
+            importance[i]+=4.5f32.min(gap[i]*0.045*524288.0)
+        }
+    }
+    Target { land, regions: [], maps: move gaps, importance, coast: [], visible: [] }
+}
+
+pub fn density_axis(n: u64, center: u64, sigma: u64) -> Vec<f32> {
+    let values: Vec<f32> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        let d = (i.to_f64()+0.5-center.to_f64())/sigma.to_f64()
+        values.push((-0.5*d*d).exp().to_f32())
+    }
+    values
+}
+
+priv fn region_map(r: Region, land: [f32]) -> Vec<f32> {
+    let out = Vec.filled(CELLS,0.0f32)
+    let tmp = Vec.filled(CELLS,0.0f32)
+    for j in 0u64..r.spots.len() {
+        let point = r.spots[j]
+        let offset = if j+r.water>=r.spots.len() { 1.0f32 } else { 0.0f32 }
+        let x = density_axis(CANVAS,point.x,point.sigma)
+        let z = density_axis(CANVAS/2,point.z,point.sigma)
+        for row in 0u64..(CANVAS/2) {
+            for col in 0u64..CANVAS {
+                let i = row*CANVAS+col
+                tmp[i] = (land[i]-offset)*x[col]*z[row]
+            }
+        }
+        normalize(mut tmp)
+        for i in 0u64..CELLS { out[i]+=tmp[i] }
+    }
+    for i in 0u64..CELLS { out[i]/=r.spots.len().to_f32() }
+    out
+}
+
+// Convolve columns, then transpose for the other axis. Mirroring uses half-sample symmetry.
+@overflow(wrap)
+priv fn blur_axis(src: [f32], w: u64, sigma: u64) -> Vec<f32> {
+    let h = src.len()/w
+    let radius = 4*sigma
+    let weights = Vec.filled(2*radius+1,0.0f32)
+    for i in 0u64..weights.len() {
+        let d = (i.to_f64()-radius.to_f64())/sigma.to_f64()
+        weights[i]=(-0.5*d*d).exp().to_f32()
+    }
+    normalize(mut weights)
+    let result = Vec.filled(src.len(),0.0f32)
+    let offsets = Vec.filled(weights.len(),0u64)
+    for z in 0u64..h {
+        for i in 0u64..weights.len() {
+            let a = z+h+i-radius
+            let row = if a<h { h-1-a } else if a>=2*h { 3*h-1-a } else { a-h }
+            offsets[i]=row*w
+        }
+        for col in 0u64..(w/8) {
+            let x=col*8
+            let sum=std.simd.f32x8.splat(0.0)
+            for i in 0u64..weights.len() {
+                let v = std.simd.f32x8.load_slice(src,offsets[i]+x)
+                sum = std.simd.f32x8.fma(v,std.simd.f32x8.splat(weights[i]),sum)
+            }
+            let values=std.simd.f32x8.to_array(sum)
+            for k in 0u64..8 { result[(x+k)*h+z]=values[k] }
+        }
+    }
+    result
+}
+pub fn coast_detail(land: [f32]) -> Vec<f32> {
+    let near = blur_axis(blur_axis(land,1024,8),512,8)
+    let far = blur_axis(blur_axis(land,1024,32),512,32)
+    for i in 0u64..CELLS { near[i]-=far[i] }
+    near
+}
+
+pub fn Target.earth() -> Target needs { std.sys.Fs } fails { Problem } {
+    let land = read_mask("data/earth.png")?
+    let visible: Vec<u8> = [if x>0.0 { 1u8 } else { 0u8 } for x in read_mask("data/visible.png")?]
+    let regions = earth_regions()
+    let maps: Vec<Vec<f32>> = []
+    let importance = Vec.filled(CELLS,0.0f32)
+    for r in regions {
+        let field = region_map(r,land)
+        for i in 0u64..CELLS { importance[i] += r.weight*field[i].abs() }
+        maps.push(move field)
+    }
+    let scale = 0.90f32/average(importance)
+    for i in 0u64..CELLS { importance[i] = 0.90+scale*importance[i] }
+    let coast = coast_detail(land)
+    Target { land, regions, maps, importance, coast, visible }
+}
+
+pub fn load_target(path: str) -> Target needs { std.sys.Fs } fails { Problem } {
+    if path.is_empty() { return Target.earth()? }
+    Target.custom(read_mask(path)?)
+}
+
+pub fn contrast(t: Target, width: u64) -> Vec<f32> {
+    let cost = if is_earth(t) { 0.62f32 } else { 0.8f32 }
+    let v=Vec.filled(CELLS,0.0f32)
+    for i in 0u64..CELLS {
+        v[i]=(t.land[i]-cost*(1.0-t.land[i]))*t.importance[i]
+    }
+    let result = resize(v,CANVAS,width)
+    normalize(mut result)
+    result
+}
+
+pub fn whiten(t: Target, grid: Grid) -> Vec<f32> fails { Problem } {
+    let w=grid.width
+    let n=w*w/2
+    let m=average(t.land)
+    let weighted: Vec<f32> = [(t.land[i]-m)*t.importance[i] for i in 0u64..CELLS]
+    let small=resize(weighted,CANVAS,w)
+    let mean=average(small)
+    let rhs: Vec<f64> = [(x-mean).to_f64() for x in small]
+    let scale=grid.pitch()/2048.0
+    let weights: [f64;5] = [1.0,0.5,0.5,0.25,0.125]
+    let cov=Vec.filled(n,0.0f64)
+    for k in 0u64..n {
+        let dx=(k%w).to_f64()*scale
+        let dz=(k/w).to_f64()*scale
+        let r2=dx*dx+dz*dz
+        let val=if k==0 { 1.4f64 } else { 0.0f64 }
+        for weight in weights {
+            val+=weight*weight*(1.0-0.95*r2)*(-2.4*r2).exp()
+            r2*=4.0
+        }
+        cov[k]=val
+    }
+    let mat=Vec.filled(n*n,0.0f64)
+    for i in 0u64..n {
+        for j in 0u64..=i {
+            let dx=((i%w).to_i64()-(j%w).to_i64()).unsigned_abs()
+            mat[i*n+j]=cov[(i/w-j/w)*w+dx]
+        }
+    }
+    let v=solve_spd(move mat,move rhs)?
+    let sum=0.0f64
+    for value in v { sum+=value }
+    let f: Vec<f32>=[(value-sum/n.to_f64()).to_f32() for value in v]
+    normalize(mut f)
+    f
+}

@@ -1,0 +1,97 @@
+namespace earthfinder;
+
+pub struct Rapid {
+    pub search: Search
+    pub target: PolarTarget
+    pub coarse: Vec<Fields>
+    pub learned: zip.Archive
+}
+pub fn Rapid.close(r: Rapid,h: Engine) needs { CudaApi } {
+    r.search.close(h)
+    for item in r.coarse { item.close(h) }
+}
+pub fn quick_steps() -> Vec<Stage> {
+    [
+        Stage { width:22,layers:5,smoothing:0.031,step:0.037,keep:68 },
+        Stage { width:32,layers:6,smoothing:0.024,step:0.019,keep:25 },
+        Stage { width:44,layers:7,smoothing:0.022,step:0.009,keep:13 },
+        Stage { width:68,layers:8,smoothing:0.021,step:0.005,keep:9 },
+    ]
+}
+pub fn coast_fields(t: Target,h: Engine,w: u64) -> Fields needs { CudaApi } fails { Problem } {
+    let land=resize(t.land,CANVAS,w)
+    let detail=boundary_filter(land,w,0.50)
+    let ocean=sea_filter(t,w)
+    let data=land.clone()
+    let total=0.0f64
+    for v in land { data.push(1.0-v); total+=v.to_f64() }
+    for v in detail { data.push(v) }
+    for v in ocean { data.push(v) }
+    Fields { width:w,columns:4,mass:total.to_f32(),land,packed:h.upload(move data)? }
+}
+pub fn rapid(h: Engine,t: Target) -> Rapid needs { CudaApi,std.sys.Fs,std.sys.Env } fails { Problem } {
+    let learned=archive_read(FILTERS)?
+    let target=polar_target(t,120)?
+    let table=h.upload(depth_table()?)?
+    let s=Search { basis:noise_basis(),table,m:0,filters:[],stages:quick_steps(),fields:[],climate:3 }
+    let r=Rapid { search:s,target,coarse:[],learned }
+    errdefer r.close(h)
+    for j in 0u64..13 { r.coarse.push(coast_fields(t,h,8+2*j)?) }
+    for step in r.search.stages { r.search.fields.push(coast_fields(t,h,step.width)?) }
+    r
+}
+@derive(Copy,std.Json)
+pub struct Strategy { pub mode: u64,pub knob: u64 }
+pub fn rapid_filter(r: Rapid,h: Engine,t: Target,g: Grid,v: Strategy) -> Filter needs { CudaApi } fails { Problem } {
+    let knobs=[0.70f32,0.55,0.48,0.82,0.65,0.88]
+    let offsets=[0.0f32,0.007,0.013,-0.006,0.018,0.012]
+    let sea=[0.159f32,0.161,0.151,0.173,0.16,0.15]
+    let spread=[0.043f32,0.041,0.049,0.048,0.043,0.051]
+    let strengths=[1.0f32,0.80,1.0,1.0,0.92,1.0]
+    let k=v.knob
+    let c=if g.width<=20 { Calibration.read(r.learned,g.width,v.mode)? }
+        else { Calibration { inverse:whiten(t,g)?,contrast:contrast(t,g.width),offset:0.105 } }
+    if v.mode==0 && strengths[k]<1.0 && g.width<=20 {
+        let other=whiten(t,g)?
+        for i in 0u64..other.len() { c.inverse[i]=strengths[k]*c.inverse[i]+(1.0-strengths[k])*other[i] }
+    }
+    normalize(mut c.inverse)
+    let tuning=Tuning { reg:knobs[k],penalty:knobs[k]*1.04,bias:c.offset+offsets[k],threshold:sea[k],sigma:spread[k],stride:12 }
+    let inverse=h.upload(c.inverse.clone())?
+    errdefer h.release(inverse)
+    let cost=h.upload(c.contrast.clone())?
+    Filter { grid:g,inverse,contrast:cost,tuning }
+}
+pub fn rapid_proposals(r: Rapid,h: Engine,t: Target,m: Model,plan: Plan,v: Strategy,fraction: f64,beam: u64)
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let left=m.tile(h,plan.grid*337,0)?
+    defer h.release(left)
+    let right=m.tile(h,plan.grid*331,1)?
+    defer h.release(right)
+    let factor=1.0+0.16*v.mode.to_f64()
+    let cut=(fraction*(15.0/plan.grid.to_f64()).pow(1.38)*factor).max(0.00001).min(0.002)
+    let keep=(beam.to_f64()*factor).to_u64()
+    let combined: Vec<Pose> = []
+    for w in plan.columns() {
+        let filter=rapid_filter(r,h,t,Grid { m:plan.grid,width:w },v)?
+        defer filter.close(h)
+        let p=propose(h,m,r.search.table,left,right,filter,cut,(2080.0*factor).to_u64())?
+        if p.poses.is_empty() { continue }
+        let scores=evaluate(r.search,h,t,m,p.poses,r.coarse[(w-8)/2],5,0.026,0.19)?
+        for i in 0u64..scores.len() { p.poses[i].score=scores[i] }
+        let improved=distinct(move p.poses,keep)
+        for pose in improved { combined.push(pose) }
+    }
+    distinct(move combined,keep*2)
+}
+
+pub fn fast_search(mut r: Rapid,h: Engine,t: Target,seed: i64,plan: Plan,v: Strategy,bonus: f64,fraction: f64,beam: u64)
+    -> Vec<Rated> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    r.search.climate=if v.mode>=2 { 4u64 } else { 3u64 }
+    let m=h.model(r.search.basis,seed)?
+    defer m.close(h)
+    let poses=rapid_proposals(r,h,t,m,plan,v,fraction,beam)?
+    if poses.is_empty() { return [] }
+    let improved=refine(r.search,h,t,m,move poses)?
+    assess(r.search,h,t,r.target,m,improved,bonus)?
+}

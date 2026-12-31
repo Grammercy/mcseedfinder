@@ -1,0 +1,153 @@
+namespace earthfinder;
+
+pub struct BatchOptions {
+    pub single: Options
+    pub model: str
+    pub start: u64
+    pub pool: u64
+    pub take: u64
+    pub rounds: u64 = 1
+    pub probe: u64 = 0
+    pub stride: u64 = 16
+    pub bonus: f64
+    pub rapid: bool
+    pub explore: bool
+    pub resume: bool
+}
+pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
+    let rest: Vec<str> = []
+    let start=327680000u64
+    let pool=65536u64
+    let take=16u64
+    let rounds=1u64
+    let probe=0u64
+    let stride=16u64
+    let bonus=0.035f64
+    let full=false
+    let resume=false
+    let model=SELECTOR
+    let i=0u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        match key {
+            "--start" => { start=arg_u64(next_arg(args,mut i)?)? },
+            "--pool" => { pool=arg_u64(next_arg(args,mut i)?)? },
+            "--take" => { take=arg_u64(next_arg(args,mut i)?)? },
+            "--rounds" => { rounds=arg_u64(next_arg(args,mut i)?)? },
+            "--probe" => { probe=arg_u64(next_arg(args,mut i)?)? },
+            "--stride" => { stride=arg_u64(next_arg(args,mut i)?)? },
+            "--ice" => { bonus=parse_real(next_arg(args,mut i)?)? },
+            "--model" => { model=next_arg(args,mut i)? },
+            "--resume" => { resume=true },
+            "--thorough" => { full=true },
+            "--seed" => fail Problem { message:"Omit hunt to search a single --seed" },
+            "--frame" => fail Problem { message:"Choose a mask for hunt or omit hunt to verify a fixed frame" },
+            _ => { rest.push(key.clone()) },
+        }
+    }
+    if pool<32 || pool>262144 || take<1 || take>pool || take>8192 || start>9007199254478847 {
+        fail Problem { message:"Use --pool 32–262144, --take 1–8192 no larger than the pool, and a valid start index" }
+    }
+    if rounds<1 || rounds>128 || take*rounds>65536 || start+pool*rounds>9007199254740991 {
+        fail Problem { message:"Use 1–128 rounds, at most 65536 total selected seeds, and an in-range offset window" }
+    }
+    if !bonus.is_finite() || bonus<0.0 || bonus>0.20 { fail Problem { message:"Choose --ice 0 to 0.2" } }
+    let single=options(rest)?
+    if probe>512 || (probe>0 && probe<single.verify) || stride<4 || stride>32 || stride%4!=0 {
+        fail Problem { message:"Choose --probe up to 512 and at least --verify, with --stride 4 to 32 in steps of four" }
+    }
+    if !single.mask.is_empty() { model="analytic"; bonus=0.0 }
+    let rapid=single.mask.is_empty() && !full && (!rest.contains("--columns") || single.columns.len()<=2)
+    if !rapid { bonus=0.0 }
+    let explore=rapid && !rest.contains("--columns") && !rest.contains("--grid")
+    if rapid {
+        if !rest.contains("--columns") { single.columns=[16] }
+        if !rest.contains("--beam") { single.beam=255 }
+        if !rest.contains("--fraction") { single.fraction=0.00056 }
+    }
+    BatchOptions { single,model,start,pool,take,rounds,probe,stride,bonus,rapid,explore,resume }
+}
+
+@derive(std.Json)
+pub struct Job {
+    pub seed: str, pub index: u64, pub axis: u64, pub rank: u64, pub prior: f64
+    pub grid: u64, pub columns: Vec<u64>, pub mode: u64, pub knob: u64
+}
+priv fn weighted_pick(weights: [f64],u: f64) -> u64 {
+    let x=u
+    for k in 0u64..weights.len() {
+        x-=weights[k]
+        if x<0.0 { return k }
+    }
+    weights.len()-1
+}
+pub fn jobs(t: Target,b: BatchOptions) -> Vec<Job> needs { std.sys.Fs,std.tasks.Tasks } fails { Problem } {
+    let chosen: Vec<Selection> = Vec.with_capacity(b.take*b.rounds)
+    let seen: Set<i64> = Set.new()
+    for stage in 0u64..b.rounds {
+        let selected=selection(t,b.start+stage*b.pool,b.pool,b.take,b.model,b.single.threads)?
+        for pick in selected {
+            if seen.insert(pick.seed) { chosen.push(pick) }
+        }
+    }
+    let plan_list=plans()
+    let weights=if b.explore && b.model!="analytic" { selector(b.model)?.plans } else { Vec.filled(20,0.05f64) }
+    let choices: Vec<Job> = []
+    for pick in chosen {
+        let rng=generator(mix64(pick.index+113115).cast_signed())
+        let plan=plan_list[weighted_pick(weights,rng.unit())]
+        let z=rng.unit()
+        let mode=if b.bonus==0.0 || z>=0.11 { 0u64 } else if z>=0.0495 { 1u64 } else if z>0.0165 { 2u64 } else { 3u64 }
+        let knob=if b.rapid { weighted_pick([0.31,0.10,0.11,0.24,0.10,0.14],rng.unit()) } else { 0u64 }
+        let columns=if b.explore { plan.columns() } else { b.single.columns.clone() }
+        choices.push(Job { seed:"${pick.seed}",index:pick.index,axis:pick.axis,rank:pick.rank,prior:pick.prior,
+            grid:if b.explore { plan.grid } else { b.single.grid },columns,mode,knob })
+    }
+    choices
+}
+pub fn Job.plan(j: Job) -> Plan { Plan { grid:j.grid,first:j.columns[0],last:j.columns[j.columns.len()-1] } }
+
+pub fn atomic_text(path: str,content: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write_atomic(path,content) catch { _ => fail Problem { message:"Cannot atomically replace $path" } }
+}
+pub fn digest(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let hash=std.crypto.sha256(read_file(path)?)
+    std.text.to_hex([v for v in hash])
+}
+@derive(std.Json)
+priv struct RunConfig {
+    format: u64, version: str, mask: str, visible: str, filters: str, model: str, selection: str
+    retained: u64
+    start: u64, pool: u64, take: u64, bonus: f64, rapid: bool, fraction: f64, beam: u64
+}
+pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let target=if b.single.mask.is_empty() { "data/earth.png" } else { b.single.mask.clone() }
+    let model=if b.model=="analytic" { "analytic" } else { digest(b.model)? }
+    let filters=if b.rapid { digest(FILTERS)? } else { "" }
+    let visible=if b.single.mask.is_empty() { digest("data/visible.png")? } else { "" }
+    // For a calibrated search the display limit only affects the leaderboard.
+    // The full search also uses it to discard candidates before checkpointing.
+    let retained=if b.rapid { 0u64 } else { b.single.limit }
+    let selection=std.text.to_hex([v for v in std.crypto.sha256(schedule)])
+    std.json.encode(RunConfig { format:2,version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
+        start:b.start,pool:b.pool,take:b.take,bonus:b.bonus,rapid:b.rapid,fraction:b.single.fraction,beam:b.single.beam })
+}
+
+pub fn checkpoint_dir(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails { Problem } {
+    let dir=b.single.out
+    if dir.is_empty() { fail Problem { message:"Use --out DIR to keep a resumable hunt" } }
+    let run=manifest(b,schedule)?
+    let path="$dir/config.json"
+    if std.sys.Fs.exists(path) ?? false {
+        if !b.resume { fail Problem { message:"There is already a run in $dir. Use --resume or a separate directory." } }
+        if read_text(path)?.trim()!=run { fail Problem { message:"Cannot resume. The mask, model, schedule or search settings changed." } }
+    } else {
+        if std.sys.Fs.exists("$dir/checkpoints") ?? false { fail Problem { message:"Found checkpoints without a run configuration in $dir" } }
+        mkdir(dir)?
+        atomic_text(path,"$run\n")?
+    }
+    mkdir("$dir/checkpoints")?
+    atomic_text("$dir/jobs.json",schedule)?
+    "$dir/checkpoints"
+}

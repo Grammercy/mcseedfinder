@@ -1,0 +1,72 @@
+namespace earthfinder;
+
+// Isolate the dominant proposal pass with fences at the stage boundaries.
+// Use bench for throughput. A barrier here also charges any scheduler wait
+// on a shared device to the stage that actually submitted the work.
+@derive(std.Json)
+pub struct Breakdown {
+    pub device: str
+    pub layers_ms: f64
+    pub tiles_ms: f64
+    pub correlation_ms: f64
+    pub peaks_ms: f64
+    pub gather_ms: f64
+    pub congruences_ms: f64
+    pub joint_ms: f64
+    pub total_ms: f64
+    pub pass: Pass
+}
+priv fn profile_once(r: Rapid,h: Engine,o: Options,f: Filter) -> Breakdown
+    needs { CudaApi,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let g=f.grid
+    let a=337*g.m
+    let b=331*g.m
+    let cut=(o.fraction*(15.0/g.m.to_f64()).pow(1.38)).max(0.00001).min(0.002)
+    let start=h.timestamp()?
+    let m=h.model(r.search.basis,o.seed)?
+    defer m.close(h)
+    let ready=h.timestamp()?
+    let l=m.tile(h,a,0)?
+    defer h.release(l)
+    let rmap=m.tile(h,b,1)?
+    defer h.release(rmap)
+    let tiled=h.timestamp()?
+    let one=score_windows(h,l,a,f)?
+    defer h.release(one)
+    let two=score_windows(h,rmap,b,f)?
+    defer h.release(two)
+    let scored=h.timestamp()?
+    let i=groups(select_peaks(h,one,a,f,cut)?,a,g.m)
+    let j=groups(select_peaks(h,two,b,f,cut)?,b,g.m)
+    let selected=h.timestamp()?
+    let left=gather_at(h,m,l,0,f,move i)?
+    defer h.release(left.data)
+    let right=gather_at(h,m,rmap,1,f,move j)?
+    defer h.release(right.data)
+    let gathered=h.timestamp()?
+    let pairs=pair_locations(left.index,right.index,g)?
+    let paired=h.timestamp()?
+    let merged=join_patches(h,r.search.table,f,left,right,pairs,2080)?
+    let finish=h.timestamp()?
+    Breakdown { device:h.name(),layers_ms:elapsed(start,ready),tiles_ms:elapsed(ready,tiled),correlation_ms:elapsed(tiled,scored),
+        peaks_ms:elapsed(scored,selected),gather_ms:elapsed(selected,gathered),congruences_ms:elapsed(gathered,paired),
+        joint_ms:elapsed(paired,finish),total_ms:elapsed(start,finish),pass:merged.pass }
+}
+
+pub fn split_costs(r: Rapid,h: Engine,o: Options,t: Target,count: u64)
+    needs { CudaApi,std.sys.Clock,std.tasks.Tasks,std.sys.Stdio,std.sys.Fs } fails { Problem } {
+    if o.columns.len()!=1 { fail Problem { message:"Use --stages with one width" } }
+    let g=Grid { m:o.grid,width:o.columns[0] }
+    let f=rapid_filter(r,h,t,g,Strategy { mode:0,knob:0 })?
+    defer f.close(h)
+    let results: Vec<Breakdown> = []
+    for _i in 0u64..count {
+        let row=profile_once(r,h,o,f)?
+        say(std.json.encode(row))
+        results.push(move row)
+    }
+    if !o.out.is_empty() {
+        mkdir(o.out)?
+        write_text("${o.out}/stages.json",std.json.encode(results))?
+    }
+}

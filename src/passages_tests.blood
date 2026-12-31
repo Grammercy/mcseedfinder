@@ -1,0 +1,51 @@
+namespace earthfinder;
+
+// Independent four-neighbour traversal with forward steps. Enumerate every
+// placement of obstacles in a tiny grid, including diagonal-only gaps.
+priv fn reference_path(open: [u32],w: u64) -> bool {
+    let seen=Vec.filled(open.len(),false)
+    let frontier: Vec<u64> = []
+    for x in 0u64..w {
+        if open[x]!=0 { frontier.push(x); seen[x]=true }
+    }
+    let i=0u64
+    while i<frontier.len() {
+        let p=frontier[i]
+        i+=1
+        if p+w>=open.len() { return true }
+        let x=p%w
+        let left=if x==0 { p } else { p-1 }
+        let right=if x+1==w { p } else { p+1 }
+        for next in [left,right,p+w] {
+            if !seen[next] && open[next]>0 { seen[next]=true; frontier.push(next) }
+        }
+    }
+    false
+}
+test "ocean corridor sweep agrees with a four-neighbour search on all 4096 small coasts" {
+    let c=Corridor { across:1,along:4,start:0,finish:3,low:0,high:4 }
+    let across=Corridor { across:3,along:1,start:0,finish:3,low:0,high:4 }
+    for code in 0u64..4096 {
+        let mask=[((code>>i)&1).to_u32() for i in 0u64..12]
+        let transposed=[mask[(i%3)*4+i/3] for i in 0u64..12]
+        let expected=reference_path(mask,4)
+        assert (bottleneck(mask,c)>0)==expected
+        assert (bottleneck(transposed,across)>0)==expected
+    }
+}
+test "a bridge breaks the route even when almost all of the Atlantic is water" {
+    let land=Vec.filled(CELLS,0u8)
+    for i in 0u64..CELLS { if i%CANVAS<380 || i%CANVAS>=460 { land[i]=255 } }
+    assert passages(land,CANVAS).atlantic==40.0
+    for x in 380u64..460 { land[243*CANVAS+x]=255 }
+    assert passages(land,CANVAS).atlantic==0.0
+    land[243*CANVAS+409]=0
+    assert passages(land,CANVAS).atlantic==1.0
+}
+test "the reference has water through all three corridors" {
+    provide { std.sys.Host } {
+        let coast=[if v>0.0 { 255u8 } else { 0u8 } for v in read_mask("data/earth.png")?]
+        let p=passages(coast,CANVAS)
+        assert p.atlantic>8.0 && p.southern>2.0 && p.indian>6.0
+    }
+}

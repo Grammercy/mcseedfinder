@@ -1,0 +1,112 @@
+namespace earthfinder;
+
+// The browser lends a 48-double buffer for one active map. A single event
+// updates the view and all derived readouts, including the teleport target.
+// 0..9 describe the map and stage. 10..22 are persistent interaction state.
+// 23..35 are derived on each call. 36..47 control the layers and comparison.
+priv fn nearest_block(pos: f64,translation: f64,zoom: f64,size: f64) -> f64 {
+    ((pos-translation)*size/zoom).floor().max(0.0).min(size-1.0)
+}
+priv fn zoom_to(mut f: [f64],scale: f64) {
+    let old=f[10]
+    let zoom=(old*scale).max(1.0).min(16.0)
+    let x=if f[13]>=0.0 { f[13] } else { f[15] }
+    let z=if f[13]>=0.0 { f[14] } else { f[16] }
+    let u=if x>=0.0 { (x+0.5)/f[0] } else { (0.5-f[11])/old }
+    let v=if z>=0.0 { (z+0.5)/f[1] } else { (0.5-f[12])/old }
+    f[10]=zoom
+    f[11]=0.5-u*zoom
+    f[12]=0.5-v*zoom
+}
+priv fn scale_bar(w: f64,zoom: f64) -> f64 {
+    for blocks in [500.0f64,250.0,200.0,100.0,50.0,25.0,20.0,10.0,5.0,2.0] {
+        if blocks*zoom<=0.2*w { return blocks }
+    }
+    1.0
+}
+pub fn atlas_update(mut f: [f64],event: u32,x: f64,z: f64) -> u32 {
+    if f.len()<48 || f[0]<4.0 || f[1]!=f[0]*0.5 || f[8]<1.0 || f[9]<1.0 { return 0 }
+    let w=f[0]
+    let h=f[1]
+    if event==0 {
+        f[10]=1.0
+        f[11]=0.0
+        f[12]=0.0
+        for j in 13u64..17 { f[j]= -1.0 }
+        f[17]=0.0
+    } else if event==1 {
+        // Pointer down. Store both the grab point and the initial translation.
+        f[17]=1.0
+        f[18]=x
+        f[19]=z
+        f[20]=f[11]
+        f[21]=f[12]
+    } else if event==2 || event==3 {
+        if f[17]>0.0 {
+            let dx=x-f[18]
+            let dz=z-f[19]
+            if dx.abs()+dz.abs()>4.0 { f[17]=2.0 }
+            if f[17]>1.0 {
+                f[11]=(f[20]+dx/f[8]).max(1.0-f[10]).min(0.0)
+                f[12]=(f[21]+dz/f[9]).max(1.0-f[10]).min(0.0)
+            }
+        }
+        f[15]=nearest_block(x/f[8],f[11],f[10],w)
+        f[16]=nearest_block(z/f[9],f[12],f[10],h)
+        if event==3 {
+            if f[17]==1.0 { f[13]=f[15]; f[14]=f[16] }
+            f[17]=0.0
+        }
+    } else if event==4 {
+        f[15]= -1.0
+        f[16]= -1.0
+    } else if event==5 {
+        f[17]=0.0
+    } else if event==6 {
+        zoom_to(mut f,x)
+    } else if event==7 {
+        let i=if f[13]>=0.0 { f[13] } else { (w*(0.5-f[11])/f[10]).round() }
+        let j=if f[13]>=0.0 { f[14] } else { (h*(0.5-f[12])/f[10]).round() }
+        f[13]=(i+x).max(0.0).min(w-1.0)
+        f[14]=(j+z).max(0.0).min(h-1.0)
+        if f[10]>1.0 { zoom_to(mut f,1.0) }
+    } else if event==8 {
+        f[22]=x.max(0.0).min(100.0)
+    }
+    f[11]=f[11].max(1.0-f[10]).min(0.0)
+    f[12]=f[12].max(1.0-f[10]).min(0.0)
+    let pinned=f[13]>=0.0
+    let active=if pinned { 13u64 } else { 15u64 }
+    let i=if f[active]>=0.0 { f[active] } else { f[4]-f[2] }
+    let j=if f[active]>=0.0 { f[active+1] } else { f[6]-f[3] }
+    f[23]=f[2]+i
+    f[24]=f[3]+j
+    f[25]=4.0*(j*w+i)
+    f[26]=100.0*(f[11]+f[10]*(i+0.5)/w)
+    f[27]=100.0*(f[12]+f[10]*(j+0.5)/h)
+    f[28]=if pinned { f[23] } else { f[4] }
+    f[29]=if pinned { f[7] } else { f[5] }
+    f[30]=if pinned { f[24] } else { f[6] }
+    f[31]=scale_bar(w,f[10])
+    f[32]=100.0*f[31]*f[10]/w
+    f[33]=if f[10]*f[8]>w*1.35 { 1.0 } else { 0.0 }
+    f[34]=if f[22]*f[8]/100.0<120.0 { 1.0 } else { 0.0 }
+    f[35]=if (100.0-f[22])*f[8]/100.0<90.0 { 1.0 } else { 0.0 }
+    1
+}
+
+pub fn atlas_label(f: [f64],kind: u32,high: i32,low: i32) -> str {
+    if kind==0 {
+        let label="X ${f[23].to_i64()}   Z ${f[24].to_i64()}"
+        if high>=0 { label.push("   Surface Y ${high*256+low-65}") }
+        label
+    } else if kind==1 {
+        let cmd="/tp @s ${f[28].to_i64()} ${f[29].to_i64()} ${f[30].to_i64()}"
+        if f[13]>=0.0 || f[36]==0.0 { cmd.push(" 180 90") }
+        cmd
+    } else if kind==2 {
+        if f[13]>=0.0 || f[36]==0.0 { "Use Spectator for aerial travel." } else { "Select a block for an aerial view." }
+    } else {
+        "${f[31].to_u64()} blocks"
+    }
+}

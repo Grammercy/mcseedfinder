@@ -1,0 +1,23 @@
+namespace earthfinder;
+test "packed 2D correlations match every valid translation, odd and even, across mixed radices" {
+    provide { std.tasks.PoolTasks } {
+        for w in [8u64,10,12,16,18,20,26,32,34,46,54,62,82] {
+            let width=w/4*2
+            let a=[((i*17+39)%41).to_f32()/41.0 for i in 0u64..(w*w/2)]
+            let b=[((i*27+19)%47).to_f32()/47.0 for i in 0u64..(width*width/2)]
+            let s=spectrum(w,3)
+            let aa=transform(s,a,w)
+            let bb=transform(s,b,width)
+            let cross=correlate(s,aa,bb,(w-width)/2+1)
+            for dz in 0u64..((w-width)/2+1) {
+                for dx in 0u64..(w-width+1) {
+                    let sum=0.0f64
+                    for i in 0u64..b.len() {
+                        sum+=a[(i/width+dz)*w+i%width+dx].to_f64()*b[i].to_f64()
+                    }
+                    assert (joint(cross,s.n,dx,dz)-sum).abs()<0.00000001
+                }
+            }
+        }
+    }
+}

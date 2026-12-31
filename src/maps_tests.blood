@@ -1,0 +1,13 @@
+namespace earthfinder;
+test "finished block colors and height probe agree with source values on a small map" {
+    let f=Frame { seed:42,x:0,z:0,width:12 }
+    let blocks=Vec.filled(11*f.width*f.height(),0u8)
+    for i in 0u64..72 { blocks[11*i+1]=70; blocks[11*i+3]=69; blocks[11*i+5]=(i%2).to_u8() }
+    let s=Surface { frame:f,chunks:f.chunks(),blocks,names:["minecraft:grass_block","minecraft:sand"] }
+    let probe=probe_map(s)?
+    assert probe.pixels[0]==0 && probe.pixels[1]==135 && probe.pixels[2]==0 && probe.pixels[6]==1
+    let img=topography(s)
+    assert img.pixels[0]==149 && img.pixels[1]==204 && img.pixels[2]==171 && img.pixels[4]==209
+    let map=materials(s)
+    assert map.pixels[0]==105 && map.pixels[1]==149 && map.pixels[2]==76
+}

@@ -1,0 +1,27 @@
+namespace earthfinder;
+test "fit recovers a precisely translated and rescaled 2 to 1 frame" {
+    provide { std.tasks.PoolTasks } {
+        let mask=Vec.filled(CELLS,0.0f32)
+        for i in 0u64..CELLS {
+            let x=i%1024/64
+            let z=i/1024/64
+            if (x*17+z*23+x*z)%9<4 { mask[i]=1.0 }
+        }
+        for width in [80u64,560] {
+            let size=width*4/5
+            let target=resize(mask,CANVAS,size)
+            let src=Vec.filled(width*width/2,0u8)
+            for i in 0u64..target.len() {
+                if target[i]==1.0 { src[(i/size+3)*width+i%size+11]=255 }
+            }
+            let c=fit(src,width,mask,3)?
+            assert c.iou>0.9999999 && c.x==11 && c.z==3 && c.width==size
+        }
+    }
+}
+test "integer crop uses west and north edges on negative coordinates" {
+    let f=Frame { seed:32,x: -909,z: -302,width:400 }
+    let c=Crop { x:13,z:18,width:360,iou:0.5 }
+    let v=c.frame(f)
+    assert v.x== -916 && v.z== -294 && v.width==360
+}

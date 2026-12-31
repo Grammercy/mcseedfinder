@@ -1,0 +1,27 @@
+namespace earthfinder;
+test "transparent pixels and aspect ratio padding are ocean" {
+    let pixels = Vec.filled(32*32*4,255u8)
+    for i in 0u64..1024 { if i%32>=16 { pixels[4*i+3]=0 } }
+    let mask = mask_image(image.Image { w: 32, h: 32, pixels })?
+    assert mask.len()==524288 && average(mask)==0.25
+    assert mask[255]==0.0 && mask[256]==1.0 && mask[511]==1.0 && mask[512]==0.0
+    let empty = try mask_image(image.Image { w:2, h:1, pixels:Vec.filled(8,255u8) })
+    assert empty.is_err()
+}
+test "raster sampling uses pixel centres" {
+    let v: Vec<u8> = [i.to_u8() for i in 0u64..72]
+    let p = rasterize(v,12,4)
+    assert p[0]==13 && p[1]==16 && p[7]==58
+    let a: Vec<f32> = [i.to_f32() for i in 0u64..72]
+    let q = resize(a,12,4)
+    assert q[0]==13.0 && q[7]==58.0
+    assert round_pixel(-12.5)==-12 && round_pixel(15.5)==16
+}
+test "Earth target and visibility are the published masks" {
+    provide { std.sys.Host } {
+        let earth = read_mask("data/earth.png")?
+        let vis = read_mask("data/visible.png")?
+        assert average(vis)*524288.0==478302.0
+        assert average(earth)>0.3 && average(earth)<0.4
+    }
+}

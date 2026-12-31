@@ -1,0 +1,68 @@
+namespace earthfinder;
+@derive(std.Json)
+pub struct Spawn { pub seed: str,pub folder: str,pub spawn: Vec<i64>,pub new: str,pub reopened: str }
+pub fn settings() -> Vec<str> {
+    ["level.dat","data/minecraft/world_gen_settings.dat","data/minecraft/game_rules.dat"]
+}
+pub fn save_world(s: Surface,out: str,threads: u64) -> Landing
+    needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { Problem } {
+    let sites=landings(s)?
+    for p in sites {
+        if try_site(s.frame.seed,p,out,threads)? { return p }
+        say("Minecraft rejected the landing at ${p.x} ${p.z}. Checking another dry site.")
+    }
+    fail Problem { message:"No candidate landing passed Minecraft's collision and height checks" }
+}
+
+// The landing heightmap skips leaves. A point that looks clear in the FULL
+// surface record can still fail the game's two-block collision check.
+priv fn site_rejected(message: str) -> bool {
+    message.contains("Blocked landing at ") || message.contains("choose a dry landing spot. Found ")
+}
+
+priv fn try_site(seed: i64,p: Landing,out: str,threads: u64) -> bool
+    needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { Problem } {
+    let world="Earth-$seed"
+    let root=scratch(out)?
+    defer discard(root)
+    let made=minecraft(["save","$seed","${p.x}","${p.z}","$root/new"],root,threads) catch {
+        Problem { message } => {
+            if site_rejected(message) { return false }
+            fail Problem { message }
+        },
+    }
+    let signature="Seed $seed at ${p.x} ${p.y} ${p.z},"
+    let fresh=std.text.lines(made.trim())
+    if fresh.is_empty() || !fresh[fresh.len()-1].contains("Seed $seed at ") {
+        fail Problem { message:"Missing or invalid Minecraft save confirmation for seed $seed" }
+    }
+    if !fresh[fresh.len()-1].contains(signature) { return false }
+    let a=zip.Archive.new()
+    for name in settings() {
+        let bytes=read_file("$root/new/$world/$name")?
+        archive_put(mut a,"$world/$name",bytes)?
+    }
+    write_file("$root/stamp.zip",a.to_bytes())?
+    let loaded=archive_read("$root/stamp.zip")?
+    mkdir("$root/check/$world/data/minecraft")?
+    for name in settings() {
+        write_file("$root/check/$world/$name",entry(loaded,"$world/$name")?)?
+    }
+    let reopened=minecraft(["reopen","$seed","${p.x}","${p.z}","$root/check"],root,threads)?
+    let copy=std.text.lines(reopened.trim())
+    if copy.is_empty() || fresh[fresh.len()-1]!=copy[copy.len()-1] {
+        fail Problem { message:"Reopening the Creative save did not reproduce $signature" }
+    }
+    let stamp=Spawn { seed:"$seed",folder:world,spawn:[p.x,p.y,p.z],new:made.trim(),reopened:reopened.trim() }
+    write_text("$root/spawn.json","${std.json.encode(stamp)}\n")?
+    replace("$root/stamp.zip","$out/Earth.zip")?
+    replace("$root/spawn.json","$out/spawn.json")?
+    say("Creative save reopened at a dry landing in $out/Earth.zip\n/tp @s ${p.x} ${p.y} ${p.z}")
+    true
+}
+test "only physical landing failures qualify for retry" {
+    assert site_rejected("java.lang.IllegalStateException: Blocked landing at BlockPos [...]")
+    assert site_rejected("choose a dry landing spot. Found minecraft:water at 4 5 6")
+    assert !site_rejected("Missing or invalid Minecraft save confirmation")
+    assert !site_rejected("Failed to open level.dat")
+}

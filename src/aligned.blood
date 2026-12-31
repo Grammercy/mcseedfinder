@@ -1,0 +1,65 @@
+namespace earthfinder;
+
+// Frame edges must be 128k - 64 on both axes for a wall composed entirely
+// of level-zero maps. A 2:1 wall always has an even number of columns.
+pub fn aligned_wall(f: Frame) -> bool {
+    f.valid() && f.width%256==0 && f.west()==map_corner(f.west()) && f.north()==map_corner(f.north())
+}
+pub fn Landmarks.wall(v: Landmarks) -> f32 {
+    let edges=v.arctic.min(0.82)*0.48+v.ocean_margin*0.52
+    let water=v.atlantic.min(v.open).min(v.ocean_margin)
+    0.67*v.score+0.14*edges+0.08*water+0.06*v.australia.min(v.weakest)+0.05*v.polar.min(v.weakest)
+}
+pub fn aligned_patches() -> Vec<Vec<Patch>> {
+    let result: Vec<Vec<Patch>> = []
+    for k in 0u64..13 { result.push(landmark_patches(40+2*k,PREVIEW_W+1)) }
+    result
+}
+pub fn nearest_wall_center(x: i64,blocks: u64) -> i64 {
+    let half=(blocks/2).to_i64()
+    map_corner(x-half+64)+half
+}
+
+pub fn best_wall(table: [Vec<Patch>],f: Frame,mask: [u8],mut sums: [u32],bank: [Rays],words: [u64],blend: f32) -> Option<IconPick> {
+    landmark_sums(mut sums,mask,PREVIEW_W)
+    let step=PREVIEW_INNER.to_f64()/f.width.to_f64()
+    let found: Option<IconPick> = .None
+    let high=0.0f32
+    for rows in 1u64..=16 {
+        let width=256*rows
+        let side=2*round_pixel(0.5*width.to_f64()*step)
+        if side<44 || side>64 { continue }
+        let hw=side/2
+        let cx=nearest_wall_center(f.x,width)
+        let cz=nearest_wall_center(f.z,width/2)
+        for dz in -2i64..=2i64 {
+            let z=cz+dz*128
+            let top=round_pixel(20.0+(z-f.z).to_f64()*step-0.5*hw.to_f64())
+            if top<0 || top+hw>40 { continue }
+            for dx in -2i64..=2i64 {
+                let x=cx+dx*128
+                let west=round_pixel(32.0+(x-f.x).to_f64()*step-hw.to_f64())
+                if west<0 || west+side>64 { continue }
+                let p=Frame { seed:f.seed,x,z,width }
+                if !p.valid() { continue }
+                let sig=distinguish(table[hw.to_u64()-20],sums,top.to_u64()*65+west.to_u64())
+                let value=screened(bank,words,side.to_u64(),west.to_u64(),top.to_u64(),sig.wall(),blend)
+                if value>high { found=.Some(IconPick { frame:p,marks:sig,score:value }); high=value }
+            }
+        }
+    }
+    found
+}
+
+test "a fitted wall has no partial maps even west of zero or south of the origin" {
+    for x in [-8765432i64,-129,-64,-1,0,63,64,129,8765432] {
+        for rows in 2u64..=16 {
+            let w=rows*256
+            let f=Frame { seed:5,x:nearest_wall_center(x,w),z:nearest_wall_center(-x,w/2),width:w }
+            assert aligned_wall(f)
+            assert (f.x-x).abs()<=64 && (f.z+x).abs()<=64
+            let g=map_grid(f)
+            assert g.columns==2*rows && g.rows==rows && g.west==f.west() && g.north==f.north()
+        }
+    }
+}

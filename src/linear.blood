@@ -1,0 +1,57 @@
+namespace earthfinder;
+
+// Store only the lower triangle of the Cholesky factor. Keeping the factor
+// separate lets many different right hand sides share the same decomposition.
+@overflow(wrap)
+pub fn cholesky(mut matrix: [f64],n: u64) fails { Problem } {
+    if n*n!=matrix.len() { fail Problem { message:"Invalid covariance dimensions" } }
+    for row in 0u64..n {
+        let r=row*n
+        for col in 0u64..=row {
+            let c=col*n
+            let sum=matrix[r+col]
+            for j in 0u64..col { sum-=matrix[r+j]*matrix[c+j] }
+            if row==col {
+                if sum<=0.0 || !sum.is_finite() { fail Problem { message:"Covariance matrix is singular" } }
+                matrix[r+col]=sum.sqrt()
+            } else { matrix[r+col]=sum/matrix[c+col] }
+        }
+    }
+}
+@overflow(wrap)
+pub fn substitute(matrix: [f64],mut rhs: [f64]) {
+    let n=rhs.len()
+    for row in 0u64..n {
+        let val=rhs[row]
+        for j in 0u64..row { val-=matrix[row*n+j]*rhs[j] }
+        rhs[row]=val/matrix[row*n+row]
+    }
+    for k in 0u64..n {
+        let row=n-1-k
+        let val=rhs[row]
+        for j in (row+1)..n { val-=matrix[j*n+row]*rhs[j] }
+        rhs[row]=val/matrix[row*n+row]
+    }
+}
+pub fn solve_spd(move matrix: Vec<f64>,move rhs: Vec<f64>) -> Vec<f64> fails { Problem } {
+    cholesky(mut matrix,rhs.len())?
+    substitute(matrix,mut rhs)
+    rhs
+}
+pub fn inverse_factor(matrix: [f64],n: u64) -> Vec<f64> {
+    let inv=Vec.filled(n*n,0.0f64)
+    for i in 0u64..n {
+        inv[i*n+i]=1.0
+        substitute(matrix,mut inv[i*n..(i+1)*n])
+    }
+    inv
+}
+pub fn matvec(matrix: [f64],v: [f64]) -> Vec<f64> {
+    let out=Vec.filled(matrix.len()/v.len(),0.0f64)
+    for i in 0u64..out.len() {
+        let sum=0.0f64
+        for k in 0u64..v.len() { sum+=matrix[i*v.len()+k]*v[k] }
+        out[i]=sum
+    }
+    out
+}

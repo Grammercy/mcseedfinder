@@ -1,0 +1,30 @@
+namespace earthfinder;
+
+/// Capture process output without going through a shell. All paths and arguments stay separate.
+pub fn execute(program: str, move args: Vec<str>, cwd: str, timeout_s: u64) -> std.sys.Output needs { std.sys.Process } fails { Problem } {
+    let cmd = std.sys.Command { program: program.clone(), args, cwd: cwd.clone(), stdout: .Capture,
+        stderr: .Capture, timeout_ns: timeout_s*1000000000 }
+    std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind, path } => fail Problem { message: "Could not run $program in $cwd ($path)" },
+        std.sys.Nonzero { output } => fail Problem { message: "$program failed (${output.status})\n${output.stderr}\n${output.stdout}" },
+    }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read_text(path) catch { _ => fail Problem { message: "Cannot read UTF-8 file $path" } }
+}
+pub fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.read(path) catch { _ => fail Problem { message: "Cannot read $path" } }
+}
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.write_text(path,text) catch { _ => fail Problem { message: "Cannot write $path" } }
+}
+pub fn write_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.write(path,bytes) catch { _ => fail Problem { message: "Cannot write $path" } }
+}
+pub fn mkdir(path: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.make_dir_all(path) catch { _ => fail Problem { message: "Cannot create directory $path" } }
+}
+pub fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") ?? ()
+}

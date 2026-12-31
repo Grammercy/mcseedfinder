@@ -1,0 +1,152 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Piece { pub id: u32, pub size: u64, pub edge: bool }
+pub struct Components { pub ids: Vec<u32>, pub pieces: Vec<Piece> }
+
+@inline(always)
+priv fn visit(pos: u64, mask: [u8], id: u32, mut ids: [u32], mut todo: Vec<u64>) {
+    if mask[pos]!=0 && ids[pos]==0 {
+        ids[pos]=id
+        todo.push(pos)
+    }
+}
+/// Four neighbours identify holes in a mask. Eight identify terrain islands, where
+/// touching diagonally is enough to disqualify a separate Australia.
+pub fn components(mask: [u8], w: u64, diagonal: bool) -> Components {
+    let ids = Vec.filled(mask.len(),0u32)
+    let pieces: Vec<Piece> = []
+    let todo: Vec<u64> = []
+    for root in 0u64..mask.len() {
+        if mask[root]==0 || ids[root]!=0 { continue }
+        let id = (pieces.len()+1).to_u32()
+        todo.clear()
+        ids[root]=id
+        todo.push(root)
+        let scan = 0u64
+        let edge=false
+        while scan<todo.len() {
+            let i=todo[scan]
+            scan+=1
+            let x=i%w
+            if x==0 || x+1==w || i<w || i+w>=mask.len() { edge=true }
+            if x>0 { visit(i-1,mask,id,mut ids,mut todo) }
+            if x+1<w { visit(i+1,mask,id,mut ids,mut todo) }
+            if i>=w {
+                visit(i-w,mask,id,mut ids,mut todo)
+                if diagonal && x>0 { visit(i-w-1,mask,id,mut ids,mut todo) }
+                if diagonal && x+1<w { visit(i-w+1,mask,id,mut ids,mut todo) }
+            }
+            if i+w<mask.len() {
+                visit(i+w,mask,id,mut ids,mut todo)
+                if diagonal && x>0 { visit(i+w-1,mask,id,mut ids,mut todo) }
+                if diagonal && x+1<w { visit(i+w+1,mask,id,mut ids,mut todo) }
+            }
+        }
+        pieces.push(Piece { id, size: scan, edge })
+    }
+    pieces.sort_by(|a: Piece,b: Piece| -> std.Ordering { std.Ord.cmp(b.size,a.size) })
+    Components { ids, pieces }
+}
+
+@derive(Copy)
+priv struct Point { x: i64, z: i64 }
+
+priv fn hull_add(mut stack: Vec<Point>, p: Point) {
+    while stack.len()>=2 {
+        let n = stack.len()
+        let a = stack[n-2]
+        let b = stack[n-1]
+        if (b.x-a.x)*(p.z-a.z) - (p.x-a.x)*(b.z-a.z) > 0 { break }
+        stack.truncate(n-1)
+    }
+    stack.push(p)
+}
+/// A row's two extreme pixels suffice to recover the convex hull of the component.
+priv fn hull(ids: [u32], id: u32) -> Vec<Point> {
+    let left: Vec<Point> = []
+    let right: Vec<Point> = []
+    for z in 0u64..(CANVAS/2) {
+        let lo=CANVAS
+        let hi=0u64
+        for x in 0u64..CANVAS {
+            if ids[z*CANVAS+x]==id {
+                lo=std.num.min(lo,x)
+                hi=x
+            }
+        }
+        if lo>hi { continue }
+        left.push(Point { x: lo.to_i64(), z: z.to_i64() })
+        right.push(Point { x: hi.to_i64(), z: z.to_i64() })
+    }
+    let front: Vec<Point> = []
+    let back: Vec<Point> = []
+    for j in 0u64..right.len() {
+        hull_add(mut front,right[j])
+        hull_add(mut back,left[left.len()-1-j])
+    }
+    for p in back { front.push(p) }
+    front
+}
+
+priv fn pockets(vertices: [Point], mask: [u8]) -> Vec<u8> {
+    let missing = Vec.filled(CELLS,0u8)
+    for z in 0u64..(CANVAS/2) {
+        let lo = CANVAS.to_f64()
+        let hi = -1.0f64
+        for j in 0u64..vertices.len() {
+            let a = vertices[j]
+            let b = vertices[(j+1)%vertices.len()]
+            let row = z.to_i64()
+            if row==a.z {
+                lo=lo.min(a.x.to_f64())
+                hi=hi.max(a.x.to_f64())
+            }
+            if a.z==b.z || row<std.num.min(a.z,b.z) || row>std.num.max(a.z,b.z) { continue }
+            let x = a.x.to_f64()+(b.x-a.x).to_f64()*(row-a.z).to_f64()/(b.z-a.z).to_f64()
+            lo=lo.min(x)
+            hi=hi.max(x)
+        }
+        if hi<lo { continue }
+        for x in lo.round().to_u64()..=(hi+0.499999999).floor().to_u64() {
+            let pos=z*CANVAS+x
+            if mask[pos]==0 { missing[pos]=1 }
+        }
+    }
+    missing
+}
+
+priv struct Gap { size: u64, pixels: Vec<u64> }
+pub fn negative_space(land: [f32]) -> Vec<Vec<f32>> {
+    let mask: Vec<u8> = [if x>=0.5 { 1u8 } else { 0u8 } for x in land]
+    let areas = components(mask,CANVAS,false)
+    let total=0u64
+    for p in areas.pieces { total+=p.size }
+    let gaps: Vec<Gap> = []
+    for i in 0u64..std.num.min(12u64,areas.pieces.len()) {
+        let piece = areas.pieces[i]
+        if piece.size<60 || 1000*piece.size<15*total { break }
+        let polygon = hull(areas.ids,piece.id)
+        if polygon.len()<3 { continue }
+        let missing = pockets(polygon,mask)
+        let groups = components(missing,CANVAS,false)
+        for j in 0u64..std.num.min(5u64,groups.pieces.len()) {
+            let group = groups.pieces[j]
+            if group.size<100 || 1000*group.size<12*total { break }
+            let pixels: Vec<u64> = []
+            for k in 0u64..CELLS {
+                if groups.ids[k]==group.id { pixels.push(k) }
+            }
+            gaps.push(Gap { size: group.size, pixels })
+        }
+    }
+    gaps.sort_by(|a: Gap,b: Gap| -> std.Ordering { std.Ord.cmp(b.size,a.size) })
+    let fields: Vec<Vec<f32>> = []
+    for i in 0u64..std.num.min(8u64,gaps.len()) {
+        let field = Vec.filled(CELLS,0.0f32)
+        let scale = 1.0f32/gaps[i].size.to_f32()
+        for p in gaps[i].pixels { field[p]=scale }
+        fields.push(move field)
+    }
+    fields
+}

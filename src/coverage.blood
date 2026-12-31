@@ -1,0 +1,83 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct Coverage {
+    pub name: str
+    pub pixels: u64
+    pub surface: u64
+    pub ice: u64
+    pub snow: u64
+    pub largest_share_pixels: u64
+    pub component_blocks: u64
+    pub touches_frame: bool
+    pub component: u32
+}
+pub fn is_ice(name: str) -> bool {
+    name=="minecraft:ice" || name=="minecraft:blue_ice" || name=="minecraft:packed_ice" || name=="minecraft:frosted_ice"
+}
+pub fn is_snow(name: str) -> bool {
+    name=="minecraft:snow" || name=="minecraft:snow_block" || name=="minecraft:powder_snow"
+}
+pub fn coverage(s: Surface,regions: [RegionMask],visible: [u8]) -> Vec<Coverage> {
+    let kinds=[s.kind(i).to_u16() for i in 0u64..(s.frame.width*s.frame.height())]
+    measure_coverage(s.mask(),s.frame.width,regions,visible,s.names,kinds)
+}
+pub fn measure_coverage(land: [u8],w: u64,regions: [RegionMask],visible: [u8],names: [str],kinds: [u16]) -> Vec<Coverage> {
+    let ids=raster_indices(w,CANVAS)
+    let components=components(land,w,true)
+    let snow=[is_snow(name) for name in names]
+    let ice=[is_ice(name) for name in names]
+    let result: Vec<Coverage> = []
+    for area in regions {
+        let row=Coverage { name:area.name.clone(),pixels:0,surface:0,ice:0,snow:0,largest_share_pixels:0,
+            component_blocks:0,touches_frame:false,component:0 }
+        let hits=Vec.filled(components.pieces.len()+1,0u64)
+        for i in 0u64..CELLS {
+            if area.mask[i]==0 || visible[i]==0 { continue }
+            let j=ids[i/CANVAS]*w+ids[i%CANVAS]
+            let component=components.ids[j]
+            row.pixels+=1
+            if component!=0 {
+                row.surface+=1
+                hits[component.to_u64()]+=1
+            }
+            if !kinds.is_empty() {
+                let mat=kinds[j].to_u64()
+                if ice[mat] { row.ice+=1 }
+                if snow[mat] { row.snow+=1 }
+            }
+        }
+        for piece in components.pieces {
+            let n=hits[piece.id.to_u64()]
+            if n>row.largest_share_pixels {
+                row.largest_share_pixels=n
+                row.component=piece.id
+                row.component_blocks=piece.size
+                row.touches_frame=piece.edge
+            }
+        }
+        result.push(move row)
+    }
+    result
+}
+pub fn ground_report(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use regions SURVEY [SURVEY ...]" } }
+    let visible=[if p>0.0 { 1u8 } else { 0u8 } for p in read_mask("data/visible.png")?]
+    let regions=region_masks()?
+    for dir in args {
+        if std.sys.Fs.exists("$dir/columns.npz") ?? false {
+            let s=load_survey(dir)?
+            let land=[if v==255 { 255u8 } else { 0u8 } for v in s.mask]
+            let rows=measure_coverage(land,s.frame.width,regions,visible,[],[])
+            let ocean=passages(rasterize(land,s.frame.width,CANVAS),CANVAS)
+            say(std.json.encode(RegionReport { frame:place(s.frame),stage:"base",regions:rows,ocean }))
+        } else {
+            let s=load_surface(dir)?
+            let rows=coverage(s,regions,visible)
+            let ocean=passages(rasterize(s.mask(),s.frame.width,CANVAS),CANVAS)
+            say(std.json.encode(RegionReport { frame:place(s.frame),stage:"full",regions:rows,ocean }))
+        }
+    }
+}
+@derive(std.Json)
+priv struct RegionReport { frame: Place,stage: str,regions: Vec<Coverage>,ocean: Passages }

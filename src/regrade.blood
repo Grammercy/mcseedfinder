@@ -1,0 +1,128 @@
+namespace earthfinder;
+
+// These are predictions. Block-level measurements for the same locations
+// come from the independent Minecraft survey and the regions command.
+@derive(Copy,std.Json)
+pub struct Landmass {
+    pub share: f64 = 0.0
+    pub map_fraction: f64 = 0.0
+    pub touches_frame: bool = false
+}
+pub fn dominant(group: Components,target: [f32]) -> Landmass {
+    let mass=Vec.filled(group.pieces.len()+1,0.0f64)
+    for i in 0u64..target.len() {
+        let id=group.ids[i]
+        if id!=0 { mass[id.to_u64()]+=target[i].to_f64() }
+    }
+    let main=Landmass {}
+    for piece in group.pieces {
+        let share=mass[piece.id.to_u64()]
+        if share>main.share {
+            main=Landmass { share:share.min(1.0),map_fraction:piece.size.to_f64()/target.len().to_f64(),touches_frame:piece.edge }
+        }
+    }
+    main
+}
+
+@derive(std.Json)
+pub struct Rechecked {
+    pub candidate: Candidate
+    pub ocean: Passages
+    pub australia: Landmass
+    pub greenland: Landmass
+    pub antarctica: Landmass
+}
+pub fn Rechecked.submit(r: Rechecked,mut board: Portfolio) fails { Problem } {
+    let row=r.candidate.unpacked()?
+    let q=row.quality
+    let scores: Vec<f64> = [v for v in objectives(q)]
+    let ocean=r.ocean
+    let open=ocean.atlantic>0.0 && ocean.southern>0.0 && ocean.indian>0.0
+    let a=r.australia
+    let island=a.share>0.55 && !a.touches_frame && a.map_fraction<0.032
+    let north=r.greenland
+    let south=r.antarctica
+    let separate=north.share>0.45 && north.map_fraction<0.043 && south.share>0.45 && south.map_fraction<0.21
+    let land=q.shape()-0.34*q.ice_area
+    let gaps=ocean.bonus()
+    let balanced=land+0.08*q.mean+0.064*q.weakest.min(0.82)+gaps
+    let shape=balanced+0.025*a.share.min(0.84)+0.016*north.share.min(0.78)+0.010*south.share.min(0.80)
+    // Keep one raw overlap queue free of all geography adjustments.
+    for i in 0u64..scores.len() {
+        if i!=10 && scores[i]>0.0 { scores[i]+=gaps }
+    }
+    scores.push(if open && q.weakest>0.57 { shape } else { -1.0 })
+    scores.push(if island && ocean.atlantic>0.0 { shape+0.015*a.share } else { -1.0 })
+    scores.push(if separate { shape+0.021*q.south()+0.010*q.north() } else { -1.0 })
+    scores.push(if open && island && q.weakest>0.62 && south.share>0.40 { shape } else { -1.0 })
+    if q.shore is .Some(edge) {
+        for i in 0u64..scores.len() {
+            if i!=10 && scores[i]>0.0 { scores[i]=edge.rank+0.055*scores[i] }
+        }
+        scores.push(edge.rank)
+        scores.push(edge.outline)
+        scores.push(edge.balanced+0.1*edge.straits)
+        scores.push(0.25*edge.fine+0.50*edge.local+0.25*edge.regional+0.1*edge.clear_water)
+    }
+    board.score(row,scores)
+}
+
+priv fn detailed_search(h: Engine,t: Target) -> Search needs { CudaApi,std.sys.Fs,std.sys.Env } fails { Problem } {
+    let table=h.upload(depth_table()?)?
+    let stages: Vec<Stage> = [
+        Stage { width:92,layers:9,smoothing:0.021,step:0.005,keep:1 },
+        Stage { width:128,layers:9,smoothing:0.020,step:0.003,keep:1 }
+    ]
+    let s=Search { basis:noise_basis(),table,m:0,filters:[],stages,fields:[],climate:3 }
+    errdefer s.close(h)
+    for stage in s.stages { s.fields.push(coast_fields(t,h,stage.width)?) }
+    s
+}
+priv fn detailed_frame(s: Search,h: Engine,t: Target,p: PolarTarget,refmap: CoastReference,f: Frame)
+    -> Rechecked needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let m=h.model(s.basis,f.seed)?
+    defer m.close(h)
+    let original=Pose { x:f.x.to_f32(),z:f.z.to_f32(),width:f.width.to_f32(),score:0.0 }
+    let poses=refine(s,h,t,m,[original])?
+    let v=poses[0]
+    let loc=Frame { seed:f.seed,x:v.x.to_i64(),z:v.z.to_i64(),width:v.width.to_u64() }
+    if !loc.valid() || loc.width>8192 { poses[0]=original; loc=f }
+    let samples=climate_samples(s,h,p,m,poses)?
+    let q=polar_row(t,p,samples.base,samples.temp,samples.continentalness)
+    let mask=Vec.filled(samples.base.len(),0u8)
+    for j in 0u64..mask.len() {
+        let v=samples.base[j]
+        if v>0.5 || freezing(samples.continentalness[j],samples.temp[j],v)>0.5 { mask[j]=255 }
+    }
+    let pieces=components(mask,p.width,true)
+    let ocean=passages(mask,p.width)
+    let edge=shoreline(refmap,mask,p.width,q.full,ocean)
+    q.shore=.Some(edge)
+    let prediction=candidate(Rated { frame:loc,rank:edge.rank,quality:q })
+    Rechecked { candidate:prediction,ocean,australia:dominant(pieces,p.oceania),
+        greenland:dominant(pieces,p.north),antarctica:dominant(pieces,p.south) }
+}
+
+pub fn fine_screen(o: Options,items: [Choice],per: u64)
+    -> Vec<Choice> needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let t=Target.earth()?
+    let target=polar_target(t,264)?
+    let refmap=earth_coasts(t)
+    let s=detailed_search(h,t)?
+    defer s.close(h)
+    let board=portfolio(per)
+    let refined: Vec<Rechecked> = []
+    let start=std.sys.Clock.now()
+    for item in items {
+        let r=detailed_frame(s,h,t,target,refmap,item.candidate.unpacked()?.frame)?
+        r.submit(mut board)?
+        refined.push(move r)
+        if refined.len()%512==0 { say("Refitted ${refined.len()} of ${items.len()} frames") }
+    }
+    let duration=elapsed(start,std.sys.Clock.now())
+    atomic_text("${o.out}/refined.json",std.json.encode(refined))?
+    say("${h.name()}   ${refined.len()} detailed estimates in $duration ms")
+    board.best()
+}

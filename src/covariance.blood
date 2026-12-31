@@ -1,0 +1,129 @@
+namespace earthfinder;
+
+// Autocorrelate the compact quintic interpolation kernel and its product
+// with displacement. All patch pitches share the same sampled 1D functions.
+pub struct Factors { pub value: Vec<f64>,pub slope: Vec<f64> }
+pub fn factors() -> Factors {
+    let a=Vec.filled(513,0.0f64)
+    let b=Vec.filled(513,0.0f64)
+    for i in 0u64..513 {
+        let t=i.to_f64()/256.0-1.0
+        a[i]=1.0-fade64(t.abs())
+        b[i]=t*a[i]
+    }
+    let value=Vec.filled(513,0.0f64)
+    let slope=Vec.filled(513,0.0f64)
+    for gap in 0u64..513 {
+        let v=0.0f64
+        let s=0.0f64
+        for j in gap..513 { v+=a[j]*a[j-gap]; s+=b[j]*b[j-gap] }
+        value[gap]=v/256.0
+        slope[gap]=s/256.0
+    }
+    Factors { value,slope }
+}
+priv fn interpolated(v: [f64],d: f64) -> f64 {
+    if d>=2.0 { return 0.0 }
+    let i=(d*256.0).to_u64()
+    v[i]+(d*256.0-i.to_f64())*(v[i+1]-v[i])
+}
+
+pub struct Covariance {
+    pub n: u64
+    pub distance: Vec<u64>
+    pub values: Vec<f64>
+}
+pub fn covariance(f: Factors,w: u64,pitch: f64) -> Covariance {
+    let n=w*w/2
+    let distance=Vec.filled(n*n,0u64)
+    let values=Vec.filled(n*20,0.0f64)
+    let amp=[1.0f64,0.5,0.5,0.25,0.125]
+    for i in 0u64..n {
+        for j in 0u64..=i {
+            let dx=((i%w).to_i64()-(j%w).to_i64()).unsigned_abs()
+            let d=(i/w-j/w)*w+dx
+            distance[i*n+j]=d
+            distance[j*n+i]=d
+        }
+        for k in 0u64..10 {
+            let freq=if k<5 { 1.0f64 } else { 337.0f64/331.0 }
+            let scale=freq*(1u64<<(k%5)).to_f64()*pitch/2048.0
+            let dx=(i%w).to_f64()*scale
+            let dz=(i/w).to_f64()*scale
+            let ax=interpolated(f.value,dx)
+            let az=interpolated(f.value,dz)
+            let bx=interpolated(f.slope,dx)
+            let bz=interpolated(f.slope,dz)
+            let a=amp[k%5]*0.75146771
+            values[20*i+2*k]=a*a*0.625*(bx*az+ax*bz)
+            values[20*i+2*k+1]=a*a*0.75*ax*az
+        }
+    }
+    Covariance { n,distance,values }
+}
+pub fn Signature.design(s: Signature,j: u64) -> f64 { s.bands[j%10+28*(j/10)] }
+pub fn Signature.likelihood(s: Signature,gradient: [f64]) -> f64 {
+    let v=0.0f64
+    for i in 0u64..20 { v+=s.design(i)*gradient[i] }
+    v
+}
+pub fn mean_design() -> Vec<f64> {
+    let a=0.0f64
+    let b=0.0f64
+    for i in 0u64..4096 {
+        let y=i.to_f64()/4095.0
+        a+=horizontal(y)
+        b+=vertical(y)
+    }
+    [(if k%2==0 { a } else { b })/4096.0 for k in 0u64..20]
+}
+pub fn Covariance.matrix(c: Covariance,average: [f64]) -> Vec<f64> {
+    let v=matvec(c.values,average)
+    [v[d] for d in c.distance]
+}
+pub fn Covariance.sensitivity(c: Covariance,q: [f64],lower: [f64]) -> Vec<f64> {
+    let inv=inverse_factor(lower,c.n)
+    // Pool equal pair displacements before contraction with the octave basis.
+    let weights=Vec.filled(c.n,0.0f64)
+    for i in 0u64..c.n {
+        for j in 0u64..c.n {
+            let k=i*c.n+j
+            weights[c.distance[k]]+=0.5*(q[i]*q[j]-inv[k])
+        }
+    }
+    let response=Vec.filled(20,0.0f64)
+    for i in 0u64..c.n {
+        for j in 0u64..20 { response[j]+=c.values[20*i+j]*weights[i] }
+    }
+    response
+}
+
+pub struct Design { pub signal: Vec<f64>,pub mass: Vec<f64> }
+pub fn design(mask: [f32],area: [f32],w: u64) -> Design {
+    let m=resize(area,CANVAS,w)
+    let a=[v.to_f64() for v in m]
+    let grid=resize([mask[i]*area[i] for i in 0u64..CELLS],CANVAS,w)
+    let signal=[grid[i].to_f64()/a[i] for i in 0u64..a.len()]
+    Design { signal,mass:a }
+}
+pub fn Design.response(d: Design,c: Covariance,base: f64,level: f64,noise: f64,contrast: f64) -> Vec<f64> fails { Problem } {
+    let mat=c.matrix(mean_design())
+    for i in 0u64..c.n { mat[i*c.n+i]+=noise*noise/d.mass[i] }
+    cholesky(mut mat,c.n)?
+    let x=[(v-base)*contrast-level for v in d.signal]
+    substitute(mat,mut x)
+    c.sensitivity(x,mat)
+}
+pub fn signals(t: Target) -> Vec<Vec<f64>> fails { Problem } {
+    let f=factors()
+    let mean=average(t.importance)
+    let out: Vec<Vec<f64>> = []
+    let fits=[[1630.0f64,0.13,0.38,0.22],[1950.0,0.105,0.28,0.10],[2250.0,0.117,0.32,0.19],[2700.0,0.12,0.38,0.25]]
+    for p in fits {
+        let a=p[3].to_f32()
+        let mass=[1.0f32-a+a*value/mean for value in t.importance]
+        let d=design(t.land,mass,20)
+        out.push(d.response(covariance(f,20,p[0]/20.0),0.4,0.153,p[1],p[2])?)
+    }
+    out
+}

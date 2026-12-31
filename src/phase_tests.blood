@@ -1,0 +1,24 @@
+namespace earthfinder;
+test "grid lift recovers both phase indices including negative coordinates" {
+    for m in 5u64..=24 {
+        let n = (331 * 337 * m).to_i64()
+        for a in [0u64, 1, 334, 337*m-1] {
+            for j in 0u64..331 {
+                let b = j*m+a%m
+                let pos = lift(a,b,m)
+                assert pos >= -(n/2) && pos <= n/2
+                assert (pos+n) % (337*m).to_i64() == a.to_i64()
+                assert (pos+n) % (331*m).to_i64() == b.to_i64()
+            }
+        }
+    }
+}
+test "border counts the full footprint" {
+    let f = Frame { seed: -27, x: BORDER-16, z: -BORDER+8, width: 32 }
+    assert f.valid()
+    assert f.height()==16 && f.north()==-BORDER && f.west()==BORDER-32
+    f.x += 1
+    assert !f.valid()
+    f.x = std.i64.MIN
+    assert !f.valid()
+}

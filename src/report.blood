@@ -1,0 +1,29 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct Place { pub seed: str, pub x: i64, pub z: i64, pub width: u64 }
+pub fn place(f: Frame) -> Place { Place { seed:"${f.seed}",x:f.x,z:f.z,width:f.width } }
+
+@derive(std.Json)
+pub struct Record { pub frame: Place, pub rank: f32, pub predicted_iou: f64, pub frozen_fraction: f64 }
+@derive(std.Json)
+pub struct Report { pub version: str, pub preset: str, pub grid: u64, pub passes: Vec<Pass>, pub matches: Vec<Record> }
+
+pub fn report(found: Found,grid: u64) -> str {
+    let rows: Vec<Record> = []
+    for item in found.matches {
+        rows.push(Record { frame:place(item.frame),rank:item.rank,predicted_iou:item.predicted_iou,frozen_fraction:item.frozen_fraction })
+    }
+    std.json.encode(Report { version:GAME,preset:"default",grid,passes:found.passes.clone(),matches:move rows })
+}
+pub fn percent(x: f64) -> str {
+    let p=(x*10000.0).round().to_u64()
+    "${p/100}.${p/10%10}${p%10}%"
+}
+pub fn print_matches(found: Found) needs { std.sys.Stdio } {
+    say("center X      center Z       width × height     estimated land IoU     ice risk")
+    for item in found.matches {
+        let f=item.frame
+        say("${f.x}   ${f.z}   ${f.width} × ${f.height()}    ${percent(item.predicted_iou)}    ${percent(item.frozen_fraction)}")
+    }
+}

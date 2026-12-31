@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Console-only, warnings and up, so the Minecraft bootstrap writes no logs/ directory. -->
+<Configuration status="WARN">
+  <Appenders>
+    <Console name="err" target="SYSTEM_ERR"><PatternLayout pattern="[%level] %msg%n"/></Console>
+  </Appenders>
+  <Loggers><Root level="warn"><AppenderRef ref="err"/></Root></Loggers>
+</Configuration>

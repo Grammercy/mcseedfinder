@@ -1,0 +1,127 @@
+namespace earthfinder;
+
+pub struct Engine {
+    pub threads: u64
+    priv gpu: Option<Driver>
+}
+pub struct Buffer {
+    pub length: u64 = 0
+    priv values: Vec<f32> = []
+    priv addr: u64 = 0
+}
+
+pub fn engine(device: str, threads: u64) -> Engine needs { std.sys.Fs, CudaApi, std.sys.Stdio } fails { Problem } {
+    if threads<1 || threads>256 { fail Problem { message: "Choose 1 to 256 threads" } }
+    if device!="auto" && device!="cpu" && device!="cuda" { fail Problem { message: "Device must be auto, cpu or cuda" } }
+    if device!="cpu" {
+        if std.sys.Fs.exists("build/earth.ptx") ?? false {
+            let gpu = try load_driver("build/earth.ptx")
+            match gpu {
+                .Ok(d) => return Engine { threads, gpu: .Some(move d) },
+                .Err(Problem { message }) => {
+                    if device=="cuda" { fail Problem { message: message.clone() } }
+                    std.sys.Stdio.eprintln("$message. Using the CPU.")
+                },
+            }
+        } else if device=="cuda" { fail Problem { message: "Run earthfinder gpu-build before requesting cuda" } }
+    }
+    Engine { threads, gpu: .None }
+}
+pub fn Engine.close(h: Engine) needs { CudaApi } {
+    if h.gpu is .Some(d) { d.close() }
+}
+pub fn Engine.name(h: Engine) -> str {
+    if h.gpu.is_some() { "cuda" } else { "cpu" }
+}
+pub fn Engine.timestamp(h: Engine) -> u64 needs { CudaApi,std.sys.Clock } fails { Problem } {
+    if h.gpu is .Some(d) { d.finish()? }
+    std.sys.Clock.now()
+}
+pub fn Engine.upload(h: Engine, move values: Vec<f32>) -> Buffer needs { CudaApi } fails { Problem } {
+    let length = values.len()
+    if h.gpu is .Some(d) {
+        let addr = d.reserve(length)?
+        errdefer d.release_buffer(addr)
+        d.copy_to(addr,values)?
+        return Buffer { length, addr }
+    }
+    Buffer { length, values }
+}
+pub fn Engine.download(h: Engine, buf: Buffer) -> Vec<f32> needs { CudaApi } fails { Problem } {
+    if h.gpu is .Some(d) {
+        let v = Vec.filled(buf.length,0.0f32)
+        d.copy_from(buf.addr,mut v)?
+        return v
+    }
+    buf.values.clone()
+}
+pub fn Engine.release(h: Engine, buf: Buffer) needs { CudaApi } {
+    if h.gpu is .Some(d) { d.release_buffer(buf.addr) }
+}
+
+priv fn arg(mut values: Vec<u64>, b: Buffer) {
+    values.push(b.addr)
+    values.push(b.length)
+}
+
+pub fn Engine.calculate(h: Engine, op: Kernel, count: u64, a: Buffer, b: Buffer, c: Buffer,
+    d: Buffer, e: Buffer, f: Buffer) -> Buffer needs { std.tasks.Tasks, CudaApi } fails { Problem } {
+    let length = count*op.stride()
+    if h.gpu is .Some(gpu) {
+        let addr = gpu.reserve(length)?
+        errdefer gpu.release_buffer(addr)
+        let args: Vec<u64> = [count,addr,length]
+        arg(mut args,a)
+        arg(mut args,b)
+        arg(mut args,c)
+        if op.inputs()>3 { arg(mut args,d) }
+        if op.inputs()>4 { arg(mut args,e) }
+        if op.inputs()>5 { arg(mut args,f) }
+        gpu.submit(op,args)?
+        return Buffer { length, addr }
+    }
+    let values = Vec.filled(length,0.0f32)
+    run_cpu(op,h.threads,mut values,a.values,b.values,c.values,d.values,e.values,f.values)
+    Buffer { length, values }
+}
+
+pub struct Model {
+    pub world: World
+    pub planes: Buffer
+    pub offsets: Buffer
+}
+pub fn Engine.model(h: Engine, basis: Basis, seed: i64) -> Model needs { std.tasks.Tasks, CudaApi } fails { Problem } {
+    let world = basis.world(seed)
+    let offsets = h.upload(world.offsets.clone())?
+    errdefer h.release(offsets)
+    let perm = h.upload([v.to_f32() for v in world.permutation])?
+    defer h.release(perm)
+    let grad = h.upload(world.gradients.clone())?
+    defer h.release(grad)
+    let none = Buffer {}
+    let planes = h.calculate(.Expand,LAYERS*65536,perm,grad,offsets,none,none,none)?
+    Model { world, planes, offsets }
+}
+pub fn Model.close(m: Model, h: Engine) needs { CudaApi } {
+    h.release(m.planes)
+    h.release(m.offsets)
+}
+pub fn Model.tile(m: Model, h: Engine, n: u64, side: u64) -> Buffer needs { std.tasks.Tasks, CudaApi } fails { Problem } {
+    let cfg = h.upload([n.to_f32(),side.to_f32(),16.0])?
+    defer h.release(cfg)
+    let none = Buffer {}
+    h.calculate(.Tile,(n+32)*(n+32),cfg,m.planes,m.offsets,none,none,none)?
+}
+pub fn sample_field(h: Engine, m: Model, table: Buffer, phases: [f32], width: u64, layers: u64,
+    smoothing: f32, mix: f32, channel: u64) -> Buffer needs { std.tasks.Tasks, CudaApi } fails { Problem } {
+    if phases.len()%121!=0 || width==0 || width%2!=0 || layers>9 || channel>4 {
+        fail Problem { message: "Invalid terrain sample request" }
+    }
+    let cfg = h.upload([width.to_f32(),layers.to_f32(),smoothing,mix,channel.to_f32()])?
+    defer h.release(cfg)
+    let phase = h.upload([p for p in phases])?
+    defer h.release(phase)
+    let n = phases.len()/121*width*width/2
+    let none = Buffer {}
+    h.calculate(.Sample,n,cfg,m.planes,phase,table,none,none)?
+}

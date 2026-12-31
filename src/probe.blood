@@ -1,0 +1,176 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct Probe {
+    pub proposal: Place
+    pub frame: Place
+    pub stride: u64
+    pub samples: u64
+    pub sampled_full: f64
+    pub sampled_visible: Option<f64>
+    pub regions: Vec<f64>
+    pub rank: f64
+    pub ocean: Option<Passages> = .None
+    pub shore: Option<Shore> = .None
+    pub marks: Option<Landmarks> = .None
+}
+
+pub fn probe_window(f: Frame,stride: u64) -> Frame fails { Problem } {
+    if !f.valid() || f.width>8192 || stride<4 || stride>32 || stride%4!=0 { fail Problem { message:"Invalid probe frame or stride" } }
+    let x=f.x-((f.x%4+4)%4)
+    let z=f.z-((f.z%4+4)%4)
+    let limit=std.num.min(BORDER-x.abs(),2*(BORDER-z.abs())).to_u64()/(stride*2)
+    let padded=round_pixel(1.145*f.width.to_f64()/(4*stride).to_f64()).to_u64()
+    let w=4*stride*std.num.min(8192/(4*stride),std.num.min(limit,padded))
+    let box=Frame { seed:f.seed,x,z,width:w }
+    if !box.valid() || w/stride<8 || w>8192 { fail Problem { message:"Cannot fit this sparse window. Try a smaller stride." } }
+    box
+}
+pub fn measured_regions(t: Target,img: [u8]) -> Vec<f64> {
+    let regions: Vec<f64> = []
+    for i in 0u64..t.regions.len() {
+        let area=t.regions[i]
+        let score=area.water.to_f64()/area.spots.len().to_f64()
+        let map=t.maps[i]
+        for k in 0u64..img.len() { if img[k]==255 { score+=map[k].to_f64() } }
+        regions.push(score)
+    }
+    regions
+}
+
+pub fn coast_target(t: Target) -> Vec<CoastReference> {
+    if is_earth(t) { [earth_coasts(t)] } else { [] }
+}
+pub fn measure_shore(refs: [CoastReference],img: [u8],full: f64,ocean: Option<Passages>) -> Option<Shore> {
+    if ocean is .Some(o) && !refs.is_empty() { return .Some(shoreline(refs[0],img,CANVAS,full,o)) }
+    .None
+}
+
+pub fn rate_probe(original: Frame,box: Frame,step: u64,mask: [u8],t: Target,refs: [CoastReference],threads: u64,fixed: bool)
+    -> Probe needs { std.tasks.Tasks } fails { Problem } {
+    let cols=box.width/step
+    let crop=if fixed { Crop { x:0,z:0,width:cols,iou:0.0 } } else { fit_map(mask,cols,t,refs,threads)? }
+    let w=crop.width
+    let f=Frame { seed:box.seed,x:box.west()+((crop.x+w/2)*step).to_i64(),
+        z:box.north()+((crop.z+w/4)*step).to_i64(),width:w*step }
+    if !f.valid() { fail Problem { message:"Sampled fit crosses the world border" } }
+    let land=probe_pixels(mask,box,f,step)?
+    let img=rasterize(land,w,CANVAS)
+    let full=overlap(img,t.land,[],false).iou
+    let visible: Option<f64> = if is_earth(t) { .Some(overlap(img,t.land,t.visible,false).iou) } else { .None }
+    let regions=measured_regions(t,img)
+    let ocean: Option<Passages> = if is_earth(t) { .Some(passages(img,CANVAS)) } else { .None }
+    let shore=measure_shore(refs,img,full,ocean)
+    let marks: Option<Landmarks> = if is_earth(t) { .Some(landmarks(img,CANVAS)) } else { .None }
+    let rank=if shore is .Some(s) {
+        if fixed && marks is .Some(m) { icon_value(m,s) } else { s.rank }
+    } else { full }
+    Probe { proposal:place(original),frame:place(f),stride:step,samples:mask.len(),sampled_full:full,sampled_visible:visible,regions,rank,ocean,shore,marks }
+}
+pub fn probes(frames: [Frame],t: Target,out: str,threads: u64,step: u64)
+    -> Vec<Probe> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    sample_probes(frames,t,out,threads,step,false,0)?
+}
+pub fn sample_probes(frames: [Frame],t: Target,out: str,threads: u64,step: u64,fixed: bool,sheets: u64)
+    -> Vec<Probe> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let dir=scratch(out)?
+    defer discard(dir)
+    let results: Vec<Probe> = []
+    let refs=coast_target(t)
+    let windows: Vec<Frame> = []
+    for frame in frames {
+        if fixed && (!aligned_wall(frame) || (step!=4 && step!=8 && step!=16 && step!=32)) {
+            fail Problem { message:"A map-wall probe needs an aligned frame and a stride of 4, 8, 16 or 32" }
+        }
+        windows.push(if fixed { frame } else { probe_window(frame,step)? })
+    }
+    let first=0u64
+    while first<frames.len() {
+        let end=std.num.min(first+64,frames.len())
+        let jobs=""
+        for i in first..end {
+            let f=windows[i]
+            jobs.push("${f.seed} ${f.x} ${f.z} ${f.width} $step default sample-$i.pgm\n")
+        }
+        write_text("$dir/jobs.tsv",jobs)?
+        say("Checking ${end-first} candidate(s) in Java at one sample per $step × $step blocks")
+        let _=minecraft(["--threads","$threads","batch","jobs.tsv"],dir,threads)?
+        for i in first..end {
+            let f=windows[i]
+            let path="$dir/sample-$i"
+            let data=read_land(path,f,step,json_file("$path.json")?)?
+            results.push(rate_probe(frames[i],f,step,data,t,refs,threads,fixed)?)
+        }
+        first=end
+    }
+    results.sort_by(|a: Probe,b: Probe| -> std.Ordering {
+        if a.rank>b.rank { .Less } else if a.rank<b.rank { .Greater } else { .Equal }
+    })
+    atomic_text("$out/probes.json",std.json.encode(results))?
+    if sheets>0 {
+        let ids: Map<str,u64> = Map.new()
+        for i in 0u64..windows.len() { ids.insert("${windows[i].seed}",i) }
+        let j=0u64
+        while j<results.len() && j/30<sheets {
+            let images: Vec<u8> = []
+            let end=std.num.min(j+30,results.len())
+            for k in j..end {
+                let index=ids.get(results[k].frame.seed) catch { _ => fail Problem { message:"Missing sample index" } }
+                let path="$dir/sample-$index"
+                let data=read_land(path,windows[index],step,json_file("$path.json")?)?
+                let crop=probe_pixels(data,windows[index],results[k].location()?,step)?
+                let picture=rasterize(crop,results[k].frame.width/step,200)
+                images.push_bytes(picture)
+            }
+            save_png("$out/base-samples-${j/30+1}.png",contact_sheet(images,200,end-j,5))?
+            j=end
+        }
+    }
+    results
+}
+pub fn probe_pixels(mask: [u8],source: Frame,crop: Frame,step: u64) -> Vec<u8> fails { Problem } {
+    let dx=crop.west()-source.west()
+    let dz=crop.north()-source.north()
+    if step==0 || source.seed!=crop.seed || source.width%(2*step)!=0 || crop.width%(2*step)!=0 ||
+        dx<0 || dz<0 || dx.to_u64()%step!=0 || dz.to_u64()%step!=0 ||
+        dx.to_u64()+crop.width>source.width || dz.to_u64()+crop.height()>source.height() ||
+        mask.len()!=source.width/step*(source.height()/step) {
+        fail Problem { message:"Selected sample window does not line up with the Java grid" }
+    }
+    let w=crop.width/step
+    let pixels: Vec<u8> = Vec.with_capacity(w*w/2)
+    for j in 0u64..(w/2) {
+        let first=(j+dz.to_u64()/step)*(source.width/step)+dx.to_u64()/step
+        pixels.push_bytes(mask[first..first+w])
+    }
+    pixels
+}
+pub fn Probe.location(p: Probe) -> Frame fails { Problem } {
+    Frame { seed:arg_i64(p.frame.seed)?,x:p.frame.x,z:p.frame.z,width:p.frame.width }
+}
+
+test "probe windows round negative centers down and preserve the world border" {
+    let f=Frame { seed:44,x: -101,z: -3,width:1376 }
+    let box=probe_window(f,16)?
+    assert box.valid() && box.x== -104 && box.z== -4 && box.width==1600
+    let edge=probe_window(Frame { seed:44,x:BORDER-688,z: -3,width:1376 },16)?
+    assert edge.width==1344 && edge.valid()
+    assert (try probe_window(f,15)).is_err()
+}
+test "probe fitting measures a sparse raster and lifts the crop in block units" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let f=Frame { seed:2,x: -101,z:400,width:1024 }
+        let box=probe_window(f,16)?
+        let w=box.width/16
+        let src=Vec.filled(w*w/2,0u8)
+        let wanted=Vec.filled(64*32,0u8)
+        for i in 0u64..wanted.len() {
+            if (i*157+i/64*77)%93<31 { wanted[i]=255 }
+            src[(i/64+2)*w+7+i%64]=wanted[i]
+        }
+        let t=Target.custom([if v==255 { 1.0f32 } else { 0.0f32 } for v in rasterize(wanted,64,CANVAS)])
+        let p=rate_probe(f,box,16,src,t,coast_target(t),2,false)?
+        assert p.frame.width==1024 && p.frame.x==box.west()+39*16 && p.frame.z==box.north()+18*16
+        assert p.sampled_full==1.0 && p.sampled_visible.is_none() && p.samples==w*w/2
+    }
+}

@@ -1,0 +1,124 @@
+/// Compile the same scalar Blood functions as NVIDIA work items. The adapter contains
+/// only the launch ABI, thread numbering and device trap handling. The numerical code
+/// and its bounds checks come directly from the pinned Blood compiler.
+namespace earthfinder;
+
+pub fn Kernel.name(op: Kernel) -> str {
+    match op {
+        .Expand => "k_expand", .Tile => "k_tile", .Score => "k_strip",
+        .Gather => "k_gather", .Pairs => "k_pairs", .Sample => "k_sample",
+        .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_product", .Reduce => "k_reduce", .Sketch => "k_sketch",
+    }
+}
+pub fn Kernel.inputs(op: Kernel) -> u64 {
+    match op {
+        .Expand => 3, .Tile => 3, .Score => 3, .Gather => 5, .Pairs => 6, .Sample => 4,
+        .Sparse=>3, .Bits=>3, .Product=>3, .Reduce=>3, .Sketch=>5,
+    }
+}
+pub fn kernels() -> Vec<Kernel> { [.Expand,.Tile,.Score,.Gather,.Pairs,.Sample,.Sparse,.Bits,.Product,.Reduce,.Sketch] }
+
+priv fn device_header() -> str {
+    r#"target triple = "nvptx64-nvidia-cuda"
+declare void @llvm.trap()
+declare void @llvm.assume(i1)
+declare float @llvm.sqrt.f32(float)
+declare float @llvm.floor.f32(float)
+declare float @llvm.fabs.f32(float)
+declare i32 @llvm.fptosi.sat.i32.f32(float)
+declare i64 @llvm.fptoui.sat.i64.f32(float)
+declare i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+declare i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+declare i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+"#
+}
+priv fn append_entry(mut ir: str, op: Kernel, symbol: str) {
+    let name = op.name()
+    ir.push("define ptx_kernel void @$name(i64 %count, ptr %output, i64 %size")
+    let args = ""
+    for j in 0u64..op.inputs() {
+        let pair = ", ptr %data$j, i64 %len$j"
+        ir.push(pair)
+        args.push(pair)
+    }
+    ir.push(r#") {
+entry:
+  %thread = call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
+  %block = call i32 @llvm.nvvm.read.ptx.sreg.ctaid.x()
+  %width = call i32 @llvm.nvvm.read.ptx.sreg.ntid.x()
+  %base = mul i32 %block, %width
+  %tid = add i32 %base, %thread
+  %i = zext i32 %tid to i64
+  %ok = icmp ult i64 %i, %count
+  br i1 %ok, label %run, label %done
+run:
+  %dest = alloca { ptr, i64 }, align 8
+  store ptr %output, ptr %dest, align 8
+  %end = getelementptr inbounds { ptr, i64 }, ptr %dest, i64 0, i32 1
+  store i64 %size, ptr %end, align 8
+"#)
+    ir.push("  %result = call fastcc i8 $symbol(i64 %i, i64 0, ptr %dest$args)\n")
+    ir.push("  br label %done\ndone:\n  ret void\n}\n")
+}
+pub fn device_ir(shards: [str]) -> str fails { Problem } {
+    let ir = device_header()
+    let symbols: Map<str,str> = Map.new()
+    for src in shards {
+        let active = false
+        for line in src.lines() {
+            if line.starts_with("define ") {
+                active = line.contains(r"@blood$earthfinder_earthfinder.") && !line.contains(".device_graph")
+                if active {
+                    let start = line.find("@") ?? 0u64
+                    let end = line.find("(") ?? 0u64
+                    if start==0 || end<=start { fail Problem { message: "Unexpected Blood IR function" } }
+                    for op in kernels() {
+                        let name = op.name()
+                        if line.contains(".$name$") {
+                            if !line.contains("fastcc i8 ") || !line.contains("dereferenceable(16) %arg_2") ||
+                                line.split("_len").len()!=op.inputs()+1 {
+                                fail Problem { message: "Device ABI changed for $name. Use Blood 0.0.22." }
+                            }
+                            symbols.insert(name.clone(),line[start..end].clone())
+                        }
+                    }
+                }
+            }
+            if !active { continue }
+            if line.contains("call void @__blood_trap_") {
+                ir.push("  call void @llvm.trap()\n")
+            } else {
+                ir.push(line.replace(" #0 {"," {").replace(", !prof !0",""))
+                ir.push("\n")
+            }
+            if line=="}" { active=false }
+        }
+    }
+    for k in kernels() {
+        let name = k.name()
+        let .Some(sym) = symbols.get_view(name) else { fail Problem { message: "Compiler did not emit $name" } }
+        append_entry(mut ir,k,sym)
+    }
+    ir
+}
+
+pub fn compile_gpu() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Problem } {
+    mkdir("build")?
+    let program = std.sys.Env.var("BLOOD") ?? "blood"
+    let version = std.sys.Env.var("LLVM_SUFFIX") ?? "-21"
+    let dir = "build/earth-ir"
+    let _ = execute(program,["build","earthfinder.device_graph","--emit","ir","-o",dir.clone()],".",180)?
+    let shards: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch { _ => fail Problem { message: "Missing $dir" } }
+    for file in entries {
+        if file.name.ends_with(".ll") {
+            let src = read_text("$dir/${file.name}")?
+            if src.contains(r"@blood$earthfinder_earthfinder.k_") { shards.push(move src) }
+        }
+    }
+    let ir = device_ir(shards)?
+    write_text("build/earth.ll",ir)?
+    let _ = execute("opt$version",["-passes=default<O3>","-S","build/earth.ll","-o","build/earth.opt.ll"],".",120)?
+    let _ = execute("llc$version",["-march=nvptx64","-mcpu=sm_70","-mattr=+ptx70","-O3","build/earth.opt.ll","-o","build/earth.ptx"],".",120)?
+    say("Compiled ${kernels().len()} Blood kernels to build/earth.ptx")
+}

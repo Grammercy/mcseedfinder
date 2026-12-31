@@ -1,0 +1,28 @@
+namespace earthfinder;
+
+// A self-contained compilation root for the shared CPU and device work items.
+pub fn device_graph() -> u8 {
+    let indexed = Vec.filled(40*262144,0.0f32)
+    let offsets = Vec.filled(121,0.0f32)
+    let row = Vec.filled(40*40,0.0f32)
+    let mask = Vec.filled(32,0.0f32)
+    let values = Vec.filled(32*4,0.0f32)
+    let out = Vec.filled(4,0.0f32)
+    k_expand(0,0,mut indexed,row,row,offsets)
+    k_tile(0,0,mut row,[8.0,0.0,16.0],indexed,offsets)
+    k_strip(0,0,mut out,[8.0,8.0,0.43,0.5,0.105],row,mask)
+    if out[0]>=0.0 { return 1 }
+    k_gather(0,0,mut values,[8.0,8.0,0.0],row,[0.0],indexed,offsets)
+    let table = Vec.filled(161*65*81,0.0f32)
+    k_pairs(0,0,mut out,[1.0,1.0,0.37],[0.0,0.0],values,values,mask,table)
+    if out[0]!=0.0 { return 1 }
+    k_sparse(0,0,mut out,[8.0],row,[7.0])
+    k_bits(0,0,mut out,[8.0],row,[2.0])
+    for i in 0u64..32 { k_product(i,0,mut values,[32.0,1.0],row,mask) }
+    k_reduce(0,0,mut out,[32.0],values,[1.0])
+    if out[0]!=0.0 { return 1 }
+    k_sketch(0,0,mut out,[8.0,4.0,8.0],indexed,indexed,indexed,table)
+    if out[0]>0.5 { return 1 }
+    k_sample(0,0,mut out,[8.0,5.0,0.025,0.0,0.0],indexed,offsets,table)
+    if out[0]>0.5 { 0 } else { 1 }
+}

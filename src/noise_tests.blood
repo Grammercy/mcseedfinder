@@ -1,0 +1,22 @@
+namespace earthfinder;
+
+test "names and Java long seeds produce the published DoublePerlin origins" {
+    let b = noise_basis()
+    assert b.layers.len()==40
+    let w = b.world(42)
+    assert w.origins[0]==163.2385979536004 && w.origins[1]==131.14136621320654
+    assert w.origins[2]==149.0
+    assert w.permutation[0]==57 && w.permutation[1]==135 && w.permutation[4]==212
+    for j in 0u64..LAYERS {
+        if b.layers[j].amplitude==0.0 { continue }
+        let seen = Vec.filled(256,false)
+        for i in 0u64..256 {
+            let x = w.permutation[j*256+i].to_u64()
+            assert !seen[x]
+            seen[x] = true
+        }
+    }
+    assert b.world(-1).origins[0]==113.57229520280197
+    assert b.world(std.i64.MIN).origins[0]==140.4460396639151
+    assert b.world(std.i64.MAX).origins[0]==234.47974001359074
+}

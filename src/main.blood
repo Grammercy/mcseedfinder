@@ -1,0 +1,86 @@
+namespace earthfinder;
+
+pub fn run_search(o: Options,target: Target) -> Vec<Frame> needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    let start=std.sys.Clock.now()
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let s=prepare(h,target,o.grid,o.columns)?
+    defer s.close(h)
+    let m=h.model(s.basis,o.seed)?
+    defer m.close(h)
+    let found=search(s,h,target,m,o.limit,o.fraction,o.beam)?
+    if found.matches.is_empty() { fail Problem { message:"No compatible in-bounds frames. Try another grid pitch." } }
+    let seconds=(std.sys.Clock.now()-start).to_f64()/1000000000.0
+    say("Java $GAME   Default   ${o.seed}   ${h.name()}   $seconds s for proposals")
+    print_matches(found)
+    if !o.out.is_empty() {
+        mkdir(o.out)?
+        write_text("${o.out}/proposals.json","${report(found,o.grid)}\n")?
+        estimates(s,h,m,target,found,o.out)?
+    }
+    [v.frame for v in found.matches]
+}
+pub fn cli(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock,std.sys.Process } fails { Problem } {
+    for arg in args {
+        if arg=="--help" || arg=="-h" { say(usage()); return }
+    }
+    if args.len()==1 && args[0]=="gpu-build" { compile_gpu()?; return }
+    if args.len()==1 && args[0]=="gpu-check" { check_gpu()?; return }
+    if !args.is_empty() {
+        let rest=args[1..args.len()]
+        match args[0] {
+            "atlas" => { atlas(rest)?; return },
+            "screen" => { screen(rest)?; return },
+            "sketch" => { sketch_command(rest)?; return },
+            "recognize" => { recognize(rest)?; return },
+            "confirm" => { confirm(rest)?; return },
+            "audit" => { audit(rest)?; return },
+            "reproduce" => { reproduce(rest)?; return },
+            "islands" => { islands(rest)?; return },
+            "worlds" => { bundle(rest)?; return },
+            "pack" => { pack(rest)?; return },
+            "baseline" => { baseline_command(rest)?; return },
+            "regions" => { ground_report(rest)?; return },
+            "coasts" => { coast_report(rest)?; return },
+            "map-wall" => { map_wall(rest)?; return },
+            "wall-capture" => { wall_capture(rest)?; return },
+            "wall-save" => { make_gallery(rest)?; return },
+            "shapes" => { if rest.len()!=1 { fail Problem { message:"Use shapes OUT_DIR" } }; shape_masks(rest[0])?; return },
+            "calibrate" => { pack_filters(rest)?; return },
+            "train" => { refit_selector(rest)?; return },
+            "hunt" => { hunt(rest)?; return },
+            "adapt" => { adapt(rest)?; return },
+            "plan" => { let b=batch_options(rest)?; say(std.json.encode(jobs(load_target(b.single.mask)?,b)?)); return },
+            "bench" => { benchmark(rest)?; return },
+            "shortlist" => { say(historical_selection()?.trim()); return },
+            "offsets" => { show_offsets(rest)?; return },
+            "noise-check" => { check_noise(options(rest)?)?; return },
+            "capture" => { capture_only(options(rest)?)?; return },
+            "score" => { replay(args[0],rest)?; return },
+            "maps" => { replay(args[0],rest)?; return },
+            "stamp" => { replay(args[0],rest)?; return },
+            "fit" => { replay(args[0],rest)?; return },
+            _ => {},
+        }
+    }
+    let o=options(args)?
+    if o.help { say(usage()); return }
+    let t=load_target(o.mask)?
+    let frames: Vec<Frame> = if o.frame is .Some(f) { [f] } else { run_search(o,t)? }
+    if o.verify>0 || o.world {
+        let n=std.num.min(frames.len(),std.num.max(1u64,o.verify))
+        let mode: FitMode=if o.frame.is_some() { .Fixed } else { .Coast }
+        let frame=verify(o,frames[0..n],t,mode)?
+        if o.world { world(frame,"${o.out}/match-1/finished",t,o.threads)? }
+    }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Unsafe } {
+            provide { CudaApi } {
+                cli(std.os.args()) catch { Problem { message } => { std.sys.Stdio.eprintln(message); return 1 } }
+            }
+        }
+    }
+    0
+}

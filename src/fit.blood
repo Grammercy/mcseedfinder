@@ -1,0 +1,96 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Crop { pub x: u64, pub z: u64, pub width: u64, pub iou: f64 }
+
+pub fn Crop.frame(c: Crop,f: Frame) -> Frame {
+    Frame { seed:f.seed,x:f.west()+(c.x+c.width/2).to_i64(),z:f.north()+(c.z+c.width/4).to_i64(),width:c.width }
+}
+
+priv fn integral(src: [f32],w: u64) -> Vec<f64> {
+    let a=Vec.filled((w+1)*(w/2+1),0.0f64)
+    for j in 0u64..(w/2) {
+        let sum=0.0f64
+        for i in 0u64..w {
+            sum+=src[j*w+i].to_f64()
+            let p=j*(w+1)+i+1
+            a[p+w+1]=a[p]+sum
+        }
+    }
+    a
+}
+
+priv struct Alignment {
+    spec: Spectrum
+    width: u64
+    area: Vec<f64>
+    grid: Vec<Cx>
+}
+priv fn align(a: Alignment,mask: [f32],w: u64) -> Crop needs { std.tasks.Tasks } {
+    let desired=resize(mask,CANVAS,w)
+    let want=0.0f64
+    for p in desired { want+=p.to_f64() }
+    let tpl=transform(a.spec,desired,w)
+    let rows=(a.width-w)/2+1
+    let data=correlate(a.spec,a.grid,tpl,rows)
+    let best=Crop { x:0,z:0,width:w,iou: -1.0 }
+    for z in 0u64..rows {
+        for x in 0u64..(a.width-w+1) {
+            let i=z*(a.width+1)+x
+            let j=i+w/2*(a.width+1)
+            let land=a.area[j+w]+a.area[i]-a.area[j]-a.area[i+w]
+            let common=joint(data,a.spec.n,x,z).max(0.0).min(land).min(want)
+            let union=land+want-common
+            let score=if union>0.0 { common/union } else { 0.0f64 }
+            if score>best.iou+0.000000000001 { best=Crop { x,z,width:w,iou:score } }
+        }
+    }
+    best
+}
+
+// At the coarsest scale, rank every legal width in [75%,100%]. At higher
+// scales check a ±12 block neighbourhood, extending until a boundary peak falls.
+pub fn fit_scale(src: [f32],w: u64,mask: [f32],initial: u64,threads: u64) -> Crop needs { std.tasks.Tasks } {
+    let spec=spectrum(w,threads)
+    let area=integral(src,w)
+    let grid=transform(spec,src,w)
+    let a=Alignment { spec,width:w,area,grid }
+    let lo=std.num.max(4u64,4*round_pixel(0.1875*w.to_f64()).to_u64())
+    let hi=w/4*4
+    let start=if initial>12 { std.num.max(lo,initial-12) } else { lo }
+    let end=if initial==0 { hi } else { std.num.min(hi,initial+12) }
+    let current=start
+    let best=Crop { x:0,z:0,width:hi,iou: -1.0 }
+    while current<=end {
+        let next=align(a,mask,current)
+        if next.iou>best.iou+0.000000000001 { best=next }
+        current+=4
+    }
+    if best.width==start || best.width==end {
+        let down=best.width==start
+        while (down && best.width>lo) || (!down && best.width<hi) {
+            let width=if down { best.width-4 } else { best.width+4 }
+            let next=align(a,mask,width)
+            if next.iou<=best.iou+0.000000000001 { break }
+            best=next
+        }
+    }
+    best
+}
+pub fn fit(mask: [u8],width: u64,target: [f32],threads: u64) -> Crop needs { std.tasks.Tasks } fails { Problem } {
+    if width<4 || width>8192 || width%4!=0 || mask.len()!=width*width/2 || target.len()!=CELLS || threads==0 {
+        fail Problem { message:"Fitting needs a 2:1 survey with a width divisible by four" }
+    }
+    let land=[if p==255 { 1.0f32 } else { 0.0f32 } for p in mask]
+    let spacing=1u64
+    while width/spacing>440 { spacing*=2 }
+    let initial=0u64
+    loop {
+        let w=2*(width/(2*spacing))
+        let pixels=resize(land,width,w)
+        let best=fit_scale(pixels,w,target,initial,threads)
+        if spacing==1 { return best }
+        initial=2*best.width
+        spacing/=2
+    }
+}

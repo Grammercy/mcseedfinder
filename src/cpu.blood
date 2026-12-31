@@ -1,0 +1,93 @@
+namespace earthfinder;
+
+@derive(Copy,Eq)
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch }
+pub fn Kernel.stride(k: Kernel) -> u64 {
+    if k==.Expand || k==.Gather { 4 } else { 1 }
+}
+
+// Separate accumulation chains can advance concurrently. Share the template
+// load between consecutive vectors without regrouping additions in a window.
+@inline(always) @overflow(wrap)
+priv fn score_band(i: u64, start: u64, mut out: [f32], cfg: [f32], field: [f32], filter: [f32],lanes: u64) {
+    let n = cfg[0].to_u64()
+    let w = cfg[1].to_u64()
+    let p = (i/n+16-w/4)*(n+32)+i%n+16-w/2
+    let zero = std.simd.f32x8.splat(0.0)
+    let dot = [zero;3]
+    let sum = [zero;3]
+    let sq = [zero;3]
+    for j in 0u64..(w/2) {
+        let row = p + j*(n+32)
+        for x in 0u64..w {
+            let f = std.simd.f32x8.splat(filter[j*w+x])
+            for k in 0u64..lanes {
+                let v = std.simd.f32x8.load_slice(field,row+x+8*k)
+                dot[k] = std.simd.f32x8.fma(v,f,dot[k])
+                sum[k] = sum[k]+v
+                sq[k] = std.simd.f32x8.fma(v,v,sq[k])
+            }
+        }
+    }
+    let inv = std.simd.f32x8.splat(2.0/(cfg[1]*cfg[1]))
+    for k in 0u64..lanes {
+        let mean = sum[k]*inv
+        let bias = mean+std.simd.f32x8.splat(cfg[4])
+        let result = dot[k] - std.simd.f32x8.splat(cfg[2])*(sq[k]*inv-mean*mean) - std.simd.f32x8.splat(cfg[3])*bias*bias
+        std.simd.f32x8.store_slice(result,mut out,i-start+8*k)
+    }
+}
+
+priv fn score_strip(base: u64, mut dst: [f32], cfg: [f32], field: [f32], filter: [f32]) {
+    let n = cfg[0].to_u64()
+    let i = base
+    while i < base+dst.len() {
+        let row_end = std.num.min(i+n-i%n,base+dst.len())
+        while i+24 <= row_end {
+            score_band(i,base,mut dst,cfg,field,filter,3)
+            i += 24
+        }
+        while i+8 <= row_end {
+            score_band(i,base,mut dst,cfg,field,filter,1)
+            i += 8
+        }
+        if i%4==0 && i+4<=row_end {
+            k_strip(i/4,base,mut dst,cfg,field,filter)
+            i+=4
+        }
+        while i < row_end {
+            k_score(i,base,mut dst,cfg,field,filter)
+            i += 1
+        }
+    }
+}
+
+pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], c: [f32], d: [f32], e: [f32], f: [f32]) needs { std.tasks.Tasks } {
+    if op==.Tile {
+        let w=a[0].to_u64()+2*a[2].to_u64()
+        if output.len()==w*w && a[0]>=a[2] {
+            tile_cpu(threads,mut output,a,b,c)
+            return
+        }
+    }
+    let stride = op.stride()
+    let count = output.len()/stride
+    let step = std.num.max(256u64,(count+threads-1)/threads)
+    std.tasks.par_for_chunks_mut(mut output,step*stride,|index: u64, mut dst: [f32]| -> () {
+        let base = index*step
+        let stop = base+dst.len()/stride
+        match op {
+            .Expand => { for i in base..stop { k_expand(i,base,mut dst,a,b,c) } },
+            .Tile => { for i in base..stop { k_tile(i,base,mut dst,a,b,c) } },
+            .Score => score_strip(base,mut dst,a,b,c),
+            .Gather => { for i in base..stop { k_gather(i,base,mut dst,a,b,c,d,e) } },
+            .Pairs => { for i in base..stop { k_pairs(i,base,mut dst,a,b,c,d,e,f) } },
+            .Sample => { for i in base..stop { k_sample(i,base,mut dst,a,b,c,d) } },
+            .Sparse => { for i in base..stop { k_sparse(i,base,mut dst,a,b,c) } },
+            .Bits => { for i in base..stop { k_bits(i,base,mut dst,a,b,c) } },
+            .Product => { for i in base..stop { k_product(i,base,mut dst,a,b,c) } },
+            .Reduce => { for i in base..stop { k_reduce(i,base,mut dst,a,b,c) } },
+            .Sketch => { for i in base..stop { k_sketch(i,base,mut dst,a,b,c,d,e) } },
+        }
+    })
+}

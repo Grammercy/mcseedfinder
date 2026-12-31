@@ -1,0 +1,137 @@
+namespace earthfinder;
+
+// In the pinned vanilla palette all four brightness variants of water have
+// base ID 12. This is only for comparing silhouettes. The displayed pixels
+// always come from the original color bytes, including ice and snow.
+pub fn map_silhouette(root: str,f: Frame) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    let grid=map_grid(f)
+    let used: Set<u64> = Set.new()
+    let ids: Set<u64> = Set.new()
+    let mask=Vec.filled(f.width*f.height(),0u8)
+    if !aligned_wall(f) { fail Problem { message:"A whole wall must align with the map grid" } }
+    let lines=std.text.lines(read_text("$root/maps.txt")?.trim())
+    for line in lines {
+        let v=std.text.split_whitespace(line)
+        if v.len()!=3 { fail Problem { message:"Invalid filled map index" } }
+        let tile=Tile { id:arg_u64(v[0])?,x:arg_i64(v[1])?,z:arg_i64(v[2])? }
+        let at=check_tile(grid,tile)?
+        if !used.insert(at) || !ids.insert(tile.id) { fail Problem { message:"Duplicate map in wall" } }
+        let colors=read_file("$root/map-${tile.id}.bin")?
+        if colors.len()!=16384 { fail Problem { message:"Wrong size for map ${tile.id}" } }
+        let origin=at/grid.columns*128*f.width+at%grid.columns*128
+        for i in 0u64..16384 {
+            if colors[i]<4 { fail Problem { message:"Unexplored map in the survey" } }
+            if colors[i]/4!=12 { mask[origin+i/128*f.width+i%128]=255 }
+        }
+    }
+    if lines.len()!=grid.columns*grid.rows { fail Problem { message:"Incomplete wall of maps" } }
+    mask
+}
+
+pub fn wall_options(mask: [u8],f: Frame,t: Target,fit_wall: bool) -> Vec<IconGrade> {
+    let refmap=earth_coasts(t)
+    let candidates: Vec<IconGrade> = []
+    let rows=f.width/256
+    let first=if fit_wall { std.num.max(1u64,(rows*3+3)/4) } else { rows }
+    for h in first..=rows {
+        let width=h*256
+        for z in 0u64..=(rows-h) {
+            for x in 0u64..=(2*(rows-h)) {
+                let crop=Crop { x:x*128,z:z*128,width,iou:0.0 }
+                let land=sampled_crop(mask,f.width,crop,CANVAS)
+                candidates.push(grade_icon(crop.frame(f),land,CANVAS,t.land,refmap))
+            }
+        }
+    }
+    candidates.sort_by(|a: IconGrade,b: IconGrade| -> std.Ordering {
+        if a.score>b.score { .Less } else if a.score<b.score { .Greater } else { .Equal }
+    })
+    candidates
+}
+
+pub fn surface_window(s: Surface,f: Frame) -> Surface fails { Problem } {
+    let x=f.west()-s.frame.west()
+    let z=f.north()-s.frame.north()
+    if f.seed!=s.frame.seed || !aligned_wall(f) || x<0 || z<0 || x.to_u64()+f.width>s.frame.width ||
+        z.to_u64()+f.height()>s.frame.height() { fail Problem { message:"Selected map wall is outside the finished survey" } }
+    let rows: Vec<u8> = Vec.with_capacity(f.width*f.height()*11)
+    for i in 0u64..f.height() {
+        let k=11*((z.to_u64()+i)*s.frame.width+x.to_u64())
+        rows.push_bytes(s.blocks.view_range(k,k+11*f.width))
+    }
+    Surface { frame:f,chunks:f.chunks(),blocks:rows,names:s.names.clone() }
+}
+
+pub fn copy_tiles(src: str,dst: str,f: Frame) needs { std.sys.Fs } fails { Problem } {
+    mkdir(dst)?
+    let index=""
+    for line in std.text.lines(read_text("$src/maps.txt")?.trim()) {
+        let v=std.text.split_whitespace(line)
+        if v.len()!=3 { fail Problem { message:"Malformed map index" } }
+        let id=arg_u64(v[0])?
+        let x=arg_i64(v[1])?
+        let z=arg_i64(v[2])?
+        if x>=f.west() && x<f.west()+f.width.to_i64() && z>=f.north() && z<f.north()+f.height().to_i64() {
+            index.push("$id $x $z\n")
+            write_file("$dst/map-$id.bin",read_file("$src/map-$id.bin")?)?
+        }
+    }
+    write_file("$dst/palette.bin",read_file("$src/palette.bin")?)?
+    write_text("$dst/maps.txt",index)?
+}
+
+pub fn wall_capture(args: [str])
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,std.sys.Clock } fails { Problem } {
+    let rest: Vec<str> = []
+    let root=""
+    let fit_wall=false
+    let pick=1u64
+    let i=0u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        if key=="--from" { root=next_arg(args,mut i)? }
+        else if key=="--fit" { fit_wall=true }
+        else if key=="--pick" { pick=arg_u64(next_arg(args,mut i)?)? }
+        else { rest.push(key.clone()) }
+    }
+    let o=options(rest)?
+    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some()) {
+        fail Problem { message:"Use wall-capture (--seed N --frame X Z WIDTH | --from RAW_DIR) --out DIR [--fit] [--world]" }
+    }
+    let dir=scratch(o.out)?
+    defer discard(dir)
+    let log=""
+    if root.is_empty() {
+        let .Some(f)=o.frame else { fail Problem { message:"Give a map-aligned frame or use --from" } }
+        if !aligned_wall(f) || f.width>4096 {
+            fail Problem { message:"Choose a width divisible by 256, at most 4096, with northwest corner at 128k - 64 on each axis" }
+        }
+        root=dir.clone()
+        log=minecraft(["surface-maps","${f.seed}","${f.x}","${f.z}","${f.width}",root.clone()],root,o.threads)?
+    }
+    let source=raw_surface(root)?
+    if o.frame is .Some(f) {
+        let other=source.frame
+        if f.seed!=other.seed || f.x!=other.x || f.z!=other.z || f.width!=other.width {
+            fail Problem { message:"Generated map wall does not match the requested location" }
+        }
+    }
+    let t=Target.earth()?
+    let land=map_silhouette(root,source.frame)?
+    let choices=wall_options(land,source.frame,t,fit_wall)
+    if pick==0 || pick>choices.len() { fail Problem { message:"Invalid wall number, choose 1 to ${choices.len()}" } }
+    let f=choices[pick-1].frame.frame()?
+    let s=surface_window(source,f)?
+    let tile_dir="$dir/wall"
+    copy_tiles(root,tile_dir,f)?
+    let dest="${o.out}/maps"
+    stitch_maps(f,tile_dir,dest)?
+    atomic_text("$dest/candidates.json",std.json.encode(choices))?
+    atomic_text("$dest/source.json",std.json.encode(place(source.frame)))?
+    let score=s.save(o.out,t)?
+    maps(s,o.out,t)?
+    if !log.is_empty() { write_text("${o.out}/generation.log",log)? }
+    say("Wall $pick of ${choices.len()}   X ${f.x}  Z ${f.z}   ${score.display()}")
+    if o.world { let _=save_world(s,o.out,o.threads)? }
+}

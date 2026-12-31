@@ -1,0 +1,150 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Plan { pub grid: u64, pub first: u64, pub last: u64 }
+pub fn Plan.columns(p: Plan) -> Vec<u64> {
+    if p.first==p.last { [p.first] } else { [p.first,p.last] }
+}
+pub fn plans() -> Vec<Plan> {
+    let data=[
+        [14u64,14,14],[15,14,14],[15,16,16],[16,16,16],[17,16,16],[18,16,16],[19,16,16],[20,16,16],
+        [18,14,14],[16,14,14],[16,12,16],[18,12,16],[16,14,18],[18,14,18],[22,16,16],[20,18,18],
+        [18,16,20],[21,16,20],[17,14,16],[14,12,16],
+    ]
+    [Plan { grid:r[0],first:r[1],last:r[2] } for r in data]
+}
+
+@derive(Copy)
+pub struct Observation {
+    pub seed: i64, pub plan: Plan, pub raw: f64, pub geography: f64, pub balanced: f64
+}
+pub fn example(seed: i64,p: Plan,iou: f64,smooth: f64,ice: f64,mean: f64,low: f64,aus: f64,detail: f64) -> Observation {
+    let raw=0.68*iou+0.32*smooth-0.38*ice
+    let geography=raw+0.09*mean+0.035*low+0.018*detail+0.013*aus.max(0.0).min(0.75)
+    let balanced=raw+0.06*mean+0.04*low.max(0.0).min(0.76)+0.013*aus.max(0.0).min(0.88)
+    Observation { seed,plan:p,raw,geography,balanced }
+}
+pub fn read_examples(path: str,mut rows: Vec<Observation>) needs { std.sys.Fs } fails { Problem } {
+    let (data,cols)=row_data(archive_read(path)?,"data",[22,24])?
+    if data.is_empty() { fail Problem { message:"No observations in $path" } }
+    for j in 0u64..(data.len()/cols) {
+        let k=j*cols
+        let p=Plan { grid:data[k+6].to_u64(),first:data[k+7].to_u64(),last:data[k+8].to_u64() }
+        if p.grid<5 || p.grid>24 || p.first<8 || p.first>p.last || p.last>32 || data[k].abs()>9007199254740991.0 {
+            fail Problem { message:"Invalid observation in $path at row $j" }
+        }
+        rows.push(example(data[k].to_i64(),p,data[k+13],data[k+14],data[k+15],data[k+16],data[k+17],data[k+18],data[k+19]))
+    }
+}
+pub fn plan_odds(rows: [Observation]) -> Vec<f64> {
+    let weights: Vec<f64> = []
+    for p in plans() {
+        let sum=2250.0f64
+        let count=900.0f64
+        for row in rows {
+            let r=row.plan
+            if p.grid!=r.grid || p.first!=r.first || p.last!=r.last { continue }
+            let value=row.raw+0.21*(row.geography-row.raw-0.100)
+            sum+=((value-0.498)/0.0108).max(-2.5).min(4.0).exp()
+            count+=1.0
+        }
+        let g=p.grid.to_f64()/16.0
+        let w=p.last.to_f64()/16.0
+        let cost=(0.54+0.46*g*g)*(0.66+0.34*w*w)*(if p.first==p.last { 1.0f64 } else { 1.6f64 })
+        let size=1555.0*(p.first+p.last).to_f64()*0.5/p.grid.to_f64()
+        let calibration=1.0-0.20*((1400.0-size)/390.0).max(0.0).min(1.0)-0.15*((size-1750.0)/490.0).max(0.0).min(1.0)
+        weights.push((sum/count*calibration).pow(1.58)/cost)
+    }
+    let scale=0.71/(mean64(weights)*20.0)
+    for j in 0u64..weights.len() { weights[j]=weights[j]*scale+0.29/20.0 }
+    weights
+}
+priv fn labels(rows: [Observation]) -> Vec<Vec<f64>> {
+    let y: Vec<Vec<f64>> = [
+        standardize([r.raw.max(0.464).min(0.54) for r in rows]),
+        standardize([r.geography.max(0.55).min(0.65) for r in rows]),
+        standardize([r.balanced.max(0.52).min(0.68) for r in rows]),
+    ]
+    for i in 0u64..3 {
+        let high=standardize([(0.91*v).min(4.0).exp() for v in y[i]])
+        y.push(move high)
+    }
+    for i in 0u64..OUTCOMES {
+        let offsets=[0.0f64;25]
+        let count=[300.0f64;25]
+        for j in 0u64..rows.len() {
+            let grid=rows[j].plan.grid
+            offsets[grid]+=y[i][j]
+            count[grid]+=1.0
+        }
+        for j in 0u64..rows.len() {
+            let grid=rows[j].plan.grid
+            y[i][j]-=0.98*offsets[grid]/count[grid]
+        }
+    }
+    y
+}
+
+@overflow(wrap)
+priv fn gram(x: [f64]) -> Vec<f64> {
+    let out=Vec.filled(FEATURES*FEATURES,0.0f64)
+    for row in 0u64..(x.len()/FEATURES) {
+        let start=row*FEATURES
+        for j in 0u64..FEATURES {
+            let v=x[start+j]
+            let base=j*FEATURES
+            for k in 0u64..=j { out[base+k]+=v*x[start+k] }
+        }
+    }
+    out
+}
+
+pub fn train(t: Target,rows: [Observation]) -> Selector fails { Problem } {
+    let n=rows.len()
+    if n<64 { fail Problem { message:"Use at least 64 observations to refit the selector" } }
+    let b=noise_basis()
+    let gradient=signals(t)?
+    let x=Vec.filled(n*FEATURES,0.0f64)
+    let mean=Vec.filled(FEATURES,0.0f64)
+    let sd=Vec.filled(FEATURES,0.0f64)
+    for i in 0u64..n {
+        let start=i*FEATURES
+        predictors(signature(b,rows[i].seed),gradient,mut x[start..start+FEATURES])
+        for j in 0u64..FEATURES { mean[j]+=x[start+j] }
+    }
+    for j in 0u64..FEATURES { mean[j]/=n.to_f64() }
+    for i in 0u64..x.len() {
+        x[i]-=mean[i%FEATURES]
+        sd[i%FEATURES]+=x[i]*x[i]
+    }
+    for j in 0u64..FEATURES { sd[j]=(sd[j]/n.to_f64()).sqrt().max(1.0e-9) }
+    for i in 0u64..x.len() { x[i]/=sd[i%FEATURES] }
+    let mat=gram(x)
+    for j in 0u64..FEATURES {
+        let weight=if j<26 { 0.024f64 } else if j<52 { 0.20f64 } else { 0.025f64 }
+        mat[j*FEATURES+j]+=80.0+n.to_f64()*weight
+    }
+    cholesky(mut mat,FEATURES)?
+    let y=labels(rows)
+    let beta=Vec.filled(FEATURES*OUTCOMES,0.0f64)
+    for i in 0u64..OUTCOMES {
+        let rhs=Vec.filled(FEATURES,0.0f64)
+        for k in 0u64..n {
+            let value=y[i][k]
+            for j in 0u64..FEATURES { rhs[j]+=x[k*FEATURES+j]*value }
+        }
+        substitute(mat,mut rhs)
+        for j in 0u64..FEATURES { beta[j*OUTCOMES+i]=rhs[j] }
+    }
+    Selector { mean,deviation:sd,beta,variance:inverse_factor(mat,FEATURES),plans:plan_odds(rows) }
+}
+
+pub fn refit_selector(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()<3 || args[0]!="--out" { fail Problem { message:"Use train --out MODEL.npz OBSERVATIONS.npz [...]" } }
+    let rows: Vec<Observation> = []
+    for i in 2u64..args.len() { read_examples(args[i],mut rows)? }
+    let model=train(Target.earth()?,rows)?
+    model.save(args[1])?
+    let _=selector(args[1])?
+    say("Fitted and reloaded ${args[1]} from ${rows.len()} seed observations")
+}

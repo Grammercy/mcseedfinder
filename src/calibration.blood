@@ -1,0 +1,85 @@
+namespace earthfinder;
+
+pub const FILTERS: str = "data/filters.npz";
+pub struct Calibration { pub inverse: Vec<f32>,pub contrast: Vec<f32>,pub offset: f32 }
+pub fn Calibration.read(a: zip.Archive,w: u64,mode: u64) -> Calibration fails { Problem } {
+    let data=array_floats(a,"w$w-$mode")?
+    let n=w*w/2
+    if data.len()!=2*n+1 { fail Problem { message:"Invalid filter for width $w and mode $mode" } }
+    Calibration { inverse:[data[i] for i in 0u64..n],contrast:[data[i+n] for i in 0u64..n],offset:data[2*n] }
+}
+
+priv fn empirical_contrast(t: Target,w: u64) -> Vec<f32> {
+    let avg=average(t.importance)
+    let pixels=Vec.filled(CELLS,0.0f32)
+    for j in 0u64..CELLS {
+        let p=t.land[j]
+        pixels[j]=(p-0.58*(1.0-p))*(0.78+0.22*t.importance[j]/avg)
+    }
+    let v=resize(pixels,CANVAS,w)
+    normalize(mut v)
+    v
+}
+
+pub fn calibrated(t: Target,w: u64,src: zip.Archive,mode: u64) -> Calibration fails { Problem } {
+    let n=w*w/2
+    let template=array_floats(src,"filter")?
+    if template.len()!=n || mode>3 { fail Problem { message:"Invalid calibration shape or polar adjustment" } }
+    let raw=empirical_contrast(t,w)
+    if mode==0 { return Calibration { inverse:template,contrast:raw,offset:0.102 } }
+    let average=array_doubles(src,"average")?
+    let elite=array_doubles(src,"elite")?
+    let background=array_doubles(src,"bg")?
+    let cov=array_doubles(src,"cov")?
+    if average.len()!=n || elite.len()!=n || background.len()!=n*n || cov.len()!=n*n {
+        fail Problem { message:"Incorrect dimensions in calibration data" }
+    }
+    let scales=[0.0f64,0.45,0.85,1.0]
+    let weights=[0.0f64,0.60,0.85,1.0]
+    let scale=scales[mode]
+    let weight=weights[mode]
+    let peak=0.0f32
+    for v in raw { peak=peak.max(v.abs()) }
+    let desired=Vec.filled(n,0.0f64)
+    let contrast=Vec.filled(n,0.0f32)
+    for j in 0u64..n {
+        let x=((j%w).to_f64()+0.5)/w.to_f64()
+        let z=((j/w).to_f64()+0.5)*2.0/w.to_f64()
+        let edge=((z-0.75)/0.176).max(0.0).min(1.0)
+        let dx=(x-0.36)/0.047
+        let dz=(z-0.11)/0.085
+        let north=(-0.5*(dx*dx+dz*dz)).exp()
+        let observed=2.0*(0.85*average[j]+0.15*elite[j])
+        desired[j]=observed*(1.0-scale*edge)-0.288*scale*edge-0.10*north*scale
+        contrast[j]=raw[j]*(1.0-weight*edge).to_f32()
+        if mode==3 { contrast[j]-=edge.to_f32()*peak*0.18 }
+    }
+    let matrix=[0.6*background[k]+0.4*cov[k] for k in 0u64..(n*n)]
+    for i in 0u64..n { matrix[i*n+i]+=0.001 }
+    let offset=( -0.5*mean64(desired)).to_f32()
+    let response=solve_spd(move matrix,move desired)?
+    let mean=mean64(response)
+    let inverse=[(x-mean).to_f32() for x in response]
+    normalize(mut inverse)
+    normalize(mut contrast)
+    Calibration { inverse,contrast,offset }
+}
+// Package the class statistics as small, preconditioned filters. A normal
+// hunt does not load training observations or solve a dense matrix per seed.
+pub fn pack_filters(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=3 || args[1]!="--out" { fail Problem { message:"Use calibrate KERNEL_DIR --out FILTERS.npz" } }
+    let t=Target.earth()?
+    let packed=zip.Archive.new()
+    for w in [8u64,10,12,14,16,18,20] {
+        let a=archive_read("${args[0]}/kernel$w.npz")?
+        for mode in 0u64..4 {
+            let c=calibrated(t,w,a,mode)?
+            let row=c.inverse.clone()
+            for x in c.contrast { row.push(x) }
+            row.push(c.offset)
+            floats_put(mut packed,"w$w-$mode","${row.len()},",row)?
+        }
+    }
+    write_file(args[2],packed.to_bytes())?
+    say("Wrote 28 Earth and polar filters to ${args[2]}")
+}

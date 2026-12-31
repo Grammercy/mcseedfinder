@@ -1,0 +1,95 @@
+namespace earthfinder;
+
+pub fn historical_design(mask: [f32]) -> Design {
+    let area=Vec.filled(CELLS,0.0f32)
+    for i in 0u64..CELLS {
+        let x=(i%CANVAS).to_f64()+0.5
+        let z=(i/CANVAS).to_f64()+0.5
+        let ax=(x-880.0)/64.0
+        let az=(z-322.0)/48.0
+        let bx=(x-333.0)/59.0
+        let bz=(z-289.0)/71.0
+        let band=0.88+0.23*(z*3.141592653589793/512.0).sin()
+        area[i]=(band+0.78*(-0.5*(ax*ax+az*az)).exp()+0.32*(-0.5*(bx*bx+bz*bz)).exp()).to_f32()
+    }
+    design(mask,area,16)
+}
+pub fn landmark_weights(mask: [f32]) -> Vec<f32> {
+    let density=Vec.filled(CELLS,0.0f32)
+    let spot=Vec.filled(CELLS,0.0f32)
+    for zone in zones() {
+        let scale=zone.weight/zone.spots.len().to_f32()
+        for p in zone.spots {
+            let x=density_axis(CANVAS,p.x,p.sx)
+            let z=density_axis(CANVAS/2,p.z,p.sz)
+            for i in 0u64..CELLS {
+                let land=if zone.water { 1.0f32-mask[i] } else { mask[i] }
+                spot[i]=land*x[i%CANVAS]*z[i/CANVAS]
+            }
+            normalize(mut spot)
+            for i in 0u64..CELLS { density[i]+=scale*spot[i] }
+        }
+    }
+    let mean=average(density)
+    for i in 0u64..CELLS { density[i]=1.0+0.58*density[i]/mean }
+    density
+}
+pub fn logistic_fit(d: Design,c: Covariance,mean: [f64]) -> Vec<f64> fails { Problem } {
+    let m=mean64(d.mass)
+    let k=c.matrix(mean)
+    let field=Vec.filled(c.n,-0.147f64)
+    let response=Vec.filled(c.n,0.0f64)
+    for step in 0u64..11 {
+        let rhs=Vec.filled(c.n,0.0f64)
+        let mat=k.clone()
+        for i in 0u64..c.n {
+            let p=1.0f64/(1.0+(( -0.147-field[i])/0.145).exp())
+            let weight=d.mass[i]/m
+            let curvature=weight*p*(1.0-p)/(0.145*0.145)+0.015
+            response[i]=weight*(d.signal[i]-p)/0.145
+            rhs[i]=field[i]+response[i]/curvature
+            mat[i*c.n+i]+=1.0/curvature
+        }
+        cholesky(mut mat,c.n)?
+        if step==10 { return c.sensitivity(response,mat) }
+        substitute(mat,mut rhs)
+        let v=matvec(k,rhs)
+        let delta=0.0f64
+        for i in 0u64..c.n { delta=delta.max((v[i]-field[i]).abs()) }
+        for i in 0u64..c.n { field[i]=if delta<1.0e-7 { v[i] } else { 0.12*field[i]+0.88*v[i] } }
+    }
+    fail Problem { message:"Could not fit landscape model" }
+}
+
+@derive(Copy)
+pub struct Pick { pub index: u64,pub axis: u64,pub rank: u64,pub score: f64 }
+// Round-robin selection retains independently strong fits instead of allowing
+// one score distribution to dominate the entire batch.
+pub fn across(objectives: [Vec<f64>],take: u64,blocked: [bool]) -> Vec<Pick> {
+    if objectives.is_empty() || take==0 { return [] }
+    let n=objectives[0].len()
+    let used=Vec.filled(n,false)
+    let ordered: Vec<Vec<u64>> = []
+    for points in objectives { ordered.push(order(points)) }
+    let result: Vec<Pick> = []
+    for j in 0u64..n {
+        for axis in 0u64..objectives.len() {
+            let i=ordered[axis][j]
+            if used[i] || (!blocked.is_empty() && blocked[i]) { continue }
+            used[i]=true
+            result.push(Pick { index:i,axis:axis+1,rank:j+1,score:objectives[axis][i] })
+            if result.len()==take { return result }
+        }
+    }
+    result
+}
+pub fn average_columns(columns: [Vec<f64>],n: u64) -> Vec<f64> {
+    let out=Vec.filled(n,0.0f64)
+    for col in columns {
+        for i in 0u64..n { out[i]+=col[i]/columns.len().to_f64() }
+    }
+    out
+}
+pub fn combine(a: [f64],b: [f64],weight: f64) -> Vec<f64> {
+    [a[i]+weight*b[i] for i in 0u64..a.len()]
+}

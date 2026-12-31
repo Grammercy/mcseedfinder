@@ -1,0 +1,25 @@
+namespace earthfinder;
+test "positive definite solver uses the lower triangle and rejects singular systems" {
+    let x = solve_spd([4.0,0.0,1.0,3.0],[10.0,8.0])?
+    assert (x[0]-2.0).abs()<1.0e-9 && (x[1]-2.0).abs()<1.0e-9
+    let bad=try solve_spd([0.0],[1.0])
+    assert bad.is_err()
+}
+test "whitened Earth template matches reference on the shared phase grid" {
+    provide { std.sys.Host } {
+        let t=Target.earth()?
+        let f=whiten(t,Grid { m:15,width:14 })?
+        assert f.len()==98 && t.maps.len()==10
+        assert (f[0]+0.00269427).abs()<0.000002 && (f[2]-0.00070009).abs()<0.000002
+        assert (average(t.importance)-1.8).abs()<0.000001
+        assert (contrast(t,14)[5]-0.01466188).abs()<0.000002
+    }
+}
+test "custom ring keeps its centre in the inverse filter" {
+    provide { std.sys.Host } {
+        let t = load_target("data/ring.png")?
+        let f = whiten(t,Grid { m:15,width:14 })?
+        assert (f[0]+0.00055745).abs()<0.000002
+        assert t.maps.len()==1
+    }
+}

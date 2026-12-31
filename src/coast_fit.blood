@@ -1,0 +1,75 @@
+namespace earthfinder;
+
+// Start at a land-overlap fit, then move and resize the rectangle while
+// inspecting the actual coastline. The raster is always north-up and 2:1.
+priv fn shifted_crop(c: Crop,side: u64,dx: i64,dz: i64,change: i64) -> Option<Crop> {
+    let size=c.width.to_i64()+change
+    let x=c.x.to_i64()+dx-change/2
+    let z=c.z.to_i64()+dz-change/4
+    if x<0 || z<0 || size<4 || size*4<3*side.to_i64() || x+size>side.to_i64() || z+size/2>(side/2).to_i64() {
+        return .None
+    }
+    .Some(Crop { x:x.to_u64(),z:z.to_u64(),width:size.to_u64(),iou:0.0 })
+}
+
+pub fn sampled_crop(mask: [u8],side: u64,c: Crop,w: u64) -> Vec<u8> {
+    let index=raster_indices(c.width,w)
+    let result=Vec.filled(w*w/2,0u8)
+    for z in 0u64..(w/2) {
+        let k=(c.z+index[z])*side+c.x
+        for x in 0u64..w { result[z*w+x]=mask[k+index[x]] }
+    }
+    result
+}
+
+priv fn crop_estimate(reference: CoastReference,want: [f32],mask: [u8],side: u64,c: Crop) -> f64 {
+    let image=sampled_crop(mask,side,c,COAST_WIDTH)
+    let full=overlap(image,want,[],false).iou
+    let picture=coast_reference([if p==255 { 1.0f32 } else { 0.0f32 } for p in image],COAST_WIDTH)
+    reference.compare(picture,full,picture.ocean).rank
+}
+priv fn final_estimate(reference: CoastReference,want: [f32],mask: [u8],side: u64,c: Crop) -> (f64,f64) {
+    let image=sampled_crop(mask,side,c,CANVAS)
+    let full=overlap(image,want,[],false).iou
+    let rank=shoreline(reference,image,CANVAS,full,passages(image,CANVAS)).rank
+    (rank,full)
+}
+
+pub fn adjust_crop(reference: CoastReference,want: [f32],mask: [u8],side: u64,start: Crop) -> Crop {
+    let shape=resize(want,CANVAS,COAST_WIDTH)
+    let best=start
+    let score=crop_estimate(reference,shape,mask,side,start)
+    let step=1i64
+    while step*2<=(side/66).to_i64() { step*=2 }
+    let stride=std.num.max(4i64,step*2)
+    while step>0 {
+        let c=best
+        for dw in [-stride,0,stride] {
+            for dz in [-step,0,step] {
+                for dx in [-step,0,step] {
+                    if dx==0 && dz==0 && dw==0 { continue }
+                    let .Some(next)=shifted_crop(c,side,dx,dz,dw) else { continue }
+                    let value=crop_estimate(reference,shape,mask,side,next)
+                    if value>score+0.000000000001 { best=next; score=value }
+                }
+            }
+        }
+        step/=2
+        stride=std.num.max(4i64,stride/2)
+    }
+    if best.x==start.x && best.z==start.z && best.width==start.width { return start }
+    // Thin bridges and small islands can disappear on the small raster.
+    // Accept a change only if it also wins on all 524288 reference pixels.
+    let (old_rank,_)=final_estimate(reference,want,mask,side,start)
+    let (new_rank,full)=final_estimate(reference,want,mask,side,best)
+    if new_rank<=old_rank { return start }
+    best.iou=full
+    best
+}
+
+pub fn fit_map(mask: [u8],side: u64,t: Target,refs: [CoastReference],threads: u64)
+    -> Crop needs { std.tasks.Tasks } fails { Problem } {
+    let c=fit(mask,side,t.land,threads)?
+    if refs.is_empty() { return c }
+    adjust_crop(refs[0],t.land,mask,side,c)
+}

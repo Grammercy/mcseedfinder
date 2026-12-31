@@ -1,0 +1,114 @@
+namespace earthfinder;
+
+pub fn elapsed(start: u64,stop: u64) -> f64 { (stop-start).to_f64()/1000000.0 }
+@derive(std.Json)
+pub struct Timing {
+    pub seed: str
+    pub device: str
+    pub preparation_ms: f64
+    pub proposals_ms: f64
+    pub refinement_ms: f64
+    pub scoring_ms: f64
+    pub total_ms: f64
+    pub frame: Place
+    pub estimated_iou: f64
+}
+
+priv fn time_fast(mut r: Rapid,h: Engine,t: Target,o: Options,seed: i64)
+    -> Timing needs { CudaApi,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    let plan=Plan { grid:o.grid,first:o.columns[0],last:o.columns[o.columns.len()-1] }
+    let v=Strategy { mode:0,knob:0 }
+    let start=std.sys.Clock.now()
+    let m=h.model(r.search.basis,seed)?
+    defer m.close(h)
+    let ready=std.sys.Clock.now()
+    let poses=rapid_proposals(r,h,t,m,plan,v,o.fraction,o.beam)?
+    if poses.is_empty() { fail Problem { message:"No compatible frames to time" } }
+    let proposed=std.sys.Clock.now()
+    let improved=refine(r.search,h,t,m,move poses)?
+    let fitted=std.sys.Clock.now()
+    let result=assess(r.search,h,t,r.target,m,improved,0.035)?
+    let done=std.sys.Clock.now()
+    if result.is_empty() { fail Problem { message:"No in-bounds frames to time" } }
+    let best=result[0]
+    for row in result { if row.rank>best.rank { best=row } }
+    Timing { seed:"$seed",device:h.name(),preparation_ms:elapsed(start,ready),proposals_ms:elapsed(ready,proposed),
+        refinement_ms:elapsed(proposed,fitted),scoring_ms:elapsed(fitted,done),total_ms:elapsed(start,done),
+        frame:place(best.frame),estimated_iou:best.quality.full }
+}
+priv fn time_standard(s: Search,h: Engine,t: Target,o: Options,seed: i64)
+    -> Timing needs { CudaApi,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    let start=std.sys.Clock.now()
+    let m=h.model(s.basis,seed)?
+    defer m.close(h)
+    let ready=std.sys.Clock.now()
+    let passes: Vec<Pass> = []
+    let poses=proposals(s,h,m,o.fraction,o.beam,mut passes)?
+    if poses.is_empty() { fail Problem { message:"No compatible frames to time" } }
+    let proposed=std.sys.Clock.now()
+    let improved=refine(s,h,t,m,move poses)?
+    let fitted=std.sys.Clock.now()
+    let result=shortlist(s,h,t,m,improved,o.limit)?
+    let done=std.sys.Clock.now()
+    if result.is_empty() { fail Problem { message:"No in-bounds frames to time" } }
+    let best=result[0]
+    Timing { seed:"$seed",device:h.name(),preparation_ms:elapsed(start,ready),proposals_ms:elapsed(ready,proposed),
+        refinement_ms:elapsed(proposed,fitted),scoring_ms:elapsed(fitted,done),total_ms:elapsed(start,done),
+        frame:place(best.frame),estimated_iou:best.predicted_iou }
+}
+pub fn benchmark(args: [str]) needs { CudaApi,std.tasks.Tasks,std.sys.Clock,std.sys.Stdio,std.sys.Fs,std.sys.Env } fails { Problem } {
+    let rest: Vec<str> = []
+    let quick=false
+    let stages=false
+    let count=1u64
+    let i=0u64
+    while i<args.len() {
+        let arg=args[i]
+        i+=1
+        if arg=="--count" && i<args.len() { count=arg_u64(args[i])?; i+=1 }
+        else if arg=="--fast" { quick=true }
+        else if arg=="--stages" { quick=true; stages=true }
+        else { rest.push(arg.clone()) }
+    }
+    if count<1 || count>256 { fail Problem { message:"Choose 1–256 benchmark repeats" } }
+    let o=options(rest)?
+    let t=load_target(o.mask)?
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let results: Vec<Timing> = []
+    let before=std.sys.Clock.now()
+    let setup=0.0f64
+    if quick {
+        if !is_earth(t) { fail Problem { message:"The calibrated benchmark uses Earth" } }
+        if !rest.contains("--columns") { o.columns=[16] }
+        if o.columns.len()>2 { fail Problem { message:"The fast benchmark accepts one or two widths" } }
+        if !rest.contains("--beam") { o.beam=255 }
+        if !rest.contains("--fraction") { o.fraction=0.00056 }
+        let r=rapid(h,t)?
+        defer r.close(h)
+        if stages { split_costs(r,h,o,t,count)?; return }
+        setup=elapsed(before,std.sys.Clock.now())
+        for _k in 0u64..count {
+            let row=time_fast(mut r,h,t,o,o.seed)?
+            say(std.json.encode(row))
+            results.push(move row)
+        }
+    } else {
+        let s=prepare(h,t,o.grid,o.columns)?
+        defer s.close(h)
+        setup=elapsed(before,std.sys.Clock.now())
+        for _k in 0u64..count {
+            let row=time_standard(s,h,t,o,o.seed)?
+            say(std.json.encode(row))
+            results.push(move row)
+        }
+    }
+    let times=[r.total_ms for r in results]
+    let ranking=order(times)
+    let median=(times[ranking[count/2]]+times[ranking[(count-1)/2]])*0.5
+    say("Setup $setup ms   median $median ms   ${1000.0/median} searches/s")
+    if !o.out.is_empty() {
+        mkdir(o.out)?
+        write_text("${o.out}/timings.json",std.json.encode(results))?
+    }
+}

@@ -1,0 +1,156 @@
+namespace earthfinder;
+
+// Distinguish a cold continent from water likely to freeze. Ice is only an
+// estimate here. Exact counts come from the block names in a finished survey.
+pub struct PolarTarget {
+    pub width: u64
+    pub land: Vec<f32>
+    pub visible: Vec<f32>
+    pub wanted_visible: Vec<f32>
+    pub south: Vec<f32>
+    pub north: Vec<f32>
+    pub oceania: Vec<f32>
+    pub regions: Vec<Vec<f32>>
+    pub detail: Vec<f32>
+}
+priv fn section(mask: [u8],seen: [u8],width: u64) -> Vec<f32> {
+    let data=[if seen[i]!=0 && mask[i]!=0 { 1.0f32 } else { 0.0f32 } for i in 0u64..CELLS]
+    let result=resize(data,CANVAS,width)
+    normalize(mut result)
+    result
+}
+pub fn polar_target(t: Target,w: u64) -> PolarTarget needs { std.sys.Fs } fails { Problem } {
+    let geo=region_masks()?
+    let south=section(geo[2].mask,t.visible,w)
+    let north=section(geo[1].mask,t.visible,w)
+    let oceania=section(geo[0].mask,t.visible,w)
+    let visible=resize([p.to_f32() for p in t.visible],CANVAS,w)
+    let wanted_visible=resize([t.land[i]*t.visible[i].to_f32() for i in 0u64..CELLS],CANVAS,w)
+    let regions: Vec<Vec<f32>> = []
+    let scale=1048576.0f32/(w*w).to_f32()
+    for v in t.maps {
+        let data=resize(v,CANVAS,w)
+        for j in 0u64..data.len() { data[j]*=scale }
+        regions.push(move data)
+    }
+    let detail=resize(t.coast,CANVAS,w)
+    normalize(mut detail)
+    PolarTarget { width:w,land:resize(t.land,CANVAS,w),visible,wanted_visible,south,north,oceania,regions,detail }
+}
+
+@derive(Copy,std.Json)
+pub struct Footprints { pub south: f64,pub north: f64,pub australia: f64 }
+@derive(Copy,std.Json)
+pub struct Quality {
+    pub full: f64 = 0.0
+    pub visible: f64 = 0.0
+    pub smooth: f64 = 0.0
+    pub smooth_visible: f64 = 0.0
+    pub ice_area: f64 = 0.0
+    pub antarctic_ice: f64 = 0.0
+    pub greenland_ice: f64 = 0.0
+    pub antarctic_snow: f64 = 0.0
+    pub greenland_snow: f64 = 0.0
+    pub mean: f64 = 0.0
+    pub weakest: f64 = 0.0
+    pub australia: f64 = 0.0
+    pub detail: f64 = 0.0
+    pub footprints: Option<Footprints> = .None
+    pub shore: Option<Shore> = .None
+}
+@derive(Copy)
+pub struct Rated { pub frame: Frame,pub rank: f64,pub quality: Quality }
+pub fn Quality.south(q: Quality) -> f64 { q.antarctic_ice+0.5*q.antarctic_snow }
+pub fn Quality.north(q: Quality) -> f64 { q.greenland_ice+0.5*q.greenland_snow }
+pub fn Quality.shape(q: Quality) -> f64 {
+    let full=0.53*q.full+0.47*q.smooth
+    let visible=0.55*q.visible+0.45*q.smooth_visible
+    0.54*full+0.46*visible
+}
+pub fn Quality.balance(q: Quality) -> f64 {
+    0.12*q.mean+0.069*q.weakest.min(0.8).max(0.0)+0.022*q.australia.min(0.85).max(0.0)
+}
+pub fn Quality.score(q: Quality,ice_bonus: f64) -> f64 {
+    let cold=0.52*q.south()+0.23*q.north()+0.25*q.south().min(q.north())
+    q.shape()+0.37*q.balance()+ice_bonus*cold
+}
+
+pub fn polar_row(t: Target,p: PolarTarget,raw: [f32],temp: [f32],c: [f32]) -> Quality {
+    let q=Quality {}
+    let joint=[0.0f64;4]
+    let union=[0.0f64;4]
+    let dry=Vec.filled(raw.len(),0.0f32)
+    let cover=Footprints { south:0.0,north:0.0,australia:0.0 }
+    for i in 0u64..raw.len() {
+        let land=raw[i]>0.5
+        let ice=freezing(c[i],temp[i],raw[i])
+        let surface=if land { 1.0f32 } else { ice }
+        dry[i]=surface
+        cover.south+=(surface*p.south[i]).to_f64()
+        cover.north+=(surface*p.north[i]).to_f64()
+        cover.australia+=(surface*p.oceania[i]).to_f64()
+        let sign=2.0f32*raw[i]-1.0
+        let d=sign*0.011/(1.0-sign*sign).max(1.0e-7).sqrt()
+        let soft=if c[i]< -0.19 { 0.004f32 } else { 0.5f32+0.5*softsign(d,0.026*0.026) }
+        let smooth=soft+(1.0-soft)*ice
+        let values=[surface,surface,smooth,smooth]
+        for k in 0u64..4 {
+            let area=if k%2==0 { 1.0f32 } else { p.visible[i] }
+            let want=if k%2==0 { p.land[i] } else { p.wanted_visible[i] }
+            joint[k]+=(values[k]*want).to_f64()
+            union[k]+=(want+values[k]*(area-want)).to_f64()
+        }
+        if !land {
+            q.ice_area+=ice.to_f64()
+            q.antarctic_ice+=(ice*p.south[i]).to_f64()
+            q.greenland_ice+=(ice*p.north[i]).to_f64()
+        } else if temp[i]< -0.45 {
+            q.antarctic_snow+=p.south[i].to_f64()
+            q.greenland_snow+=p.north[i].to_f64()
+        }
+        q.detail+=(surface*p.detail[i]).to_f64()
+    }
+    q.footprints=.Some(cover)
+    q.ice_area/=raw.len().to_f64()
+    q.full=joint[0]/union[0]
+    q.visible=joint[1]/union[1]
+    q.smooth=joint[2]/union[2]
+    q.smooth_visible=joint[3]/union[3]
+    q.weakest=1.0
+    for j in 0u64..9 {
+        let r=t.regions[j]
+        let v=r.water.to_f64()/r.spots.len().to_f64()
+        for i in 0u64..raw.len() { v+=(dry[i]*p.regions[j][i]).to_f64() }
+        q.mean+=v.max(0.0).min(0.90)/9.0
+        if j<6 { q.weakest=q.weakest.min(v) }
+        if j==4 { q.australia=v }
+    }
+    q
+}
+pub struct ClimateSamples { pub base: Vec<f32>, pub temp: Vec<f32>, pub continentalness: Vec<f32> }
+pub fn climate_samples(s: Search,h: Engine,p: PolarTarget,m: Model,poses: [Pose])
+    -> ClimateSamples needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let a=images(s,h,m,poses,p.width,9,0.011,0.0,0)?
+    defer h.release(a)
+    let b=images(s,h,m,poses,p.width,0,0.0,0.0,2)?
+    defer h.release(b)
+    let d=images(s,h,m,poses,p.width,9,0.0,0.0,1)?
+    defer h.release(d)
+    ClimateSamples { base:h.download(a)?,temp:h.download(b)?,continentalness:h.download(d)? }
+}
+pub fn assess(s: Search,h: Engine,t: Target,p: PolarTarget,m: Model,poses: [Pose],bonus: f64)
+    -> Vec<Rated> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    if poses.is_empty() { return [] }
+    let r=climate_samples(s,h,p,m,poses)?
+    let out: Vec<Rated> = []
+    let size=p.width*p.width/2
+    for i in 0u64..poses.len() {
+        let v=poses[i]
+        let f=Frame { seed:m.world.seed,x:v.x.to_i64(),z:v.z.to_i64(),width:v.width.to_u64() }
+        if !f.valid() { continue }
+        let k=i*size
+        let q=polar_row(t,p,r.base[k..k+size],r.temp[k..k+size],r.continentalness[k..k+size])
+        out.push(Rated { frame:f,rank:q.score(bonus),quality:q })
+    }
+    out
+}

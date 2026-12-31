@@ -1,0 +1,197 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Stage {
+    pub width: u64
+    pub layers: u64
+    pub smoothing: f32
+    pub step: f32
+    pub keep: u64
+}
+pub fn stages() -> Vec<Stage> {
+    [
+        Stage { width:24, layers:5, smoothing:0.031, step:0.035, keep:320 },
+        Stage { width:32, layers:6, smoothing:0.026, step:0.019, keep:110 },
+        Stage { width:48, layers:7, smoothing:0.023, step:0.010, keep:60 },
+        Stage { width:72, layers:8, smoothing:0.021, step:0.006, keep:36 },
+        Stage { width:112, layers:9, smoothing:0.019, step:0.003, keep:28 },
+    ]
+}
+pub struct Search {
+    pub basis: Basis
+    pub table: Buffer
+    pub m: u64
+    pub filters: Vec<Filter>
+    pub stages: Vec<Stage>
+    pub fields: Vec<Fields>
+    pub climate: u64 = 0
+}
+pub fn Search.close(s: Search,h: Engine) needs { CudaApi } {
+    for f in s.filters { f.close(h) }
+    for field in s.fields { field.close(h) }
+    h.release(s.table)
+}
+pub fn prepare(h: Engine,t: Target,m: u64,columns: [u64]) -> Search needs { CudaApi,std.sys.Env,std.sys.Fs } fails { Problem } {
+    if columns.is_empty() { fail Problem { message: "Choose at least one filter width" } }
+    let basis = noise_basis()
+    let table=h.upload(depth_table()?)?
+    let s=Search { basis, table, m, filters:[], stages:stages(), fields:[] }
+    errdefer s.close(h)
+    for w in columns {
+        let grid=Grid { m, width:w }
+        s.filters.push(prepare_filter(h,t,grid)?)
+    }
+    for st in s.stages {
+        let field=measurements(t,h,st.width)?
+        s.fields.push(move field)
+    }
+    s.fields.push(measurements(t,h,160)?)
+    s
+}
+
+pub fn images(s: Search,h: Engine,m: Model,poses: [Pose],width: u64,layers: u64,smoothing: f32,
+    mix: f32,channel: u64) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let phases: Vec<f32> = Vec.with_capacity(121*poses.len())
+    for p in poses { m.world.phases(s.basis,p.x.to_f64(),p.z.to_f64(),p.width,mut phases) }
+    sample_field(h,m,s.table,phases,width,layers,smoothing,mix,channel)?
+}
+
+pub fn evaluate(s: Search,h: Engine,t: Target,m: Model,poses: [Pose],field: Fields,layers: u64,smoothing: f32,mix: f32)
+    -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let pictures=images(s,h,m,poses,field.width,layers,smoothing,mix,s.climate)?
+    defer h.release(pictures)
+    if s.climate>0 { return coast_grade(h,field,pictures)? }
+    grade(h,t,field,pictures)?
+}
+
+priv fn neighbors(p: Pose,step: f32,mut out: Vec<Pose>) {
+    let offsets: [f32;3] = [-1.0,0.0,1.0]
+    let dx=p.width*step
+    for x in offsets {
+        for z in offsets {
+            for w in offsets {
+                out.push(Pose { x:p.x+x*dx, z:p.z+z*dx, width:p.width+2.35*w*dx, score:p.score })
+            }
+        }
+    }
+}
+
+pub fn refine(s: Search,h: Engine,t: Target,m: Model,move start: Vec<Pose>)
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let poses=move start
+    for k in 0u64..s.stages.len() {
+        let step=s.stages[k]
+        let winners: Vec<Pose> = Vec.with_capacity(poses.len())
+        // Bound the GPU reduction scratch independently of the number of templates.
+        let batch=std.num.max(1u64,12000000/(27*step.width*step.width/2))
+        let cursor=0u64
+        while cursor<poses.len() {
+            let count=std.num.min(poses.len()-cursor,batch)
+            let variants: Vec<Pose> = Vec.with_capacity(count*27)
+            for j in cursor..(cursor+count) { neighbors(poses[j],step.step,mut variants) }
+            let scores=evaluate(s,h,t,m,variants,s.fields[k],step.layers,step.smoothing,0.14)?
+            for j in 0u64..count {
+                let best=j*27
+                for l in (j*27+1)..(j*27+27) { if scores[l]>scores[best] { best=l } }
+                let v=variants[best]
+                v.score=scores[best]
+                winners.push(v)
+            }
+            cursor+=count
+        }
+        poses=distinct(move winners,step.keep)
+    }
+    for j in 0u64..poses.len() {
+        let p=poses[j]
+        poses[j]=Pose { x:round_pixel(p.x.to_f64()).to_f32(),z:round_pixel(p.z.to_f64()).to_f32(),
+            width:(4*round_pixel(p.width.to_f64()/4.0)).to_f32(),score:p.score }
+    }
+    poses
+}
+
+@derive(Copy)
+pub struct Match {
+    pub frame: Frame
+    pub rank: f32
+    pub predicted_iou: f64
+    pub frozen_fraction: f64
+}
+pub fn Match.pose(v: Match) -> Pose {
+    Pose { x:v.frame.x.to_f32(),z:v.frame.z.to_f32(),width:v.frame.width.to_f32(),score:v.rank }
+}
+pub struct Found { pub passes: Vec<Pass>, pub matches: Vec<Match> }
+
+pub fn shortlist(s: Search,h: Engine,t: Target,m: Model,poses: [Pose],limit: u64)
+    -> Vec<Match> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    if poses.is_empty() { return [] }
+    let field=s.fields[s.stages.len()]
+    let scores=evaluate(s,h,t,m,poses,field,9,0.018,0.04)?
+    let masks=images(s,h,m,poses,160,9,0.02,0.0,0)?
+    defer h.release(masks)
+    let climates=images(s,h,m,poses,32,0,0.0,0.0,2)?
+    defer h.release(climates)
+    let dry=h.download(masks)?
+    let temps=h.download(climates)?
+    let ranked: Vec<Match> = []
+    for i in 0u64..poses.len() {
+        let p=poses[i]
+        let frame=Frame { seed:m.world.seed,x:p.x.to_i64(),z:p.z.to_i64(),width:p.width.to_u64() }
+        if !frame.valid() { continue }
+        let hit=0u64
+        let total=0u64
+        let frozen=0u64
+        for j in 0u64..12800 {
+            let land=dry[i*12800+j]>0.5
+            let target=field.land[j]>=0.5
+            if land && target { hit+=1 }
+            if land || target { total+=1 }
+        }
+        for j in 0u64..512 {
+            let index=i*12800+(j/32*5+2)*160+(j%32)*5+2
+            if dry[index]<=0.5 && temps[i*512+j]< -0.45 { frozen+=1 }
+        }
+        let ice=frozen.to_f64()/512.0
+        let iou=if total==0 { 0.0f64 } else { hit.to_f64()/total.to_f64() }
+        ranked.push(Match { frame,rank:scores[i]-0.6*ice.to_f32(),predicted_iou:iou,frozen_fraction:ice })
+    }
+    ranked.sort_by(|a: Match,b: Match| -> std.Ordering { descending(a.rank,b.rank) })
+    let result: Vec<Match> = []
+    for a in ranked {
+        let close=false
+        for b in result {
+            if (a.frame.x-b.frame.x).abs()+(a.frame.z-b.frame.z).abs()<300 { close=true; break }
+        }
+        if !close {
+            result.push(a)
+            if result.len()==limit { break }
+        }
+    }
+    result
+}
+
+pub fn proposals(s: Search,h: Engine,m: Model,fraction: f64,keep: u64,mut passes: Vec<Pass>) -> Vec<Pose>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let left=m.tile(h,s.m*337,0)?
+    defer h.release(left)
+    let right=m.tile(h,s.m*331,1)?
+    defer h.release(right)
+    let all_poses: Vec<Pose> = []
+    for f in s.filters {
+        let block=propose(h,m,s.table,left,right,f,fraction,keep)?
+        passes.push(block.pass)
+        for p in block.poses { all_poses.push(p) }
+    }
+    distinct(move all_poses,std.num.min(3*keep,2700u64))
+}
+pub fn search(s: Search,h: Engine,t: Target,m: Model,limit: u64,fraction: f64,keep: u64) -> Found
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    if !(fraction>=0.00001 && fraction<=0.002) || keep<1 || keep>1800 || limit<1 || limit>24 {
+        fail Problem { message: "Invalid patch fraction, refinement beam or match count" }
+    }
+    let passes: Vec<Pass> = []
+    let poses=proposals(s,h,m,fraction,keep,mut passes)?
+    if poses.is_empty() { return Found { passes,matches:[] } }
+    let improved=refine(s,h,t,m,move poses)?
+    let matches=shortlist(s,h,t,m,improved,limit)?
+    Found { passes,matches }
+}

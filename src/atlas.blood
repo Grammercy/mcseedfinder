@@ -1,0 +1,131 @@
+namespace earthfinder;
+
+@derive(std.Json)
+priv struct AtlasLabels { seed: str,target: str,meta: str,home: str,area: str,note: str }
+@derive(std.Json)
+priv struct AtlasMap {
+    key: str,labels: AtlasLabels,frame: Vec<i64>,landing: bool,names: Vec<str>,baseline: bool,bars: str
+}
+
+priv fn bar(id: str,label: str,score: f64) -> str fails { Problem } {
+    if score<0.0 || score>1.0 { fail Problem { message:"Invalid IoU in the map metrics" } }
+    let value=percent(score)
+    "<span>$label</span><div class=track><div class=bar id=$id style=\"width:$value\"></div></div><b>$value</b>"
+}
+priv fn atlas_entry(dir: str,item: Location,index: u64,base: Overlap) -> AtlasMap needs { std.sys.Fs } fails { Problem } {
+    let meta=json_file("$dir/metrics.json")?
+    let f=get_frame(meta)?
+    let has_save=std.sys.Fs.exists("$dir/spawn.json") ?? false
+    let high=std.num.max(220i64,get_int(meta,"height_max")?+18)
+    let start: Vec<i64> = if has_save { spawn_record(dir,f)?.spawn } else { [f.x,high,f.z] }
+    let frame: Vec<i64> = [f.width.to_i64(),f.height().to_i64(),f.west(),f.north(),start[0],start[1],start[2],high]
+    let version=get_text(meta,"version")?
+    let a=archive_read("$dir/surface.npz")?
+    let names=[n.replace("minecraft:","").replace("_"," ") for n in read_labels(a,"materials")?]
+    if names.is_empty() || names.len()>256 { fail Problem { message:"Bad probe palette in $dir" } }
+    let .Some(stats)=meta.get_view("scores") else { fail Problem { message:"Missing scores in $dir" } }
+    let .Some(full)=stats.get_view("full") else { fail Problem { message:"Missing full IoU in $dir" } }
+    let value=get_float(full,"iou")?
+    let bars=""
+    let note=""
+    let area="${f.width*f.height()} columns checked"
+    let earth=false
+    if stats.get_view("visible") is .Some(vis) {
+        if get_int(vis,"pixels")?!=base.pixels.to_i64() { fail Problem { message:"Visible coastline mask mismatch in $dir" } }
+        bars.push(bar("old","Reference mask",base.iou)?)
+        bars.push(bar("new","This location",get_float(vis,"iou")?)?)
+        area="${base.pixels} visible pixels"
+        note.push("Both scores exclude the gold coastline in the reference. The whole frame scores ${percent(value)}. ")
+        earth=true
+    } else { bars.push(bar("new","This location",value)?) }
+    note.push("Overlap is the land shared by both maps divided by all land on either map.")
+    let labels=AtlasLabels {
+        seed:"${f.seed}",target:"${item.label} outline",meta:"Java $version  ·  Default  ·  ${f.width} × ${f.height()} blocks",
+        home:if has_save { "Landing spot" } else { "Map center" },area,note
+    }
+    AtlasMap { key:"w$index",labels,frame,landing:has_save,names,baseline:earth,bars }
+}
+
+// Payloads are separate script data blocks so the first map can open before the
+// browser parses the remaining maps. Only numeric IDs and fixed layer names
+// enter the executable bindings. User labels stay in the escaped JSON model.
+priv fn safe_json(json: str) -> str {
+    json.replace("<",r"\u003c").replace(">",r"\u003e").replace("&",r"\u0026")
+}
+priv fn tabs(c: Collection) -> str {
+    if c.entries.len()==1 { return "" }
+    let buttons=""
+    for i in 0u64..c.entries.len() {
+        let label=c.entries[i].title.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
+        buttons.push("<button data-world=\"$i\">$label</button>")
+    }
+    buttons
+}
+priv fn payload(mut html: str,key: str,path: str,local: bool) needs { std.sys.Fs } fails { Problem } {
+    html.push("<script type=\"application/octet-stream\">")
+    if local {
+        let name=absolute(path)?.replace("%","%25").replace("<","%3C").replace(">","%3E").replace("#","%23").replace("?","%3F")
+        html.push("file://$name")
+    } else {
+        let mime=if path.ends_with(".webp") { "webp" } else { "png" }
+        html.push("data:image/$mime;base64,")
+        html.push(std.enc.base64_str(read_file(path)?,.Standard))
+    }
+    html.push("</script><script>payload(\"$key\")</script>\n")
+}
+
+priv fn emit_atlas(c: Collection,models: [AtlasMap],head: str,path: str,local: bool) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let html=head.clone()
+    let reference=false
+    for i in 0u64..models.len() {
+        let dir="${c.root}/${c.entries[i].key}"
+        let key=models[i].key.clone()
+        payload(mut html,"$key-terrain","$dir/terrain.png",local)?
+        payload(mut html,"$key-outline","$dir/outline.png",local)?
+        // Embed the probe in both modes. Reading cross-file pixels via Canvas is blocked on file URLs.
+        payload(mut html,"$key-probe","$dir/probe.png",false)?
+        if models[i].baseline && !reference {
+            payload(mut html,"reference",REFERENCE_MASK,local)?
+            reference=true
+        }
+        for name in ["coasts","materials","comparison"] {
+            let ext=if name=="materials" { "webp" } else { "png" }
+            payload(mut html,"$key-$name","$dir/$name.$ext",local)?
+        }
+    }
+    html.push("</html>\n")
+    std.sys.Fs.write_atomic(path,html) catch { _ => fail Problem { message:"Cannot save $path" } }
+    say("Saved ${models.len()} maps in $path   ${html.len()} bytes")
+}
+pub fn compile_viewer() needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { Problem } {
+    mkdir("build")?
+    let program=std.sys.Env.var("BLOOD") ?? "blood"
+    let _=execute(program,["build","earthfinder","--emit","cdylib","--target","wasm32-unknown-unknown","--opt","z","-o","build/viewport.wasm"],".",240)?
+}
+pub fn atlas(args: [str]) needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let c=collection(args,"atlas.html")?
+    let img=screenshot(REFERENCE_MASK)?
+    let base=overlap(reference_land(img),read_mask("data/earth.png")?,unobscured(img,-15),false)
+    let models: Vec<AtlasMap> = []
+    for i in 0u64..c.entries.len() {
+        let e=c.entries[i]
+        models.push(atlas_entry("${c.root}/${e.key}",e,i,base)?)
+    }
+    compile_viewer()?
+    let wasm=std.enc.base64_str(read_file("build/viewport.wasm")?,.Standard)
+    let body=read_text("assets/atlas.html")?.replace("__TITLE__","Minecraft Java $GAME · Coastlines").replace("__WASM__",wasm)
+    let head=body.replace("__MODEL__",safe_json(std.json.encode(models))).replace("__WORLDS__",tabs(c))
+    emit_atlas(c,models,head,c.out,false)?
+    if !c.preview.is_empty() { emit_atlas(c,models,head,c.preview,true)? }
+}
+test "atlas text cannot terminate script blocks" {
+    assert safe_json("</script>&") == r"\u003c/script\u003e\u0026"
+}
+test "atlas accepts collections and unique folder names" {
+    let c=collection(["runs","--improved"],"atlas.html")?
+    assert c.entries.len()==locations(true).len() && !c.entries.is_empty()
+    let keys: Set<str> = Set.new()
+    for world in c.entries { assert keys.insert(world.key.clone()) && !world.title.is_empty() }
+    assert (try collection(["runs","--entry","a=Best","--entry","a=Other"],"x")).is_err()
+    assert (try collection(["runs","--entry","../x=Unsafe"],"x")).is_err()
+}

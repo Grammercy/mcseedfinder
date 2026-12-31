@@ -1,0 +1,84 @@
+namespace earthfinder;
+
+// Per seed retain one top-ranked frame and a separate training example chosen
+// without any winter bonus. This avoids training a preference for ice into
+// subsequent searches. The observation format is shared with the original fit.
+pub struct Progress {
+    pub leaders: Vec<Rated>
+    pub examples: Vec<Option<Rated>>
+    pub limit: u64
+}
+pub fn progress(jobs: u64,limit: u64,training: bool) -> Progress {
+    let n=if training { jobs } else { 0u64 }
+    Progress { leaders:[],examples:Vec.filled(n,.None),limit }
+}
+priv fn raw_label(row: Rated) -> f64 { 0.53*row.quality.full+0.47*row.quality.smooth }
+pub fn Progress.record(mut p: Progress,index: u64,rows: [Rated]) {
+    if rows.is_empty() { return }
+    let winner=rows[0]
+    let example=rows[0]
+    for row in rows {
+        if row.rank>winner.rank { winner=row }
+        if raw_label(row)>raw_label(example) { example=row }
+    }
+    if !p.examples.is_empty() { p.examples[index]=.Some(example) }
+    let i=0u64
+    let end=p.leaders.len()
+    while i<end {
+        let mid=(i+end)/2
+        let other=p.leaders[mid]
+        if winner.rank>other.rank || (winner.rank==other.rank && winner.frame.seed<other.frame.seed) { end=mid }
+        else { i=mid+1 }
+    }
+    if i>=p.limit { return }
+    if p.leaders.len()<p.limit { p.leaders.push(winner) }
+    let j=p.leaders.len()-1
+    while j>i { p.leaders[j]=p.leaders[j-1]; j-=1 }
+    p.leaders[i]=winner
+}
+pub fn Progress.export(p: Progress,plan: [Job],dir: str) needs { std.sys.Fs } fails { Problem } {
+    if p.examples.is_empty() { return }
+    let data: Vec<f64> = Vec.with_capacity(p.examples.len()*22)
+    for i in 0u64..p.examples.len() {
+        let .Some(r)=p.examples[i] else { continue }
+        let f=r.frame
+        let q=r.quality
+        let job=plan[i]
+        let grid=job.plan()
+        // Column 9 is a legacy intermediate count and 20/21 are legacy
+        // per-frame diagnostics. The fit ignores all three. -1 means absent.
+        let row=[f.seed.to_f64(),(job.index/65536).to_f64(),(job.index%65536).to_f64(),job.axis.to_f64(),job.rank.to_f64(),
+            job.prior,grid.grid.to_f64(),grid.first.to_f64(),grid.last.to_f64(),-1.0,
+            f.x.to_f64(),f.z.to_f64(),f.width.to_f64(),q.full,q.smooth,q.ice_area,q.mean,q.weakest,q.australia,q.detail,-1.0,-1.0]
+        for v in row { data.push(v) }
+    }
+    if data.is_empty() { return }
+    let a=zip.Archive.new()
+    doubles_put(mut a,"data","${data.len()/22}, 22",data)?
+    let path="$dir/observations.npz"
+    std.sys.Fs.write_atomic(path,a.to_bytes()) catch { _ => fail Problem { message:"Cannot write $path" } }
+}
+
+test "leaderboard stays bounded and the training loop ignores the optional ice bonus" {
+    provide { std.sys.Host } {
+        let root=scratch("build/progress")?
+        defer discard(root)
+        let job=Job { seed:"3456",index:1172,axis:1,rank:1,prior:3.1,grid:15,columns:[16],mode:1,knob:2 }
+        let high=Rated { frame:Frame { seed:3456,x: -300,z:600,width:1120 },rank:0.61,quality:Quality { full:0.51,smooth:0.49,greenland_ice:0.99 } }
+        let best=high
+        best.rank=0.60
+        best.frame.x=90
+        best.quality.full=0.54
+        let p=progress(1,1,true)
+        p.record(0,[high,best])
+        p.export([job],root)?
+        let data: Vec<Observation> = []
+        read_examples("$root/observations.npz",mut data)?
+        assert data.len()==1 && data[0].seed==3456
+        assert (data[0].raw-(0.68*0.54+0.32*0.49)).abs()<1.0e-9
+        assert p.leaders.len()==1 && p.leaders[0].frame.x== -300
+        let plain=progress(3,2,false)
+        for j in 0u64..3 { best.rank=j.to_f64(); plain.record(j,[best]) }
+        assert plain.leaders.len()==2 && plain.leaders[0].rank==2.0 && plain.leaders[1].rank==1.0 && plain.examples.is_empty()
+    }
+}

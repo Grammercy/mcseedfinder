@@ -1,0 +1,9 @@
+namespace earthfinder;
+test "plan probabilities stay normalized and every grid retains exploration weight" {
+    let rows: Vec<Observation> = []
+    for i in 0u64..200 { rows.push(example(i.to_i64(),plans()[0],0.555,0.55,0.0,0.82,0.65,0.75,0.16)) }
+    let v=plan_odds(rows)
+    assert v.len()==20 && (mean64(v)*20.0-1.0).abs()<1.0e-12
+    assert v[0]>v[5]
+    for p in v { assert p>=0.29/20.0 }
+}

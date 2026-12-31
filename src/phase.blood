@@ -1,0 +1,48 @@
+namespace earthfinder;
+
+pub const BORDER: i64 = 29999984;
+pub const PERIOD: f64 = 524288.0;
+pub const GAME: str = "26.4.1";
+
+pub struct Problem { pub message: str }
+
+@derive(Copy)
+pub struct Frame {
+    pub seed: i64
+    pub x: i64
+    pub z: i64
+    pub width: u64
+}
+
+pub fn Frame.height(f: Frame) -> u64 { f.width / 2 }
+pub fn Frame.west(f: Frame) -> i64 { f.x - (f.width / 2).to_i64() }
+pub fn Frame.north(f: Frame) -> i64 { f.z - (f.width / 4).to_i64() }
+pub fn Frame.valid(f: Frame) -> bool {
+    if f.width == 0 || f.width % 4 != 0 || f.width > 59999968 { return false }
+    let hx = BORDER - (f.width / 2).to_i64()
+    let hz = BORDER - (f.width / 4).to_i64()
+    f.x >= -hx && f.x <= hx && f.z >= -hz && f.z <= hz
+}
+
+@derive(Copy)
+pub struct Grid { pub m: u64, pub width: u64 }
+
+pub fn Grid.rows(g: Grid) -> u64 { g.width / 2 }
+pub fn Grid.pitch(g: Grid) -> f64 { PERIOD / (337 * g.m).to_f64() }
+pub fn Grid.span(g: Grid) -> f64 { g.pitch() * g.width.to_f64() }
+pub fn Grid.valid(g: Grid) -> bool {
+    g.m >= 5 && g.m <= 24 && g.width >= 8 && g.width <= 32 && g.width % 2 == 0
+}
+
+// CRT lift for phase indices in [0,337*m) and [0,331*m) with equal residues modulo m.
+pub fn lift(a: u64, b: u64, m: u64) -> i64 {
+    let n = m.to_i64()
+    let k = (b.to_i64() - a.to_i64()) / n
+    let t = ((k * -55) % 331 + 331) % 331
+    let cycle = 337 * 331 * n
+    (a.to_i64() + 337 * n * t + cycle / 2) % cycle - cycle / 2
+}
+pub fn Grid.center(g: Grid, a: u64, b: u64, cells: u64) -> f64 {
+    let p = lift(a,b,g.m)
+    (p.to_f64() - (cells / 2).to_f64() + (cells - 1).to_f64() * 0.5) * g.pitch()
+}

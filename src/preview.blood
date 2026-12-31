@@ -1,0 +1,123 @@
+namespace earthfinder;
+
+pub const OCEAN: u32 = 0x133951;
+pub const LAND: u32 = 0x95ccab;
+pub const MISSED: u32 = 0xffd27d;
+pub const EXCESS: u32 = 0xdc7c64;
+
+pub fn blank(width: u64) -> image.Image {
+    image.Image { w:width.to_u32(),h:(width/2).to_u32(),pixels:Vec.filled(2*width*width,0u8) }
+}
+pub fn paint(mut pixels: [u8],i: u64,rgb: u32,alpha: u8) {
+    pixels[4*i]=((rgb>>16)&255).to_u8()
+    pixels[4*i+1]=((rgb>>8)&255).to_u8()
+    pixels[4*i+2]=(rgb&255).to_u8()
+    pixels[4*i+3]=alpha
+}
+pub fn palette(land: [u8],width: u64) -> image.Image {
+    let map=blank(width)
+    for i in 0u64..land.len() { paint(mut map.pixels,i,if land[i]==255 { LAND } else { OCEAN },255) }
+    map
+}
+pub fn composite(mut base: image.Image,curve: image.Image) {
+    for i in 0u64..(base.pixels.len()/4) {
+        let a=curve.pixels[4*i+3].to_u32()
+        if a==0 { continue }
+        for k in 4*i..(4*i+3) {
+            base.pixels[k]=((base.pixels[k].to_u32()*(255-a)+curve.pixels[k].to_u32()*a+127)/255).to_u8()
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Point2 { x: f32,z: f32 }
+// For each marching-squares segment record the closest distance to every pixel
+// in its stroke. Shared endpoints then have identical coverage from either side.
+priv fn stroke(mut dst: [f32],w: u64,a: Point2,b: Point2,pad: f32) {
+    let i0=(a.x.min(b.x)-pad).max(0.0).to_u64()
+    let j0=(a.z.min(b.z)-pad).max(0.0).to_u64()
+    let i1=std.num.min(w,(a.x.max(b.x)+pad).to_u64()+1)
+    let j1=std.num.min(w/2,(a.z.max(b.z)+pad).to_u64()+1)
+    let dx=b.x-a.x
+    let dz=b.z-a.z
+    let inv=1.0f32/(dx*dx+dz*dz).max(0.0000001)
+    for j in j0..j1 {
+        for i in i0..i1 {
+            let xx=i.to_f32()+0.5-a.x
+            let zz=j.to_f32()+0.5-a.z
+            let t=((xx*dx+zz*dz)*inv).max(0.0).min(1.0)
+            let x=xx-t*dx
+            let z=zz-t*dz
+            let p=j*w+i
+            dst[p]=dst[p].min(x*x+z*z)
+        }
+    }
+}
+priv fn cut(a: f32,b: f32) -> f32 { (0.5-a)/(b-a) }
+pub fn outline(mask: [f32],w: u64) -> image.Image {
+    let unit=w.to_f32()/1024.0
+    let dark=(1.70f32*unit).max(0.74)
+    let light=(1.075f32*unit).max(0.46)
+    let pad=dark+1.0
+    let d=Vec.filled(w*w/2,pad*pad)
+    for j in 0u64..511 {
+        for i in 0u64..1023 {
+            let p=j*CANVAS+i
+            let a=mask[p]
+            let b=mask[p+1]
+            let c=mask[p+1025]
+            let e=mask[p+1024]
+            let top=(a>=0.5)!=(b>=0.5)
+            let right=(b>=0.5)!=(c>=0.5)
+            let bottom=(e>=0.5)!=(c>=0.5)
+            let left=(a>=0.5)!=(e>=0.5)
+            if !top && !right && !bottom && !left { continue }
+            let x=(i.to_f32()+0.5)*unit
+            let z=(j.to_f32()+0.5)*unit
+            let pt=[Point2 { x,z };4]
+            let k=0u64
+            if top { pt[k]=Point2 { x:x+unit*cut(a,b),z }; k+=1 }
+            if right { pt[k]=Point2 { x:x+unit,z:z+unit*cut(b,c) }; k+=1 }
+            if bottom { pt[k]=Point2 { x:x+unit*cut(e,c),z:z+unit }; k+=1 }
+            if left { pt[k]=Point2 { x,z:z+unit*cut(a,e) }; k+=1 }
+            if k==4 && ((a+b+c+e>=2.0)!=(a>=0.5)) {
+                stroke(mut d,w,pt[0],pt[3],pad)
+                stroke(mut d,w,pt[1],pt[2],pad)
+            } else {
+                stroke(mut d,w,pt[0],pt[1],pad)
+                if k==4 { stroke(mut d,w,pt[2],pt[3],pad) }
+            }
+        }
+    }
+    let dst=blank(w)
+    for p in 0u64..d.len() {
+        if d[p]>=pad*pad { continue }
+        let dist=d[p].sqrt()
+        let gold=(light+0.5-dist).max(0.0).min(1.0)
+        let rim=(dark+0.5-dist).max(0.0).min(1.0)*(1.0-gold)*(2.0/3.0)
+        let alpha=gold+rim
+        if alpha<=0.0 { continue }
+        let g=gold/alpha
+        dst.pixels[4*p]=(36.0f32+219.0*g).round().to_u8()
+        dst.pixels[4*p+1]=(54.0f32+168.0*g).round().to_u8()
+        dst.pixels[4*p+2]=(58.0f32+93.0*g).round().to_u8()
+        dst.pixels[4*p+3]=(255.0f32*alpha).round().to_u8()
+    }
+    dst
+}
+pub fn estimates(s: Search,h: Engine,m: Model,t: Target,found: Found,out: str)
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs } fails { Problem } {
+    let poses=[v.pose() for v in found.matches]
+    let curve=outline(t.land,512)
+    let buf=images(s,h,m,poses,512,9,0.02,0.0,0)?
+    defer h.release(buf)
+    let data=h.download(buf)?
+    for i in 0u64..poses.len() {
+        let map=blank(512)
+        for j in 0u64..131072 {
+            paint(mut map.pixels,j,if data[i*131072+j]>0.5 { LAND } else { OCEAN },255)
+        }
+        composite(mut map,curve)
+        save_png("$out/estimate-${i+1}.png",map)?
+    }
+}

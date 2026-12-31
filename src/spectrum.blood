@@ -1,0 +1,175 @@
+namespace earthfinder;
+
+// A W × W/2 real survey fits in an N × N complex grid for 2N >= W.
+// Pack even columns in the real lane, odd columns in the imaginary lane.
+// Only valid translations are read, so circular wrap never enters the answer.
+@derive(Copy)
+pub struct Cx { pub re: f64 = 0.0, pub im: f64 = 0.0 }
+priv fn Cx.mul(a: Cx,b: Cx) -> Cx { Cx { re:a.re*b.re-a.im*b.im,im:a.re*b.im+a.im*b.re } }
+priv fn Cx.conj(a: Cx) -> Cx { Cx { re:a.re,im: -a.im } }
+priv fn Cx.add(a: Cx,b: Cx) -> Cx { Cx { re:a.re+b.re,im:a.im+b.im } }
+priv fn Cx.sub(a: Cx,b: Cx) -> Cx { Cx { re:a.re-b.re,im:a.im-b.im } }
+
+pub struct Spectrum {
+    pub n: u64
+    pub threads: u64
+    priv roots: Vec<Cx>
+    priv order: Vec<u64>
+    priv threes: u64
+}
+pub fn spectrum(width: u64,threads: u64) -> Spectrum {
+    let n=2u64
+    while 2*n<width { n*=2 }
+    let threes=0u64
+    let p=3u64
+    let j=1u64
+    while p<n {
+        let m=p
+        while 2*m<width { m*=2 }
+        if m<n { n=m; threes=j }
+        p*=3
+        j+=1
+    }
+    let roots: Vec<Cx> = Vec.with_capacity(n)
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        let angle= -6.283185307179586f64*i.to_f64()/n.to_f64()
+        roots.push(Cx { re:angle.cos(),im:angle.sin() })
+        let x=i
+        let r=0u64
+        let m=n
+        let t=threes
+        while m>1 {
+            let radix=if t==0 { 2u64 } else { t-=1; 3u64 }
+            m/=radix
+            r+=x%radix*m
+            x/=radix
+        }
+        order.push(r)
+    }
+    Spectrum { n,threads,roots,order,threes }
+}
+
+// Decimation in time. Input is already permuted by the preceding transpose.
+@overflow(wrap)
+priv fn fft(s: Spectrum,mut row: [Cx]) {
+    let n=s.n
+    let span=1u64
+    for stage in 0u64..s.threes {
+        let step=n/(span*3)
+        let base=0u64
+        while base<n {
+            for k in 0u64..span {
+                let i=base+k
+                let a=row[i]
+                let b=row[i+span].mul(s.roots[step*k])
+                let c=row[i+span*2].mul(s.roots[step*k*2])
+                let v=b.add(c)
+                let u=b.sub(c)
+                let side=Cx { re:a.re-0.5*v.re,im:a.im-0.5*v.im }
+                let angle=Cx { re:u.im*0.8660254037844386,im: -u.re*0.8660254037844386 }
+                row[i]=a.add(v)
+                row[i+span]=side.add(angle)
+                row[i+span*2]=side.sub(angle)
+            }
+            base+=span*3
+        }
+        span*=3
+    }
+    while span<n {
+        let step=n/(span*2)
+        let base=0u64
+        while base<n {
+            for k in 0u64..span {
+                let i=base+k
+                let a=row[i]
+                let b=row[i+span].mul(s.roots[step*k])
+                row[i]=a.add(b)
+                row[i+span]=a.sub(b)
+            }
+            base+=span*2
+        }
+        span*=2
+    }
+}
+
+// Every pass writes independent contiguous rows. Blocks of adjacent columns
+// from the previous pass are read together to avoid a cache miss per sample.
+@overflow(wrap)
+priv fn columns(s: Spectrum,src: [Cx],src_rows: u64,dst_rows: u64,conjugate: bool)
+    -> Vec<Cx> needs { std.tasks.Tasks } {
+    let n=s.n
+    let out=Vec.filled(dst_rows*n,Cx {})
+    let chunk=std.num.max(1u64,(dst_rows+s.threads-1)/s.threads)
+    std.tasks.par_for_chunks_mut(mut out,chunk*n,|part: u64,mut dst: [Cx]| -> () {
+        let row=0u64
+        let rows=dst.len()/n
+        while row<rows {
+            let end=std.num.min(row+16,rows)
+            for j in 0u64..n {
+                let y=s.order[j]
+                if y>=src_rows { continue }
+                let pos=y*n+part*chunk
+                for i in row..end {
+                    let v=src[pos+i]
+                    dst[i*n+j]=if conjugate { v.conj() } else { v }
+                }
+            }
+            for i in row..end { fft(s,mut dst[i*n..(i+1)*n]) }
+            row=end
+        }
+    })
+    out
+}
+pub fn transform(s: Spectrum,pixels: [f32],width: u64) -> Vec<Cx> needs { std.tasks.Tasks } {
+    let n=s.n
+    let rows=width/2
+    let out=Vec.filled(rows*n,Cx {})
+    let chunk=(rows+s.threads-1)/s.threads
+    std.tasks.par_for_chunks_mut(mut out,chunk*n,|part: u64,mut dst: [Cx]| -> () {
+        for row in 0u64..(dst.len()/n) {
+            let base=(part*chunk+row)*width
+            for k in 0u64..n {
+                let x=s.order[k]*2
+                if x<width { dst[row*n+k]=Cx { re:pixels[base+x].to_f64(),im:pixels[base+x+1].to_f64() } }
+            }
+            fft(s,mut dst[row*n..(row+1)*n])
+        }
+    })
+    columns(s,out,rows,n,false)
+}
+
+priv fn separate_even(a: Cx,b: Cx) -> Cx { Cx { re:(a.re+b.re)*0.5,im:(a.im-b.im)*0.5 } }
+priv fn separate_odd(a: Cx,b: Cx) -> Cx { Cx { re:(a.im+b.im)*0.5,im:(b.re-a.re)*0.5 } }
+
+@overflow(wrap)
+pub fn correlate(s: Spectrum,source: [Cx],template: [Cx],rows: u64) -> Vec<Cx> needs { std.tasks.Tasks } {
+    let n=s.n
+    let out=Vec.filled(n*n,Cx {})
+    let chunk=(n+s.threads-1)/s.threads
+    std.tasks.par_for_chunks_mut(mut out,chunk*n,|part: u64,mut dst: [Cx]| -> () {
+        for row in 0u64..(dst.len()/n) {
+            let k=part*chunk+row
+            let shift=s.roots[k].conj()
+            let reverse=(n-k)%n*n
+            for j in 0u64..n {
+                let i=k*n+s.order[j]
+                let r=reverse+(n-s.order[j])%n
+                let even=separate_even(source[i],source[r])
+                let odd=separate_odd(source[i],source[r])
+                let a=separate_even(template[i],template[r]).conj()
+                let b=separate_odd(template[i],template[r]).conj()
+                // At odd offsets the target's odd columns meet the next even sample.
+                let e=even.mul(a).add(odd.mul(b))
+                let o=odd.mul(a).add(even.mul(b).mul(shift))
+                dst[row*n+j]=Cx { re:e.re-o.im,im: -e.im-o.re }
+            }
+            fft(s,mut dst[row*n..(row+1)*n])
+        }
+    })
+    columns(s,out,n,rows,false)
+}
+pub fn joint(cross: [Cx],n: u64,x: u64,z: u64) -> f64 {
+    let p=cross[z*n+x/2]
+    (if x%2==0 { p.re } else { -p.im })/(n*n).to_f64()
+}

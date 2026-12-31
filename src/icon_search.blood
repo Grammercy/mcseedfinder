@@ -1,0 +1,203 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct IconWindow { pub x: u64,pub z: u64,pub width: u64,pub index: u64 }
+pub struct IconSearch { pub windows: Vec<IconWindow>,pub patches: Vec<Vec<Patch>> }
+
+pub fn icon_windows() -> IconSearch {
+    let windows: Vec<IconWindow> = []
+    let patches: Vec<Vec<Patch>> = []
+    for w in [56u64,52,60,48,64] {
+        let x=(PREVIEW_W-w)/2
+        let z=(PREVIEW_H-w/2)/2
+        for dz in [z,z-2,z+2] {
+            if w==64 {
+                windows.push(IconWindow { x:0,z:dz,width:w,index:patches.len() })
+            } else {
+                for dx in [x,x-2,x+2] { windows.push(IconWindow { x:dx,z:dz,width:w,index:patches.len() }) }
+            }
+        }
+        patches.push(landmark_patches(w,PREVIEW_W+1))
+    }
+    IconSearch { windows,patches }
+}
+pub fn IconWindow.location(window: IconWindow,source: Frame) -> Frame {
+    let step=source.width.to_f64()/PREVIEW_INNER.to_f64()
+    let w=window.width
+    Frame { seed:source.seed,x:source.x+round_pixel(((window.x+w/2).to_i64()-32).to_f64()*step),
+        z:source.z+round_pixel(((window.z+w/4).to_i64()-20).to_f64()*step),
+        width:4*round_pixel(w.to_f64()*step*0.25).to_u64() }
+}
+@derive(Copy)
+pub struct IconPick { pub frame: Frame,pub marks: Landmarks,pub score: f32 }
+@derive(std.Json)
+pub struct IconRecord { pub frame: Place,pub marks: Landmarks,pub score: f32 }
+pub fn IconSearch.best(search: IconSearch,frame: Frame,mask: [u8],mut sums: [u32],bank: [Rays],words: [u64],blend: f32) -> IconPick {
+    landmark_sums(mut sums,mask,PREVIEW_W)
+    let first=search.windows[0]
+    let initial=distinguish(search.patches[0],sums,first.z*(PREVIEW_W+1)+first.x)
+    let start=screened(bank,words,first.width,first.x,first.z,initial.score,blend)
+    let best=IconPick { frame,marks:initial,score:start }
+    for i in 1u64..search.windows.len() {
+        let q=search.windows[i]
+        let v=distinguish(search.patches[q.index],sums,q.z*(PREVIEW_W+1)+q.x)
+        let value=screened(bank,words,q.width,q.x,q.z,v.score,blend)
+        if value>best.score {
+            let f=q.location(frame)
+            if f.valid() && f.width<=4096 { best=IconPick { frame:f,marks:v,score:value } }
+        }
+    }
+    best
+}
+
+priv fn sort_icons(mut best: Vec<IconPick>,limit: u64) {
+    best.sort_by(|a: IconPick,b: IconPick| -> std.Ordering {
+        if a.score>b.score { .Less } else if a.score<b.score { .Greater }
+        else { std.Ord.cmp(a.frame.seed,b.frame.seed) }
+    })
+    let seen: Set<i64> = Set.new()
+    let j=0u64
+    for i in 0u64..best.len() {
+        if seen.insert(best[i].frame.seed) {
+            if j!=i { best[j]=best[i] }
+            j+=1
+            if j==limit { break }
+        }
+    }
+    best.truncate(j)
+}
+
+pub fn top_icons(paths: [str],limit: u64,walls: bool,bank: [Rays],blend: f32) -> Vec<IconPick>
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { Problem } {
+    let search=icon_windows()
+    let table=aligned_patches()
+    let mode=if walls { "complete map grids" } else { "${search.windows.len()} crops each" }
+    let best: Vec<IconPick> = []
+    let floor=0.0f32
+    let sums=Vec.filled((PREVIEW_W+1)*(PREVIEW_H+1),0u32)
+    let words=[0u64;40]
+    let total=0u64
+    let start=std.sys.Clock.now()
+    for dir in paths {
+        let files=npz_names(dir,"batch")?
+        for file in files {
+            let rows=open_sketches("$dir/$file")?
+            total+=rows.frames.len()
+            for i in 0u64..rows.frames.len() {
+                let base=i*PREVIEW_CELLS
+                let pixels=rows.colors[base..base+PREVIEW_CELLS]
+                if !bank.is_empty() { sketch_words(pixels,mut words) }
+                let item: Option<IconPick> = if walls {
+                    best_wall(table,rows.frames[i],pixels,mut sums,bank,words,blend)
+                } else {
+                    .Some(search.best(rows.frames[i],pixels,mut sums,bank,words,blend))
+                }
+                let .Some(pick)=item else { continue }
+                if pick.score<floor || pick.frame.width>4096 { continue }
+                best.push(pick)
+                if best.len()>=limit*2 {
+                    sort_icons(mut best,limit)
+                    if best.len()==limit { floor=best[limit-1].score }
+                }
+            }
+        }
+        say("$total locations at $mode in ${elapsed(start,std.sys.Clock.now())} ms")
+    }
+    sort_icons(mut best,limit)
+    if best.is_empty() { fail Problem { message:"No preview frames in the selected caches" } }
+    best
+}
+
+// Contact sheets are internal screening aids. Only the map-wall command
+// produces colors from Minecraft map items.
+pub fn contact_sheet(mask: [u8],w: u64,count: u64,columns: u64) -> image.Image {
+    let cell=w*w/2
+    let rw=(w+3)*columns
+    let rh=(w/2+3)*((count+columns-1)/columns)
+    let img=image.Image { w:rw.to_u32(),h:rh.to_u32(),pixels:Vec.filled(rw*rh*4,0u8) }
+    for n in 0u64..count {
+        let corner=n%columns*(w+3)+n/columns*(w/2+3)*rw
+        for j in 0u64..cell {
+            let at=corner+j%w+j/w*rw
+            paint(mut img.pixels,at,if mask[n*cell+j]>=128 { LAND } else { OCEAN },255)
+        }
+    }
+    img
+}
+pub fn icon_sheets(o: Options,chosen: [IconPick],sheets: u64)
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let table=h.upload(depth_table()?)?
+    defer h.release(table)
+    let b=noise_basis()
+    for index in 0u64..sheets {
+        let first=index*30
+        let end=std.num.min(first+30,chosen.len())
+        if first>=end { break }
+        let rows=[chosen[i].frame for i in first..end]
+        let v=sketches(h,b,table,rows,200,100,200)?
+        let mask=[if t>=0.5 { 255u8 } else { 0u8 } for t in v]
+        save_png("${o.out}/estimates-${index+1}.png",contact_sheet(mask,200,rows.len(),5))?
+    }
+}
+pub fn recognize(args: [str])
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.sys.Process } fails { Problem } {
+    let dirs: Vec<str> = []
+    let rest: Vec<str> = []
+    let limit=1024u64
+    let sheets=2u64
+    let probe=0u64
+    let stride=16u64
+    let walls=false
+    let detail=false
+    let span=0u64
+    let blend=0.25f32
+    let i=0u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        if !key.starts_with("--") { dirs.push(key.clone()); continue }
+        if key=="--wall" { walls=true; continue }
+        if key=="--detail" { detail=true; continue }
+        let value=next_arg(args,mut i)?
+        if key=="--keep" { limit=arg_u64(value)? }
+        else if key=="--mask" { rest.push(value) }
+        else if key=="--rays" { span=arg_u64(value)? }
+        else if key=="--landmarks" { blend=arg_u64(value)?.to_f32()/100.0 }
+        else if key=="--sheets" { sheets=arg_u64(value)? }
+        else if key=="--probe" { probe=arg_u64(value)? }
+        else if key=="--stride" { stride=arg_u64(value)? }
+        else { rest.push(key.clone()); rest.push(move value) }
+    }
+    let o=options(rest)?
+    if dirs.is_empty() || o.out.is_empty() || limit<1 || limit>65536 || sheets>128 || stride<4 || stride>32 || stride%4!=0 || probe>limit {
+        fail Problem { message:"Use recognize CACHE ... --out DIR [--keep N --sheets N --probe N --stride 12]" }
+    }
+    if span>4 || blend>1.0 { fail Problem { message:"Use --rays 1..4 and --landmarks 0..100" } }
+    let saved=dirs.len()==1 && dirs[0].ends_with(".json")
+    if saved && span>0 { fail Problem { message:"A new outline comparison needs preview caches" } }
+    if !saved && !o.mask.is_empty() && span==0 { span=2 }
+    let bank=if span>0 { ray_bank(load_target(o.mask)?,span) } else { [] }
+    if !o.mask.is_empty() { blend=0.0 }
+    mkdir(o.out)?
+    let best=if saved { read_icons(dirs[0],limit)? } else { top_icons(dirs,limit,walls,bank,blend)? }
+    if span>0 {
+        let list=[IconRecord { frame:place(p.frame),marks:p.marks,score:p.score } for p in best]
+        atomic_text("${o.out}/traces.json",std.json.encode(list))?
+    }
+    if walls {
+        for p in best {
+            if !aligned_wall(p.frame) { fail Problem { message:"The selected frame for ${p.frame.seed} is not a complete 2:1 wall" } }
+        }
+    }
+    if detail { best=detailed_icons(o,best)? }
+    let list=[IconRecord { frame:place(p.frame),marks:p.marks,score:p.score } for p in best]
+    atomic_text("${o.out}/recognition.json",std.json.encode(list))?
+    say("${best.len()} distinct seeds, leading preview ${best[0].frame.seed} at ${best[0].score}")
+    if sheets>0 { icon_sheets(o,best,sheets)? }
+    if probe>0 {
+        let frames=[best[k].frame for k in 0u64..std.num.min(probe,best.len())]
+        let _=sample_probes(frames,load_target(o.mask)?,o.out,o.threads,stride,walls,sheets)?
+    }
+}

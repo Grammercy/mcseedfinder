@@ -1,0 +1,26 @@
+namespace earthfinder;
+test "learned selector features, fitted gains and deterministic diversity" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let t=Target.earth()?
+        let gradient=signals(t)?
+        let sig=signature(noise_basis(),42)
+        let x=Vec.filled(59,0.0f64)
+        predictors(sig,gradient,mut x)
+        assert (x[0]-0.668051081).abs()<1.0e-8 && (x[26]-0.177918904).abs()<1.0e-8
+        assert (x[52]+4.34777786).abs()<0.00002 && (x[58]-0.0133399852).abs()<1.0e-8
+        let m=selector(SELECTOR)?
+        m.normalize(mut x)
+        let h=effects(x,m.beta,6)
+        assert (h[0][0]+0.60985236).abs()<0.00002 && (h[4][0]+0.17921420).abs()<0.00002
+        let sigs=bank(noise_basis(),5100*65536,256,false,3)
+        assert sigs[0].seed==43336864916794
+        let scores=profile(sigs,gradient,m,5100*65536,3)?
+        let a=across(scores,36,[])
+        let b=across(profile(sigs,gradient,m,5100*65536,1)?,36,[])
+        assert a.len()==36 && b.len()==36
+        for j in 0u64..a.len() {
+            assert a[j].index==b[j].index
+            for k in 0u64..j { assert a[j].index!=a[k].index }
+        }
+    }
+}

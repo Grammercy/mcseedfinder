@@ -1,0 +1,78 @@
+namespace earthfinder;
+
+pub struct Location { pub key: str, pub title: str, pub label: str = "Earth" }
+pub fn locations(improved: bool) -> Vec<Location> {
+    if improved {
+        return [
+            Location { key:"50227046684605",title:"Best shape" },
+            Location { key:"8316642498411",title:"Top score" },
+            Location { key:"55071342910570",title:"All regions" },
+            Location { key:"18858342965405",title:"Island Australia" },
+            Location { key:"20618520708832",title:"Greenland ice" },
+            Location { key:"48643617206337",title:"Open oceans" },
+            Location { key:"83564064958781",title:"South America" },
+            Location { key:"74119147326144",title:"Wide straits" }
+        ]
+    }
+    [
+        Location { key:"australia",title:"Australia" },
+        Location { key:"balanced",title:"Continents" },
+        Location { key:"island",title:"Eurasia" },
+        Location { key:"americas",title:"Americas" },
+        Location { key:"earth",title:"Best overlap" },
+        Location { key:"fixed",title:"Earth on 42" },
+        Location { key:"heart",title:"Heart",label:"Heart" },
+        Location { key:"ring",title:"Ring",label:"Ring" }
+    ]
+}
+pub struct Collection {
+    pub root: str, pub out: str, pub historical: bool = false, pub preview: str = "", pub entries: Vec<Location> = []
+}
+pub fn collection(args: [str],name: str) -> Collection fails { Problem } {
+    if args.is_empty() || args[0].starts_with("--") {
+        fail Problem { message:"Give a survey directory, optionally followed by --collection, --improved or --entry SUBDIR=TITLE" }
+    }
+    let root=args[0].clone()
+    let state=Collection { root:root.clone(),out:"$root/$name" }
+    let label="Earth"
+    let index=1u64
+    let group=false
+    while index<args.len() {
+        let key=args[index].clone()
+        index+=1
+        if key=="--improved" || key=="--collection" {
+            if !state.entries.is_empty() { fail Problem { message:"Choose just one collection" } }
+            state.entries=locations(key=="--improved")
+            state.historical=key=="--collection"
+            group=true
+            continue
+        }
+        if index>=args.len() { fail Problem { message:"Missing value after $key" } }
+        let v=args[index].clone()
+        index+=1
+        if key=="--out" { state.out=v }
+        else if key=="--local" { state.preview=v }
+        else if key=="--label" { label=v }
+        else if key=="--entry" && !group {
+            let parts=v.split("=")
+            if parts.len()!=2 || parts[0].is_empty() || parts[0]==".." || parts[0].contains("/") || parts[1].trim().is_empty() {
+                fail Problem { message:"Use --entry SUBDIR=TITLE" }
+            }
+            for item in state.entries {
+                if item.key==parts[0] || item.title==parts[1] { fail Problem { message:"Repeated map or title in $v" } }
+            }
+            state.entries.push(Location { key:parts[0].clone(),title:parts[1].clone(),label:label.clone() })
+        } else { fail Problem { message:"Unknown or conflicting map option $key" } }
+    }
+    if state.entries.is_empty() { state.entries.push(Location { key:".",title:label.clone(),label }) }
+    state
+}
+pub fn spawn_record(dir: str,f: Frame) -> Spawn needs { std.sys.Fs } fails { Problem } {
+    let text=read_text("$dir/spawn.json")?
+    let record=std.json.decode<Spawn>(text) catch { _ => fail Problem { message:"Bad spawn.json in $dir" } }
+    if record.seed!="${f.seed}" || record.spawn.len()!=3 || record.spawn[0]<f.west() || record.spawn[0]>=f.west()+f.width.to_i64() ||
+       record.spawn[2]<f.north() || record.spawn[2]>=f.north()+f.height().to_i64() {
+        fail Problem { message:"Save does not match the map in $dir" }
+    }
+    record
+}

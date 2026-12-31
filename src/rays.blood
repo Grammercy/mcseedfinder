@@ -1,0 +1,109 @@
+namespace earthfinder;
+
+// At most 64 columns fit in one word. Each horizontal or vertical ray
+// compares two endpoints. The endpoints have to fall on opposite sides
+// of a coast in the same order as the target to earn a match.
+@derive(Copy)
+pub struct RayRow {
+    pub horizontal: u64,pub vertical: u64,pub west: u64,pub north: u64
+    pub sea: u64,pub land: u64
+}
+pub struct Rays {
+    pub rows: Vec<RayRow>,pub crossing: u64,pub land: u64,pub sea: u64
+    pub span: u64,pub keep: u64,pub across: u64
+}
+
+@inline(always)
+pub fn sketch_words(mask: [u8],mut rows: [u64]) {
+    let level=std.simd.u8x32.splat(128u8)
+    for z in 0u64..rows.len() {
+        let a=(std.simd.u8x32.load(mask,z*64)>=level).bitmask()
+        let b=(std.simd.u8x32.load(mask,z*64+32)>=level).bitmask()
+        rows[z]=a.to_u64() | (b.to_u64()<<32)
+    }
+}
+
+pub fn ray_target(bits: [u64],w: u64,span: u64) -> Rays {
+    let h=w/2
+    let keep=0xffffffffffffffffu64>>(64-w)
+    let across=(keep<<span)&(keep>>span)
+    let rows: Vec<RayRow> = []
+    let crossing=0u64
+    let land=0u64
+    let sea=0u64
+    for z in 0u64..h {
+        let current=bits[z]&keep
+        let west=current<<span
+        let horizontal=(west^(current>>span))&across
+        let north=if z>=span { bits[z-span] } else { 0u64 }
+        let vertical=if z>=span && z+span<h { (north^bits[z+span])&keep } else { 0u64 }
+        let zone=current
+        for r in 1u64..=span {
+            if z>=r { zone|=bits[z-r] }
+            if z+r<h { zone|=bits[z+r] }
+        }
+        for _ in 0u64..span { zone|=(zone>>1)|(zone<<1) }
+        let water=(~zone)&keep
+        crossing+=horizontal.popcount()+vertical.popcount()
+        land+=current.popcount()
+        sea+=water.popcount()
+        rows.push(RayRow { horizontal,vertical,west,north,sea:water,land:current })
+    }
+    Rays { rows,crossing,land,sea,span,keep,across }
+}
+
+pub fn ray_bank(t: Target,span: u64) -> Vec<Rays> {
+    let out: Vec<Rays> = []
+    for k in 0u64..13 {
+        let w=40+k*2
+        let mask=resize(t.land,CANVAS,w)
+        let grid=Vec.filled(w/2,0u64)
+        for i in 0u64..mask.len() {
+            if mask[i]>=0.46 { grid[i/w]|=1u64<<(i%w) }
+        }
+        out.push(ray_target(grid,w,span))
+    }
+    out
+}
+
+@derive(Copy)
+pub struct RayMatch { pub outline: f32,pub open: f32,pub iou: f32 }
+pub fn RayMatch.value(r: RayMatch) -> f32 { 0.68*r.outline+0.24*r.open+0.08*r.iou }
+
+pub fn screened(bank: [Rays],words: [u64],w: u64,x: u64,z: u64,base: f32,blend: f32) -> f32 {
+    if bank.is_empty() { return base }
+    let value=bank[w/2-20].compare(words,x,z).value()
+    value+(base-value)*blend
+}
+
+@overflow(wrap)
+pub fn Rays.compare(t: Rays,words: [u64],x: u64,z: u64) -> RayMatch {
+    let hit=0u64
+    let crossings=t.crossing
+    let shore=0u64
+    let extra=0u64
+    let intrusion=0u64
+    let d=t.span
+    let h=t.rows.len()
+    for j in 0u64..h {
+        let item=t.rows[j]
+        let p=(words[z+j]>>x)&t.keep
+        let west=p<<d
+        let horizontal=(west^(p>>d))&t.across
+        shore+=(horizontal&item.horizontal&(~(west^item.west))).popcount()
+        crossings+=horizontal.popcount()
+        if j>=d && j+d<h {
+            let north=words[z+j-d]>>x
+            let vertical=(north^(words[z+j+d]>>x))&t.keep
+            shore+=(vertical&item.vertical&(~(north^item.north))).popcount()
+            crossings+=vertical.popcount()
+        }
+        intrusion+=(p&item.sea).popcount()
+        hit+=(p&item.land).popcount()
+        extra+=(p&(~item.land)).popcount()
+    }
+    let outline=(2*shore).to_f32()/std.num.max(1u64,crossings).to_f32()
+    let open=if t.sea==0 { 1.0f32 } else { (1.0-3.0*intrusion.to_f32()/t.sea.to_f32()).max(0.0) }
+    let iou=hit.to_f32()/std.num.max(1u64,t.land+extra).to_f32()
+    RayMatch { outline,open,iou }
+}

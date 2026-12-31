@@ -1,0 +1,102 @@
+namespace earthfinder;
+
+pub struct Fields {
+    pub width: u64
+    pub columns: u64
+    pub mass: f32
+    pub land: Vec<f32>
+    pub packed: Buffer
+}
+pub fn Fields.close(f: Fields,h: Engine) needs { CudaApi } { h.release(f.packed) }
+
+pub fn measurements(t: Target,h: Engine,width: u64) -> Fields needs { CudaApi } fails { Problem } {
+    let land = resize(t.land,CANVAS,width)
+    let earth = is_earth(t)
+    let columns = 2+t.maps.len()+(if earth { 1u64 } else { 0u64 })
+    let data: Vec<f32> = Vec.with_capacity(columns*land.len())
+    let mass = 0.0f64
+    for value in land { data.push(value); mass+=value.to_f64() }
+    for value in land { data.push(1.0-value) }
+    let ratio = (CANVAS*CANVAS).to_f32()/(width*width).to_f32()
+    for field in t.maps {
+        let v = resize(field,CANVAS,width)
+        if earth {
+            for value in v { data.push(value*ratio) }
+        } else {
+            normalize(mut v)
+            for value in v { data.push(value) }
+        }
+    }
+    if earth {
+        let detail = resize(t.coast,CANVAS,width)
+        normalize(mut detail)
+        for value in detail { data.push(value) }
+    }
+    let packed = h.upload(move data)?
+    Fields { width, columns, mass: mass.to_f32(), land, packed }
+}
+
+pub fn agreement(t: Target,field: Fields,counts: [f32],base: u64) -> f32 {
+    let hit=counts[base]
+    let missed=counts[base+1]
+    let overlap=hit/(field.mass+missed)
+    if !is_earth(t) {
+        if t.maps.is_empty() { return overlap }
+        let filled=0.0f32
+        for j in 0u64..t.maps.len() { filled+=(counts[base+2+j]-0.10).max(0.0) }
+        return overlap-0.25*filled/t.maps.len().to_f32()
+    }
+    let loss=0.0f32
+    let sum=0.0f32
+    let weights=0.0f32
+    for i in 0u64..t.regions.len() {
+        let r = t.regions[i]
+        let score = counts[base+2+i]+r.water.to_f32()/r.spots.len().to_f32()
+        let deficit = (r.minimum-score).max(0.0)
+        sum+=score.min(0.87)*r.weight
+        weights+=r.weight
+        loss+=deficit*deficit*r.weight
+    }
+    let detail=counts[base+field.columns-1]
+    let balance=(hit-missed)/field.land.len().to_f32()
+    0.78*overlap + 0.22*balance + 0.76*(0.35*sum/weights-0.36*loss) + 0.20*detail
+}
+
+pub fn project(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi, std.tasks.Tasks } fails { Problem } {
+    let size=f.land.len()
+    let outputs=pictures.length/size*f.columns
+    let cfg=h.upload([size.to_f32(),f.columns.to_f32()])?
+    defer h.release(cfg)
+    let none = Buffer {}
+    let partial=h.calculate(.Product,outputs*32,cfg,pictures,f.packed,none,none,none)?
+    defer h.release(partial)
+    let lanes=h.upload([32.0])?
+    defer h.release(lanes)
+    let scale=h.upload([1.0])?
+    defer h.release(scale)
+    let result=h.calculate(.Reduce,outputs,lanes,partial,scale,none,none,none)?
+    defer h.release(result)
+    h.download(result)?
+}
+
+pub fn grade(h: Engine,t: Target,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi, std.tasks.Tasks } fails { Problem } {
+    let counts=project(h,f,pictures)?
+    let n=counts.len()/f.columns
+    let result: Vec<f32> = Vec.with_capacity(n)
+    for i in 0u64..n { result.push(agreement(t,f,counts,i*f.columns)) }
+    result
+}
+
+pub fn coast_grade(h: Engine,f: Fields,pictures: Buffer) -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let counts=project(h,f,pictures)?
+    let result: Vec<f32> = []
+    for i in 0u64..(counts.len()/f.columns) {
+        let k=i*f.columns
+        let hit=counts[k]
+        let sea=counts[k+1]
+        let edge=counts[k+2]
+        let spill=counts[k+3]
+        result.push(0.53*edge-0.24*spill+0.23*hit/(f.mass+sea))
+    }
+    result
+}

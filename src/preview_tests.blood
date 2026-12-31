@@ -1,0 +1,13 @@
+namespace earthfinder;
+test "outlines preserve coast position, opacity and transparency at arbitrary scales" {
+    let mask=Vec.filled(CELLS,0.0f32)
+    for i in 0u64..CELLS { if i%CANVAS<512 { mask[i]=1.0 } }
+    let c=outline(mask,2048)
+    let k=512u64*2048+1024
+    assert c.pixels[k*4+3]==255 && c.pixels[k*4]==255 && c.pixels[k*4+1]==222
+    assert c.pixels[(k+5)*4+3]==0 && c.pixels[(k-5)*4+3]==0
+    let map=palette([0,255,60,255,0,255,255,0],4)
+    composite(mut map,outline(mask,4))
+    assert map.pixels[0]==19 && map.pixels[1]==57
+    assert map.pixels[4]>149 && map.pixels[8]>19
+}

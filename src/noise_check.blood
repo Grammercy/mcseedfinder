@@ -1,0 +1,65 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct NoiseCheck {
+    pub version: str
+    pub seed: str
+    pub device: str
+    pub samples: u64
+    pub continentalness_max_abs_error: f64
+    pub temperature_max_abs_error: f64
+}
+
+pub fn parse_real(value: str) -> f64 fails { Problem } {
+    let x=std.num.parse_f64(value) catch { _ => fail Problem { message:"Expected a number, got $value" } }
+    if !x.is_finite() { fail Problem { message:"Expected a finite number, got $value" } }
+    x
+}
+priv fn probe_center(i: u64) -> i64 {
+    if i<2 { return 0 }
+    if i<4 { return -2 }
+    if i==4 { return 25074498 }
+    if i==5 { return -17792344 }
+    if i==6 { return BORDER-4 }
+    if i==7 { return 4-BORDER }
+    2*(mix64(i+442)%((BORDER-4).to_u64())).to_i64()-BORDER+4
+}
+pub fn check_noise(o: Options) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.tasks.Tasks } fails { Problem } {
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let b=noise_basis()
+    let m=h.model(b,o.seed)?
+    defer m.close(h)
+    let phases: Vec<f32> = []
+    let args: Vec<str> = ["noise","${o.seed}"]
+    for i in 0u64..128 {
+        let x=probe_center(2*i).to_f64()
+        let z=probe_center(2*i+1).to_f64()
+        m.world.phases(b,x,z,4.0,mut phases)
+        for j in 0u64..8 {
+            args.push("${x+(j%4).to_f64()-1.5}")
+            args.push("${z+(j/4).to_f64()-0.5}")
+        }
+    }
+    let empty=h.upload([0.0])?
+    defer h.release(empty)
+    let a=sample_field(h,m,empty,phases,4,9,0.0,0.0,1)?
+    defer h.release(a)
+    let c=sample_field(h,m,empty,phases,4,0,0.0,0.0,2)?
+    defer h.release(c)
+    let land=h.download(a)?
+    let heat=h.download(c)?
+    let text=minecraft(move args,".",o.threads)?
+    let values=std.text.split_whitespace(text)
+    if values.len()!=land.len()*2 { fail Problem { message:"Unexpected Minecraft noise output" } }
+    let ce=0.0f64
+    let te=0.0f64
+    for i in 0u64..land.len() {
+        ce=ce.max((land[i].to_f64()-parse_real(values[2*i])?).abs())
+        te=te.max((heat[i].to_f64()-parse_real(values[2*i+1])?).abs())
+    }
+    let report=NoiseCheck { version:GAME,seed:"${o.seed}",device:h.name(),samples:land.len(),
+        continentalness_max_abs_error:ce,temperature_max_abs_error:te }
+    say(std.json.encode(report))
+    if ce>0.00003 || te>0.00003 { fail Problem { message:"Game noise tolerance exceeded" } }
+}

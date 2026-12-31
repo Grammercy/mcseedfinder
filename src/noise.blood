@@ -1,0 +1,177 @@
+/// Vanilla normal noise. A stream skip at a zero-amplitude octave never changes the next octave.
+namespace earthfinder;
+
+pub const GOLDEN: u64 = 0x9e3779b97f4a7c15;
+pub const SILVER: u64 = 0x6a09e667f3bcc909;
+pub const LAYERS: u64 = 40;
+@derive(Copy)
+pub struct Stream { pub lo: u64, pub hi: u64 }
+
+@overflow(wrap)
+pub fn mix64(v: u64) -> u64 {
+    let a = (v ^ (v >> 30)) * 0xbf58476d1ce4e5b9u64
+    let b = (a ^ (a >> 27)) * 0x94d049bb133111ebu64
+    b ^ (b >> 31)
+}
+
+pub fn stream(a: u64, b: u64) -> Stream {
+    if a == 0 && b == 0 { return Stream { lo: GOLDEN, hi: SILVER } }
+    Stream { lo: a, hi: b }
+}
+
+@overflow(wrap)
+pub fn Stream.next(mut s: Stream) -> u64 {
+    let a = s.lo
+    let b = s.hi
+    let sum = a+b
+    let diff = a ^ b
+    s.lo = ((a << 49) | (a >> 15)) ^ diff ^ (diff << 21)
+    s.hi = (diff << 28) | (diff >> 36)
+    ((sum << 17) | (sum >> 47)) + a
+}
+
+pub fn Stream.fork(mut s: Stream) -> Stream {
+    let a = s.next()
+    Stream { lo: a, hi: s.next() }
+}
+
+pub fn Stream.named(s: Stream, key: Stream) -> Stream {
+    stream(s.lo ^ key.lo, s.hi ^ key.hi)
+}
+
+// The game assigns a fixed 128-bit label to each named generator.
+pub fn label_key(name: str) -> Stream {
+    let bytes = std.crypto.md5(name)
+    Stream { lo: std.bytes.load_u64_be(bytes,0), hi: std.bytes.load_u64_be(bytes,8) }
+}
+
+pub fn octave_key(index: i64) -> Stream {
+    label_key("octave_$index")
+}
+
+pub fn Stream.offset(mut s: Stream) -> f64 {
+    (s.next() >> 11).to_f64() / 35184372088832.0
+}
+
+pub fn Stream.shuffle(mut s: Stream, mut p: [u8]) {
+    for i in 0u64..256 { p[i] = i.to_u8() }
+    for i in 0u64..256 {
+        let n = 256-i
+        let threshold = 4294967296u64 % n
+        let product = (s.next() & 0xffffffff) * n
+        while (product & 0xffffffff) < threshold {
+            product = (s.next() & 0xffffffff) * n
+        }
+        let j = i + (product >> 32)
+        let x = p[i]
+        p[i] = p[j]
+        p[j] = x
+    }
+}
+
+pub fn generator(seed: i64) -> Stream {
+    let a = seed.cast_unsigned() ^ SILVER
+    let s = stream(mix64(a),mix64(a.wrapping_add(GOLDEN)))
+    s.fork()
+}
+
+@derive(Copy)
+pub struct Layer {
+    pub id: Stream
+    pub amplitude: f64
+    pub frequency: f64
+}
+
+pub struct Basis {
+    pub keys: Vec<Stream>
+    pub layers: Vec<Layer>
+}
+
+priv fn add_layers(mut b: Basis, name: str, start: i64, samples: [f64], active: u64) {
+    b.keys.push(label_key("minecraft:$name"))
+    let divisor = (1u64 << (samples.len()-1)).to_f64()
+    let peak = (5.0/3.0)*active.to_f64()/(active+1).to_f64()/(2.0-1.0/divisor)
+    for side in 0u64..2 {
+        let factor = if side == 0 { 1.0 } else { 337.0/331.0 }
+        for j in 0u64..active {
+            let octave = start + j.to_i64()
+            let frequency = factor/(4u64 << (-octave).to_u64()).to_f64()
+            let amplitude = peak*samples[j]/(1u64<<j).to_f64()
+            b.layers.push(Layer { id: octave_key(octave), amplitude, frequency })
+        }
+    }
+}
+
+pub fn noise_basis() -> Basis {
+    let b = Basis { keys: [], layers: [] }
+    add_layers(mut b, "continentalness", -9, [1.0,1.0,2.0,2.0,2.0,1.0,1.0,1.0,1.0], 9)
+    add_layers(mut b, "erosion", -9, [1.0,1.0,0.0,1.0,1.0], 5)
+    add_layers(mut b, "ridge", -7, [1.0,2.0,1.0,0.0,0.0,0.0], 3)
+    add_layers(mut b, "temperature", -10, [1.5,0.0,1.0,0.0,0.0,0.0], 3)
+    b
+}
+
+pub fn Basis.streams(b: Basis, seed: i64) -> Vec<Stream> {
+    let rng = generator(seed)
+    let count: [u64;4] = [9,5,3,3]
+    let result: Vec<Stream> = Vec.with_capacity(LAYERS)
+    for i in 0u64..4 {
+        let field = rng.named(b.keys[i])
+        for _ in 0u64..2 {
+            let octave = field.fork()
+            for _ in 0u64..count[i] {
+                let k = result.len()
+                result.push(octave.named(b.layers[k].id))
+            }
+        }
+    }
+    result
+}
+
+pub struct World {
+    pub seed: i64
+    pub origins: Vec<f64>
+    pub offsets: Vec<f32>
+    pub permutation: Vec<u8>
+    pub gradients: Vec<f32>
+}
+
+pub fn fade64(x: f64) -> f64 { x*x*x*(10.0+x*(6.0*x-15.0)) }
+
+pub fn Basis.world(b: Basis, seed: i64) -> World {
+    let states = b.streams(seed)
+    let origins = Vec.filled(LAYERS*3, 0.0f64)
+    let offsets = Vec.filled(LAYERS*3, 0.0f32)
+    let permutation = Vec.filled(LAYERS*256, 0u8)
+    let gradients = Vec.filled(LAYERS*32*4, 0.0f32)
+    let gx: [f32;16] = [1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,0.0]
+    let gy: [f32;16] = [1.0,1.0,-1.0,-1.0,0.0,0.0,0.0,0.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0]
+    let gz: [f32;16] = [0.0,0.0,0.0,0.0,1.0,1.0,-1.0,-1.0,1.0,1.0,-1.0,-1.0,0.0,1.0,0.0,-1.0]
+    for j in 0u64..LAYERS {
+        let amp = b.layers[j].amplitude
+        if amp == 0.0 { continue }
+        let s = states[j]
+        let x = s.offset()
+        let y = s.offset()
+        let z = s.offset()
+        origins[j*3] = x
+        origins[j*3+1] = z
+        origins[j*3+2] = y.floor()
+        offsets[j*3] = x.to_f32()
+        offsets[j*3+1] = z.to_f32()
+        offsets[j*3+2] = y.floor().to_f32()
+        s.shuffle(mut permutation.items.slice_mut(j*256,(j+1)*256))
+        let dy = y - y.floor()
+        let f = fade64(dy)
+        for plane in 0u64..2 {
+            let scale = (amp * (if plane == 0 { 1.0-f } else { f })).to_f32()
+            for k in 0u64..16 {
+                let p = (j*32+plane*16+k)*4
+                gradients[p] = gx[k]*scale
+                gradients[p+1] = gz[k]*scale
+                gradients[p+2] = gy[k]*(dy-plane.to_f64()).to_f32()*scale
+            }
+        }
+    }
+    World { seed, origins, offsets, permutation, gradients }
+}

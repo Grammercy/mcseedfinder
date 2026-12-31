@@ -1,0 +1,94 @@
+namespace earthfinder;
+
+// Verify a subset of earlier Minecraft samples without running the approximate
+// solver again. Identifiers stay signed 64-bit strings throughout JSON and JS.
+pub fn selected_frames(rows: [Probe],ids: [str],limit: u64) -> Vec<Frame> fails { Problem } {
+    let frames: Vec<Frame> = []
+    let seen: Set<i64> = Set.new()
+    if ids.is_empty() {
+        for i in 0u64..std.num.min(rows.len(),limit) { frames.push(rows[i].location()?) }
+    } else {
+        for id in ids {
+            let seed=arg_i64(id)?
+            if !seen.insert(seed) { fail Problem { message:"Duplicate seed $id" } }
+            let matched=false
+            for item in rows {
+                if item.frame.seed=="$seed" {
+                    frames.push(item.location()?)
+                    matched=true
+                    break
+                }
+            }
+            if !matched { fail Problem { message:"Missing selected seed $id" } }
+        }
+    }
+    if frames.is_empty() || frames.len()>24 { fail Problem { message:"Select 1–24 seed frames" } }
+    for f in frames {
+        if !f.valid() || f.width>8192 { fail Problem { message:"Invalid frame in probes.json" } }
+    }
+    frames
+}
+pub fn confirm(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use confirm RUN [MASK] --out DIR [--pick SEED ...] [--verify N]" } }
+    let ids: Vec<str> = []
+    let rest: Vec<str> = []
+    let walls=false
+    let i=1u64
+    while i<args.len() {
+        let op=args[i]
+        i+=1
+        if op=="--pick" { ids.push(next_arg(args,mut i)?) }
+        else if op=="--wall" { walls=true }
+        else { rest.push(op.clone()) }
+    }
+    let o=options(rest)?
+    if o.out.is_empty() || o.frame.is_some() { fail Problem { message:"Use --out to store the refitted base surveys" } }
+    let json=read_text("${args[0]}/probes.json")?
+    let data=std.json.decode<Vec<Probe>>(json) catch { _ => fail Problem { message:"Bad probes.json" } }
+    let frames=selected_frames(data,ids,std.num.max(1u64,o.verify))?
+    let t=load_target(o.mask)?
+    if walls {
+        for f in frames { if !aligned_wall(f) { fail Problem { message:"Seed ${f.seed} has a partial map at the edge" } } }
+    }
+    let _=verify(o,frames,t,if walls { .Fixed } else { .Coast })?
+    report_verified(o,t,frames.len())?
+}
+
+@derive(std.Json)
+pub struct Verdict {
+    pub frame: Place, pub match_number: u64, pub full: f64, pub visible: Option<f64>, pub rank: f64,
+    pub regions: Vec<f64>, pub footprints: Vec<Coverage>, pub ocean: Option<Passages>
+    pub shore: Option<Shore> = .None
+}
+pub fn report_verified(o: Options,t: Target,n: u64)
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process } fails { Problem } {
+    let verdicts: Vec<Verdict> = []
+    let refs=coast_target(t)
+    let areas: Vec<RegionMask> = if is_earth(t) { region_masks()? } else { [] }
+    for k in 1u64..=n {
+        let dir="${o.out}/match-$k"
+        let s=load_survey(dir)?
+        let f=s.frame
+        let high=[if v==255 { 255u8 } else { 0u8 } for v in s.mask]
+        let stats=scores(high,f.width,t,true)
+        let visible: Option<f64> = if stats.visible is .Some(v) { .Some(v.iou) } else { .None }
+        let img=rasterize(high,f.width,CANVAS)
+        let regions=measured_regions(t,img)
+        let ocean: Option<Passages> = if is_earth(t) { .Some(passages(img,CANVAS)) } else { .None }
+        let shore=measure_shore(refs,img,stats.full.iou,ocean)
+        let rank=if shore is .Some(v) { v.rank } else { stats.full.iou }
+        let footprints: Vec<Coverage> = if is_earth(t) { measure_coverage(high,f.width,areas,t.visible,[],[]) } else { [] }
+        verdicts.push(Verdict { frame:place(f),match_number:k,full:stats.full.iou,visible,rank,regions,footprints,ocean,shore })
+    }
+    verdicts.sort_by(|a: Verdict,b: Verdict| -> std.Ordering {
+        if a.rank>b.rank { .Less } else if a.rank<b.rank { .Greater } else { .Equal }
+    })
+    atomic_text("${o.out}/verified.json",std.json.encode(verdicts))?
+    let best=verdicts[0]
+    let dir="${o.out}/match-${best.match_number}"
+    say("Best base terrain   $dir   seed ${best.frame.seed}   full ${percent(best.full)}")
+    if o.world {
+        let f=get_frame(json_file("$dir/location.json")?)?
+        world(f,"$dir/finished",t,o.threads)?
+    }
+}

@@ -1,0 +1,38 @@
+namespace earthfinder;
+test "array headers, compression, signed heights and names survive ZIP traversal" {
+    let a=zip.Archive.new()
+    array_put(mut a,"heights","'<i2'","1, 2",[192,255,255,0])?
+    label_array(mut a,"materials",["minecraft:snow_block","minecraft:sand","minecraft:ice"])?
+    let b=zip.Archive.from_bytes(a.to_bytes())?
+    let x=array_read(b,"heights")?
+    assert x.data.len()==4 && int16(x.data[1],x.data[0])== -64 && int16(x.data[3],x.data[2])==255
+    let labels=read_labels(b,"materials")?
+    assert labels.len()==3 && labels[0]=="minecraft:snow_block" && labels[2]=="minecraft:ice"
+}
+test "IoU excludes obscured reference pixels and distinguishes low dry ground" {
+    let data=[255u8,128,255,0]
+    let want=[1.0f32,1.0,0.0,0.0]
+    let high=overlap(data,want,[],false)
+    assert high.pixels==4 && high.union==3 && high.intersection==1 && high.accuracy==0.5
+    let seen=overlap(data,want,[1,1,0,1],true)
+    assert seen.pixels==3 && seen.iou==1.0
+    let s=Scores { full:high,visible:.Some(seen) }
+    let obj=std.json.Value.parse(s.json())?
+    assert obj.len()==2 && obj.get_view("full").is_some() && obj.get_view("visible").is_some()
+}
+test "historic matrices use the declared width even when byte counts fit different formats" {
+    for width in [22u64,24,40] {
+        let archive=zip.Archive.new()
+        let values=Vec.filled(2640,0.0f64)
+        values[width]= -8249.0
+        doubles_put(mut archive,"data","${values.len()/width}, $width",values)?
+        let (decoded,n)=row_data(archive,"data",[22,24,40])?
+        assert n==width && decoded[n]== -8249.0
+        let wrong=try row_data(archive,"data",[0,8,12])
+        assert wrong.is_err()
+    }
+    let short=zip.Archive.new()
+    doubles_put(mut short,"data","1, 22",Vec.filled(21,1.0f64))?
+    let bad=try row_data(short,"data",[22,24,40])
+    assert bad.is_err()
+}

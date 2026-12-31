@@ -1,0 +1,90 @@
+namespace earthfinder;
+
+priv fn publish_archive(a: zip.Archive,path: str) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let bytes=a.to_bytes()
+    let check=zip.Archive.from_bytes(bytes) catch { _ => fail Problem { message:"Cannot reopen the packed archive" } }
+    if a.entries().len()!=check.entries().len() { fail Problem { message:"Missing files in archive" } }
+    for part in a.entries() {
+        let source=entry(a,part.path)?
+        if !source.eq(entry(check,part.path)?) { fail Problem { message:"Data changed when packing ${part.path}" } }
+    }
+    std.sys.Fs.write_atomic(path,bytes) catch { _ => fail Problem { message:"Cannot write $path" } }
+    say("Saved ${a.entries().len()} files in $path   ${bytes.len()} bytes")
+}
+
+pub fn bundle(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let c=collection(args,"Earth-worlds.zip")?
+    let output=zip.Archive.new()
+    // Three of the historical demo maps use seed 42. Bundle only the distinct ranked saves.
+    let count=if c.historical { 5u64 } else { c.entries.len() }
+    for i in 0u64..count {
+        let dir="${c.root}/${c.entries[i].key}"
+        let f=get_frame(json_file("$dir/metrics.json")?)?
+        let record=spawn_record(dir,f)?
+        let folder="Earth-${f.seed}"
+        let world=archive_read("$dir/Earth.zip")?
+        if record.folder!=folder || world.entries().len()!=settings().len() { fail Problem { message:"Unexpected save layout in $dir" } }
+        for name in settings() {
+            let path="$folder/$name"
+            if output.find(path).is_some() { fail Problem { message:"Duplicate save for seed ${f.seed}" } }
+            archive_put(mut output,path,entry(world,path)?)?
+        }
+    }
+    publish_archive(output,c.out)?
+}
+pub fn package_files() -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let files: Vec<str> = [
+        "START.md","README.md","METHOD.md","BENCHMARKS.md","package.blood","package.lock",
+        "assets/icon.svg","assets/atlas.html",
+        "verify/bootstrap.sh","verify/run.sh","verify/log4j2.xml","verify/README.md",
+        "verify/src/TerrainMask.java","verify/src/SurfaceSurvey.java",
+        "data/earth.png","data/heart.png","data/ring.png","data/visible.png",REFERENCE_MASK,
+        "data/ne_110m_land.zip","data/selector.npz","data/filters.npz"
+    ]
+    let sources=std.sys.Fs.list("src") catch { _ => fail Problem { message:"Cannot read the Blood source directory" } }
+    for seed in ["8316642498411","20618520708832"] {
+        files.push("results/improved/$seed/surface.npz")
+        files.push("results/improved/$seed/metrics.json")
+    }
+    for file in sources {
+        if file.name.ends_with(".blood") { files.push("src/${file.name}") }
+    }
+    std.slice.sort(mut files)
+    files
+}
+pub fn pack(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if !args.is_empty() && (args.len()!=2 || args[0]!="--out") {
+        fail Problem { message:"Use pack [--out DIRECTORY]" }
+    }
+    let root=if args.is_empty() { "results" } else { args[1].clone() }
+    mkdir(root)?
+    let files=package_files()?
+    let archive=zip.Archive.new()
+    for file in files {
+        if file=="README.md" {
+            // Links to the multi-world archive only resolve in a full checkout.
+            let doc=read_text(file)?
+            let end=doc.find("<!-- repository-results -->") ?? doc.len()
+            let bytes=[std.text.byte(doc,i) for i in 0u64..end]
+            archive_put(mut archive,"Earthfinder/$file",bytes)?
+        } else {
+            archive_put(mut archive,"Earthfinder/$file",read_file(file)?)?
+        }
+    }
+    publish_archive(archive,"$root/Earthfinder.zip")?
+}
+
+test "the source distribution includes the GPU, viewer and model without machine-local artifacts" {
+    provide { std.sys.Host } {
+        let files=package_files()?
+        for name in ["src/ptx.blood","src/device_graph.blood","src/viewport.blood","src/atlas.blood","data/selector.npz","verify/src/SurfaceSurvey.java","package.lock"] {
+            let present=false
+            for path in files { if path==name { present=true } }
+            assert present
+        }
+        for path in files {
+            assert std.sys.Fs.exists(path)?
+            assert !path.ends_with(".py") && !path.ends_with(".cu") && !path.ends_with(".jar")
+        }
+    }
+}

@@ -1,0 +1,156 @@
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Landing { pub x: i64,pub y: i64,pub z: i64 }
+
+priv fn stable(name: str) -> bool {
+    match name {
+        "minecraft:sand" => true, "minecraft:grass_block" => true, "minecraft:stone" => true,
+        "minecraft:dirt" => true, "minecraft:podzol" => true, "minecraft:gravel" => true,
+        "minecraft:sandstone" => true, "minecraft:terracotta" => true,
+        "minecraft:coarse_dirt" => true, _ => false,
+    }
+}
+
+// Squared Euclidean distance to the nearest excluded column. The vertical
+// distance pass leaves one parabola per column. Compute the lower envelope
+// of those parabolas on each row, discarding any that never win.
+pub fn clearance(inside: [u8],w: u64) -> Vec<u32> {
+    let h=inside.len()/w
+    let d=Vec.filled(inside.len(),0u32)
+    let depth=Vec.filled(w,20000u32)
+    let any=false
+    for index in 0u64..inside.len() {
+        let x=index%w
+        if inside[index]==0 { depth[x]=0; any=true } else { depth[x]+=1 }
+        d[index]=depth[x]*depth[x]
+    }
+    if !any {
+        for i in 0u64..d.len() {
+            let x=i%w
+            let z=i/w+1
+            d[i]=(x*x+z*z).to_u32()
+        }
+        return d
+    }
+    for x in 0u64..w { depth[x]=20000 }
+    for i in 0u64..inside.len() {
+        let p=inside.len()-1-i
+        let x=p%w
+        if inside[p]==0 { depth[x]=0 } else { depth[x]+=1 }
+        d[p]=std.num.min(d[p],depth[x]*depth[x])
+    }
+    let sites=Vec.filled(w,0u64)
+    let cuts=Vec.filled(w,0.0f64)
+    let v=Vec.filled(w,0u32)
+    for j in 0u64..h {
+        for x in 0u64..w { v[x]=d[j*w+x] }
+        let top=0u64
+        for x in 1u64..w {
+            let q=x.to_f64()
+            let ax=v[x].to_f64()+q*q
+            loop {
+                let i=sites[top]
+                let p=i.to_f64()
+                let cut=(ax-(v[i].to_f64()+p*p))/(2.0*(q-p))
+                if top==0 || cut>cuts[top] {
+                    top+=1
+                    sites[top]=x
+                    cuts[top]=cut
+                    break
+                }
+                top-=1
+            }
+        }
+        let k=0u64
+        for x in 0u64..w {
+            while k<top && cuts[k+1]<x.to_f64() { k+=1 }
+            let dx=x.to_i64()-sites[k].to_i64()
+            d[j*w+x]=v[sites[k]]+(dx*dx).to_u32()
+        }
+    }
+    d
+}
+
+priv fn roughness(s: Surface) -> Vec<u32> {
+    let w=s.frame.width
+    let h=s.frame.height()
+    let low=Vec.filled(w*h,0i32)
+    let high=Vec.filled(w*h,0i32)
+    for z in 0u64..h {
+        for x in 0u64..w {
+            let lo=320i32
+            let hi= -66i32
+            for k in (std.num.max(4u64,x)-4)..std.num.min(w,x+5) {
+                let height=s.height(z*w+k).to_i32()
+                lo=std.num.min(lo,height)
+                hi=std.num.max(hi,height)
+            }
+            low[z*w+x]=lo
+            high[z*w+x]=hi
+        }
+    }
+    let result=Vec.filled(w*h,0u32)
+    for z in 0u64..h {
+        for x in 0u64..w {
+            let lo=320i32
+            let hi= -66i32
+            for k in (std.num.max(4u64,z)-4)..std.num.min(h,z+5) {
+                lo=std.num.min(lo,low[k*w+x])
+                hi=std.num.max(hi,high[k*w+x])
+            }
+            result[z*w+x]=(hi-lo).to_u32()
+        }
+    }
+    result
+}
+
+@derive(Copy)
+priv struct Site { pos: Landing,penalty: f64,level: u64 }
+
+pub fn landings(s: Surface) -> Vec<Landing> fails { Problem } {
+    let f=s.frame
+    let allowed=[stable(name) for name in s.names]
+    let land=s.mask()
+    let bed=[if allowed[s.kind(i)] && s.height(i)>=63 { 1u8 } else { 0u8 } for i in 0u64..land.len()]
+    let coast=clearance(land,f.width)
+    let clear=clearance(bed,f.width)
+    let slope=roughness(s)
+    let sites: Vec<Site> = []
+    let counts=[0u64;4]
+    for i in 0u64..land.len() {
+        if s.water(i) || coast[i]<196 || s.height(i)<63 { continue }
+        if bed[i]==0 && s.names[s.kind(i)]!="minecraft:snow_block" { continue }
+        let level=if coast[i]<=324 || bed[i]==0 { 3u64 } else if slope[i]<=1 && clear[i]>=16 { 0u64 }
+            else if slope[i]<=3 && clear[i]>=4 { 1u64 } else { 2u64 }
+        for j in level..4 { counts[j]+=1 }
+        let x=(i%f.width).to_i64()
+        let z=(i/f.width).to_i64()
+        let dx=x-(f.width/2).to_i64()
+        let dz=z-(f.width/4).to_i64()
+        let penalty=(dx*dx+dz*dz).to_f64().sqrt()+5.0*slope[i].to_f64()-4.0*clear[i].to_f64().sqrt().min(12.0)
+        let pos=Landing { x:f.west()+x,y:s.height(i)+1,z:f.north()+z }
+        sites.push(Site { pos,penalty,level })
+    }
+    if sites.is_empty() { fail Problem { message:"No clear dry landing site with a 14-block water setback" } }
+    let level=if counts[0]>=5 { 0u64 } else if counts[1]>=5 { 1u64 } else if counts[2]>0 { 2u64 } else { 3u64 }
+    let choices: Vec<Landing> = []
+    for _i in 0u64..8 {
+        let best=1.0e30f64
+        let index=0u64
+        for i in 0u64..sites.len() {
+            let a=sites[i]
+            if a.level>level || a.penalty>=best { continue }
+            let near=false
+            for p in choices {
+                let dx=p.x-a.pos.x
+                let dz=p.z-a.pos.z
+                if dx*dx+dz*dz<576 { near=true; break }
+            }
+            if !near { best=a.penalty; index=i }
+        }
+        if best==1.0e30 { break }
+        choices.push(sites[index].pos)
+    }
+    choices
+}

@@ -1,0 +1,12 @@
+Package {
+    name: "earthfinder"
+    src: "src"
+    entry: "earthfinder.main"
+    toolchain: "0.0.22"
+    deps: [
+        Dep { name: "image", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+    ffi: Ffi { symbols: ["dlopen", "dlsym", "dlclose", "malloc", "free", "memcpy", "@indirect", "atlas_event", "atlas_bindings"] }
+    caps: [.Fs, .Env, .Stdio, .Process, .Clock, .Scheduler]
+}

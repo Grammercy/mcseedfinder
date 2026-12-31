@@ -1,0 +1,36 @@
+namespace earthfinder;
+
+test "the reference classes preserve land and all four visibility rules" {
+    provide { std.sys.Host } {
+        let img=screenshot(REFERENCE_MASK)?
+        let compact=reference_classes(img)
+        assert reference_land(img).eq(reference_land(compact))
+        for c in [-25i64,-15,-5,10] { assert unobscured(img,c).eq(unobscured(compact,c)) }
+        if std.sys.Fs.exists("data/reference.png") ?? false {
+            let source=screenshot("data/reference.png")?
+            assert reference_land(img).eq(reference_land(source))
+            for c in [-25i64,-15,-5,10] { assert unobscured(img,c).eq(unobscured(source,c)) }
+        }
+        let wanted=read_mask("data/earth.png")?
+        let result=std.json.Value.parse(baseline(img,wanted))?
+        let v=result.get("visible")?
+        assert get_int(v,"pixels")?==478302 && get_int(v,"intersection")?==84065 && get_int(v,"union")?==212940
+        assert get_int(result.get("if_all_hidden_pixels_match")?,"intersection")?==112818
+        assert get_int(result.get("if_no_hidden_pixels_match")?,"union")?==258926
+        let actual=unobscured(img,-15)
+        let saved=read_mask("data/visible.png")?
+        let differences=0u64
+        for i in 0u64..CELLS { if (actual[i]>0)!=(saved[i]>0.0) { differences+=1 } }
+        assert differences==0
+    }
+}
+test "ground checks distinguish snow from ice and count components before resampling" {
+    provide { std.sys.Host } {
+        let path="results/improved/20618520708832"
+        let s=load_surface(path)?
+        let seen=unobscured(screenshot(REFERENCE_MASK)?,-15)
+        let rows=coverage(s,region_masks()?,seen)
+        assert rows[1].pixels==3857 && rows[1].ice==2217 && rows[1].snow==135
+        assert rows[0].surface>=rows[0].largest_share_pixels
+    }
+}

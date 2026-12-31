@@ -1,0 +1,65 @@
+namespace earthfinder;
+
+test "sketch finds native hunts, finished cycles and individual archive batches" {
+    provide { std.sys.Host } {
+        let root=scratch("build/sketch-inputs")?
+        defer discard(root)
+        assert (try sketch_inputs(root)).is_err()
+        write_text("$root/batch7.npz","")?
+        let archive=sketch_inputs(root)?
+        let (input,output)=archive[0]
+        assert input=="batch7.npz" && output==input
+        mkdir("$root/cycle-1")?
+        mkdir("$root/cycle-2")?
+        write_text("$root/cycle-1/observations.npz","")?
+        let cycles=sketch_inputs(root)?
+        assert cycles.len()==1
+        let (name,cached)=cycles[0]
+        assert name=="cycle-1/observations.npz" && cached=="batch-cycle-1.npz"
+        let hunt=sketch_inputs("$root/cycle-1")?
+        let (src,dest)=hunt[0]
+        assert src=="observations.npz" && dest=="batch-hunt.npz"
+    }
+}
+
+test "compact previews reproduce expanded noise for repeated seeds and negative coordinates" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        check_sketches()?
+    } } }
+}
+priv fn check_sketches() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let frames=[
+        Frame { seed:123,x: -29600001,z:10670349,width:1792 },
+        Frame { seed: -9864,x:23846999,z: -19954802,width:1392 },
+        Frame { seed:123,x: -19,z: -324,width:1408 },
+        Frame { seed: -9864,x:19,z:2935,width:3308 }
+    ]
+    let device=if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" }
+    let h=engine(device,2)?
+    defer h.close()
+    let b=noise_basis()
+    let data=if std.sys.Fs.exists(game_jar()) ?? false { depth_table()? } else {
+        [((j/5265).to_f32()-80.0)/150.0+((j/81%65).to_f32()-32.0)/400.0+
+            ((j%81).to_f32()-40.0)/550.0 for j in 0u64..161*65*81]
+    }
+    let table=h.upload(data)?
+    defer h.release(table)
+    let fast=sketches(h,b,table,frames,64,40,56)?
+    assert fast.len()==frames.len()*64*40
+    for i in 0u64..frames.len() {
+        let f=frames[i]
+        let model=h.model(b,f.seed)?
+        defer model.close(h)
+        let meta: Vec<f32> = []
+        model.world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut meta)
+        let field=sample_field(h,model,table,meta,56,9,0.011,0.0,3)?
+        defer h.release(field)
+        let precise=h.download(field)?
+        let worst=0.0f32
+        for p in 0u64..precise.len() {
+            let at=i*64*40+(p/56+6)*64+p%56+4
+            worst=worst.max((fast[at]-precise[p]).abs())
+        }
+        assert worst<0.00001
+    }
+}

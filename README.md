@@ -4,6 +4,26 @@
 
 Find a coastline in Minecraft Java. Start with one of these seeds or give the finder a black and white image of the shape you want.
 
+## Search your own worlds
+
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and JDK 25 on Linux. See the [setup guide](START.md) for dependencies and GPU support.
+
+```bash
+blood pkg fetch
+mkdir -p build
+blood build --release -o build/earthfinder
+bash verify/bootstrap.sh
+build/earthfinder data/ring.png --seed 42 --grid 21 --columns 12 --out run/ring
+```
+
+Open `run/ring/estimate-1.png`. Replace `data/ring.png` with a PNG of your own, using white for land and black for water. Omit the image to search for Earth. Add `--verify 1` to check the best estimate in Minecraft.
+
+The [solver](METHOD.md) works backward from two repeating noise patterns to coordinates where they line up. Blood handles the search, scoring, and map assembly. Two small Java programs ask Minecraft for terrain and filled maps.
+
+[Verify a result](verify/README.md) · [Read the timings](BENCHMARKS.md)
+
+<!-- repository-results -->
+
 ## Try a seed
 
 Use **Java Edition 26.4.1** with the default Overworld and structures enabled. Turn on commands for the teleports below. Each location is far from spawn.

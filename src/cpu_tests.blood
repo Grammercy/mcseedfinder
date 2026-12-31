@@ -1,0 +1,18 @@
+namespace earthfinder;
+test "SIMD window scores cover odd strides, exact widths and partial worker strips" {
+    provide { std.tasks.PoolTasks } {
+        for w in [8u64,14,18,22,32] {
+            let n = 77+w
+            let cfg: Vec<f32> = [n.to_f32(),w.to_f32(),0.43,0.50,0.105]
+            let field: Vec<f32> = [((k*173+512)%271).to_f32()/271.0-0.5 for k in 0u64..((n+32)*(n+32))]
+            let filter: Vec<f32> = [((k*7)%31).to_f32()/1600.0-0.01 for k in 0u64..(w*w/2)]
+            let actual = Vec.filled(n*n,0.0f32)
+            run_cpu(.Score,3,mut actual,cfg,field,filter,[],[],[])
+            let check = Vec.filled(1,0.0f32)
+            for i in 0u64..(n*n) {
+                k_score(i,i,mut check,cfg,field,filter)
+                assert (actual[i]-check[0]).abs() < 0.000003
+            }
+        }
+    }
+}

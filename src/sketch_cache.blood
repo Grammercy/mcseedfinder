@@ -1,0 +1,120 @@
+namespace earthfinder;
+
+pub const PREVIEW_W: u64 = 64;
+pub const PREVIEW_H: u64 = 40;
+pub const PREVIEW_INNER: u64 = 56;
+pub const PREVIEW_CELLS: u64 = PREVIEW_W*PREVIEW_H;
+
+pub fn preview_frame(row: [f64],path: str) -> Frame fails { Problem } {
+    if row.len()<4 || row[0].abs()>9007199254740991.0 || row[1].abs()>30000000.0 || row[2].abs()>30000000.0 ||
+        row[3]<4.0 || row[3]>8192.0 { fail Problem { message:"Invalid coordinates in $path" } }
+    let f=Frame { seed:row[0].to_i64(),x:row[1].to_i64(),z:row[2].to_i64(),width:row[3].to_u64() }
+    if !f.valid() || f.seed.to_f64()!=row[0] || f.x.to_f64()!=row[1] || f.z.to_f64()!=row[2] || f.width.to_f64()!=row[3] {
+        fail Problem { message:"Invalid integral frame in $path" }
+    }
+    f
+}
+
+pub fn npz_names(folder: str,prefix: str) -> Vec<str> needs { std.sys.Fs } fails { Problem } {
+    let files=std.sys.Fs.list(folder) catch { _ => fail Problem { message:"Cannot read $folder" } }
+    let names: Vec<str> = []
+    for f in files {
+        if f.name.starts_with(prefix) && f.name.ends_with(".npz") { names.push(f.name.clone()) }
+    }
+    std.slice.sort(mut names)
+    names
+}
+pub struct SketchSet { pub frames: Vec<Frame>,pub colors: Vec<u8> }
+pub fn open_sketches(path: str) -> SketchSet needs { std.sys.Fs } fails { Problem } {
+    let src=archive_read(path)?
+    let (coords,_)=row_data(src,"frames",[4])?
+    let count=coords.len()/4
+    let data=array_read(src,"land56")?
+    if data.data.len()!=count*PREVIEW_CELLS || !data.header.contains("'shape': ($count, 40, 64)") ||
+        !data.header.contains("'descr': '|u1'") || !data.header.contains("'fortran_order': False") {
+        fail Problem { message:"Incorrect preview format in $path" }
+    }
+    let frames: Vec<Frame> = []
+    for i in 0u64..count { frames.push(preview_frame(coords[4*i..4*i+4],path)?) }
+    SketchSet { frames,colors:data.data }
+}
+priv fn sketch_file(h: Engine,b: Basis,table: Buffer,input: str,output: str)
+    -> (u64,bool) needs { CudaApi,std.tasks.Tasks,std.sys.Fs } fails { Problem } {
+    let a=archive_read(input)?
+    let (v,cols)=row_data(a,"data",[22,24,40])?
+    let frames: Vec<Frame> = []
+    let rows: Vec<f64> = []
+    for i in 0u64..(v.len()/cols) {
+        let k=i*cols
+        for j in [0u64,10,11,12] { rows.push(v[k+j]) }
+        frames.push(preview_frame(rows[4*i..4*i+4],input)?)
+    }
+    if std.sys.Fs.exists(output) ?? false {
+        let archived=archive_read(output)?
+        let (saved,_)=row_data(archived,"frames",[4])?
+        if rows.eq(saved) && archived.find("land56.npy").is_some() { return (frames.len(),false) }
+    }
+    let colors: Vec<u8> = Vec.with_capacity(frames.len()*PREVIEW_CELLS)
+    let first=0u64
+    while first<frames.len() {
+        let end=std.num.min(first+256,frames.len())
+        let values=sketches(h,b,table,frames[first..end],PREVIEW_W,PREVIEW_H,PREVIEW_INNER)?
+        for value in values { colors.push((bound32(value,1.0)*255.0+0.5).to_u8()) }
+        first=end
+    }
+    let packed=zip.Archive.new()
+    doubles_put(mut packed,"frames","${frames.len()}, 4",rows)?
+    array_put(mut packed,"land56","'|u1'","${frames.len()}, 40, 64",colors)?
+    std.sys.Fs.write_atomic(output,packed.to_bytes()) catch { _ => fail Problem { message:"Cannot write $output" } }
+    (frames.len(),true)
+}
+
+pub fn sketch_inputs(folder: str) -> Vec<(str,str)> needs { std.sys.Fs } fails { Problem } {
+    let files: Vec<(str,str)> = []
+    if std.sys.Fs.exists("$folder/observations.npz") ?? false {
+        files.push(("observations.npz","batch-hunt.npz"))
+        return files
+    }
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) catch { _ => fail Problem { message:"Cannot read search folder $folder" } } {
+        if entry.kind==.Dir && entry.name.starts_with("cycle-") &&
+            (std.sys.Fs.exists("$folder/${entry.name}/observations.npz") ?? false) {
+            names.push(entry.name.clone())
+        }
+    }
+    std.slice.sort(mut names)
+    for n in names { files.push(("$n/observations.npz","batch-$n.npz")) }
+    if files.is_empty() {
+        for n in npz_names(folder,"batch")? { files.push((n.clone(),n.clone())) }
+    }
+    if files.is_empty() { fail Problem { message:"No hunt observations, adaptive cycles, or batch files in $folder" } }
+    files
+}
+
+pub fn sketch_command(args: [str])
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use sketch BATCH_DIR --out CACHE_DIR [--device auto|cpu|cuda]" } }
+    let folder=args[0]
+    let o=options(args[1..args.len()])?
+    if o.out.is_empty() { fail Problem { message:"Supply --out CACHE_DIR for the preview grids" } }
+    mkdir(o.out)?
+    if absolute(folder)?==absolute(o.out)? { fail Problem { message:"Keep the preview cache separate from the original observations" } }
+    let files=sketch_inputs(folder)?
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let b=noise_basis()
+    let table=h.upload(depth_table()?)?
+    defer h.release(table)
+    let start=std.sys.Clock.now()
+    let total=0u64
+    let recomputed=0u64
+    for i in 0u64..files.len() {
+        let (source,dest)=files[i]
+        let (count,changed)=sketch_file(h,b,table,"$folder/$source","${o.out}/$dest")?
+        total+=count
+        if changed { recomputed+=count }
+        if (i+1)%128==0 || i+1==files.len() {
+            say("${h.name()}  ${i+1}/${files.len()} batches  $total frames  $recomputed sampled  ${elapsed(start,std.sys.Clock.now())} ms")
+        }
+    }
+}

@@ -1,0 +1,59 @@
+namespace earthfinder;
+
+test "land on the wrong side of a coast does not count as agreement" {
+    let west=[if i%32<14 { 1.0f32 } else { 0.0f32 } for i in 0u64..512]
+    let east=[1.0f32-v for v in west]
+    let a=normals(west,32)
+    let b=normals(east,32)
+    let parts=[0.0f64;7]
+    assert a.matching(a,32,1.0,mut parts)==1.0
+    assert a.matching(b,32,1.0,mut parts)==0.0
+    let shifted=normals([if i%32<16 { 1.0f32 } else { 0.0f32 } for i in 0u64..512],32)
+    let m=a.matching(shifted,32,1.0,mut parts)
+    assert m>0.0 && m<1.0
+    assert m==shifted.matching(a,32,1.0,mut parts)
+}
+
+test "an enclosed lake keeps the exterior coast, a channel to the sea changes it" {
+    let pixels=Vec.filled(512,0.0f32)
+    for z in 3u64..13 { for x in 4u64..28 { pixels[z*32+x]=1.0 } }
+    let original=exterior(pixels,32)
+    for z in 5u64..11 { for x in 8u64..24 { pixels[z*32+x]=0.0 } }
+    let lake=exterior(pixels,32)
+    for i in 0u64..512 { assert lake[i]==original[i] }
+    for x in 4u64..8 { pixels[7*32+x]=0.0 }
+    let channel=exterior(pixels,32)
+    assert channel[7*32+16]==0.0 && original[7*32+16]==1.0
+}
+
+test "Earth matches itself and missing continents cannot create a bonus for wider oceans" {
+    provide { std.sys.Host } {
+        let t=Target.earth()?
+        let a=earth_coasts(t)
+        assert a.ocean.atlantic>0.0 && a.ocean.indian>0.0 && a.ocean.southern>0.0
+        let exact=a.compare(a,1.0,a.ocean)
+        assert (exact.rank-1.0).abs()<0.000001
+        let water=Passages { atlantic:500.0,southern:500.0,indian:500.0 }
+        let sea=coast_reference(Vec.filled(32768,0.0f32),256)
+        let empty=a.compare(sea,0.0,water)
+        assert empty.outline<0.000001 && empty.straits==0.0 && empty.rank<0.16
+        let missing=t.land.clone()
+        for i in 0u64..CELLS {
+            let j=shore_zone(i%CANVAS,i/CANVAS)
+            if j==1 || j==4 { missing[i]=0.0 }
+        }
+        let bad=a.compare(coast_reference(missing,CANVAS),0.9,water)
+        assert bad.straits<0.28 && bad.rank<0.78 && bad.continents.south_america<0.2
+        let bridge=Passages { atlantic:0.0,southern:a.ocean.southern,indian:a.ocean.indian }
+        let joined=a.compare(a,1.0,bridge)
+        assert joined.rank<exact.rank-0.05
+    }
+}
+test "extra islands damage the clear ocean beyond their own footprints" {
+    let a=Vec.filled(512,1u8)
+    for j in 0u64..16 { a[j*32]=0 }
+    let before=clearance(a,32)
+    assert open_water(before,before)==1.0
+    a[8*32+21]=0
+    assert open_water(before,clearance(a,32))<0.92
+}

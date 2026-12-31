@@ -1,0 +1,18 @@
+namespace earthfinder;
+test "analytic octave covariance and mask likelihood match the independent matrix model" {
+    provide { std.sys.Host } {
+        let c=covariance(factors(),16,1650.0/16.0)
+        assert (c.values[0]-0.03284539).abs()<0.00000001
+        assert (c.values[1]-0.260025).abs()<0.00000001
+        assert (c.values[20*2+18]+7.94816275e-7).abs()<1.0e-13
+        let v=signals(Target.earth()?)?
+        let expected=[-0.35207707f64,-0.61843291,-0.71790075,-0.85771247]
+        for j in 0u64..4 { assert (v[j][0]-expected[j]).abs()<0.00001 }
+    }
+}
+test "one Cholesky factor supports multiple right hand sides" {
+    let m: Vec<f64> = [4.0,3.0,3.0,5.0]
+    cholesky(mut m,2)?
+    let inv=inverse_factor(m,2)
+    assert (inv[0]-5.0/11.0).abs()<1.0e-14 && (inv[2]+3.0/11.0).abs()<1.0e-14
+}

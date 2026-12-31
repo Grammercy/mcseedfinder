@@ -1,0 +1,111 @@
+namespace earthfinder;
+
+// Search the vertical offsets before generating any gradients or world maps.
+// Per side store 6 continentalness, 5 erosion and 3 ridge octaves. Both
+// interpolation moments matter because a vertical gradient changes the slice.
+@derive(Copy)
+pub struct Signature { pub seed: i64, pub bands: [f64;56] }
+pub fn horizontal(y: f64) -> f64 {
+    let b=fade64(y)
+    (1.0-b)*(1.0-b)+b*b
+}
+pub fn vertical(y: f64) -> f64 {
+    let b=fade64(y)
+    let low=(1.0-b)*y
+    let high=b*(1.0-y)
+    low*low+high*high
+}
+pub fn signature(b: Basis,seed: i64) -> Signature {
+    let root=generator(seed)
+    let bands=[0.0f64;56]
+    let offset=0u64
+    let base=0u64
+    for field_id in 0u64..3 {
+        let field=root.named(b.keys[field_id])
+        let count=if field_id==0 { 6u64 } else if field_id==1 { 5u64 } else { 3u64 }
+        for side in 0u64..2 {
+            let source=field.fork()
+            for i in 0u64..count {
+                let layer=source.named(b.layers[base+i].id)
+                let _=layer.next()
+                let y=((layer.next()>>11)&35184372088831).to_f64()/35184372088832.0
+                let j=side*28+2*(offset+i)
+                bands[j]=horizontal(y)
+                bands[j+1]=vertical(y)
+            }
+        }
+        offset+=count
+        base+=if field_id==0 { 18u64 } else { 10u64 }
+    }
+    Signature { seed,bands }
+}
+pub fn Signature.strength(s: Signature,side: u64,octave: u64) -> f64 {
+    let i=28*side+2*octave
+    0.058*s.bands[i]+0.461*s.bands[i+1]
+}
+pub fn Signature.power(s: Signature,octave: u64) -> f64 {
+    0.5*(s.strength(0,octave)+s.strength(1,octave))
+}
+pub fn Signature.islands(s: Signature) -> f64 { s.power(2)+0.9*s.power(3)-s.power(0)-0.7*s.power(4) }
+pub fn Signature.valleys(s: Signature) -> f64 { s.power(11)+s.power(12)-0.95*s.power(13) }
+
+@overflow(wrap)
+pub fn bank_id(i: u64,historical: bool) -> i64 {
+    let index=(i+1)*GOLDEN
+    if historical { (mix64(index+0x4541525448u64)%1000000000000).to_i64() }
+    else { (mix64(index+0x4352544541525448u64)%100000000000000).to_i64() }
+}
+pub fn bank(b: Basis,start: u64,n: u64,historical: bool,threads: u64) -> Vec<Signature> needs { std.tasks.Tasks } {
+    let list=Vec.filled(n,Signature { seed:0,bands:[0.0f64;56] })
+    let chunk=std.num.max(256u64,(n+threads-1)/threads)
+    std.tasks.par_for_chunks_mut(mut list,chunk,|part: u64, mut values: [Signature]| -> () {
+        for j in 0u64..values.len() {
+            values[j]=signature(b,bank_id(start+part*chunk+j,historical))
+        }
+    })
+    list
+}
+pub fn mean64(v: [f64]) -> f64 {
+    let sum=0.0f64
+    for x in v { sum+=x }
+    sum/v.len().to_f64()
+}
+pub fn standard(mut values: [f64]) {
+    let mean=mean64(values)
+    let variance=0.0f64
+    for x in values { variance+=(x-mean)*(x-mean) }
+    let sd=(variance/values.len().to_f64()).sqrt().max(1.0e-12)
+    for i in 0u64..values.len() { values[i]=(values[i]-mean)/sd }
+}
+pub fn standardize(move values: Vec<f64>) -> Vec<f64> {
+    standard(mut values)
+    values
+}
+pub fn order(scores: [f64]) -> Vec<u64> {
+    let indices=[i for i in 0u64..scores.len()]
+    indices.sort_by(|a: u64,b: u64| -> std.Ordering {
+        if scores[a]>scores[b] { .Less } else if scores[a]<scores[b] { .Greater } else { .Equal }
+    })
+    indices
+}
+@derive(std.Json)
+pub struct Prior { pub seed: str,pub bank_index: u64,pub rank: u64,pub prior: f64 }
+pub fn offsets(n: u64,threads: u64) -> Vec<Prior> needs { std.tasks.Tasks } {
+    let signatures=bank(noise_basis(),0,8192,true,threads)
+    let islands=standardize([s.islands() for s in signatures])
+    let valleys=standardize([s.valleys() for s in signatures])
+    let scores=[islands[i]+0.83*valleys[i] for i in 0u64..8192]
+    let rank=order(scores)
+    let result: Vec<Prior> = []
+    for k in 0u64..n {
+        let i=rank[k]
+        result.push(Prior { seed:"${signatures[i].seed}",bank_index:i,rank:k+1,prior:scores[i] })
+    }
+    result
+}
+pub fn show_offsets(args: [str]) needs { std.tasks.Tasks,std.sys.Stdio } fails { Problem } {
+    let n=if args.is_empty() { 32u64 } else if args.len()==2 && args[0]=="--show" { arg_u64(args[1])? }
+        else { fail Problem { message:"Use offsets [--show N]" } }
+    if n<1 || n>8192 { fail Problem { message:"Select 1–8192 signatures" } }
+    say(std.json.encode(offsets(n,4)))
+}

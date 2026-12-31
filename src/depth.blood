@@ -1,0 +1,118 @@
+/// Interpret the spline shipped with the selected game's data pack.
+namespace earthfinder;
+
+@derive(Copy)
+priv struct Knot { loc: f32, slope: f32, child: u64 }
+@derive(Copy)
+priv struct Node { axis: u64, first: u64, count: u64, value: f32 }
+priv struct Spline { nodes: Vec<Node>, points: Vec<Knot> }
+
+priv fn number(v: std.json.Value, key: str) -> f32 fails { Problem } {
+    let .Some(s) = v.get_view(key) else { fail Problem { message: "Spline is missing $key" } }
+    let .Some(x) = s.as_f64() else { fail Problem { message: "Invalid spline number $key" } }
+    x.to_f32()
+}
+priv fn child(v: std.json.Value, key: str) -> std.json.Value fails { Problem } {
+    v.get(key) catch { NotFound { .. } => fail Problem { message: "Missing density function component $key" } }
+}
+priv fn build_node(mut s: Spline, v: std.json.Value, level: u64) -> u64 fails { Problem } {
+    if level > 12 { fail Problem { message: "Density spline nested too deeply" } }
+    if v.as_f64() is .Some(x) {
+        let index = s.nodes.len()
+        s.nodes.push(Node { axis: 3, first: 0, count: 0, value: x.to_f32() })
+        return index
+    }
+    let key = child(v,"coordinate")?.as_str() ?? ""
+    let axis = match key {
+        "minecraft:overworld/continents" => 0u64,
+        "minecraft:overworld/erosion" => 1u64,
+        "minecraft:overworld/ridges_folded" => 2u64,
+        _ => fail Problem { message: "Unsupported spline coordinate $key" },
+    }
+    let knots = child(v,"points")?
+    let count = knots.len()
+    if count == 0 || count > 256 { fail Problem { message: "Invalid density spline length" } }
+    let group: Vec<Knot> = []
+    let prev = -std.f32.MAX
+    for i in 0u64..count {
+        let .Some(p) = knots.at_view(i) else { fail Problem { message: "Expected a spline point" } }
+        let loc = number(p,"location")?
+        if loc <= prev { fail Problem { message: "Unsorted spline points" } }
+        prev = loc
+        let slope = number(p,"derivative")?
+        let id = build_node(mut s,child(p,"value")?,level+1)?
+        group.push(Knot { loc, slope, child: id })
+    }
+    let idx = s.nodes.len()
+    s.nodes.push(Node { axis, first: s.points.len(), count, value: 0.0 })
+    for k in group { s.points.push(k) }
+    idx
+}
+priv fn eval_node(s: Spline, i: u64, c: f32, e: f32, w: f32) -> f32 {
+    let k = s.nodes[i]
+    if k.axis==3 { return k.value }
+    let x = if k.axis==0 { c } else if k.axis==1 { e } else { w }
+    let start = k.first
+    let end = start + k.count
+    let j = start
+    while j < end && s.points[j].loc <= x { j += 1 }
+    if j == start || j==end {
+        let p = s.points[if j==start { start } else { end-1 }]
+        return eval_node(s,p.child,c,e,w)+p.slope*(x-p.loc)
+    }
+    let a = s.points[j-1]
+    let b = s.points[j]
+    let left = eval_node(s,a.child,c,e,w)
+    let right = eval_node(s,b.child,c,e,w)
+    let span = b.loc-a.loc
+    let t = (x-a.loc)/span
+    let diff = right-left
+    let bend = (1.0-t)*(a.slope*span-diff)+t*(diff-b.slope*span)
+    left+t*diff+t*(1.0-t)*bend
+}
+
+pub fn depth_from_json(bytes: [u8]) -> Vec<f32> fails { Problem } {
+    let root = std.json.Value.parse_bytes(bytes) catch {
+        std.json.Bad { .. } => fail Problem { message: "Cannot read Minecraft density JSON" }
+    }
+    let value = child(child(root,"input")?,"second")?
+    let bias = number(value,"left")? + (1.0f32-63.0f32/128.0f32)
+    let s = Spline { nodes: [], points: [] }
+    let i = build_node(mut s, child(child(value,"right")?,"spline")?,0)?
+    let table: Vec<f32> = Vec.with_capacity(161*65*81)
+    for ix in 0u64..161 {
+        let c = (-0.205 + ix.to_f64()/200.0).to_f32()
+        for iy in 0u64..65 {
+            let e = (-0.85 + iy.to_f64()/40.0).to_f32()
+            for iz in 0u64..81 {
+                let w = (iz.to_f64()/80.0).to_f32()
+                let r = 1.0f32 - 3.0f32 * (w - 2.0f32/3.0f32).abs()
+                table.push(eval_node(s,i,c,e,r)+bias)
+            }
+        }
+    }
+    table
+}
+
+pub fn cache_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("MCSEEDFINDER_CACHE") is .Some(path) { return path }
+    let home = std.sys.Env.var("HOME") ?? "."
+    "$home/.cache/mcseedfinder"
+}
+pub fn game_jar() -> str needs { std.sys.Env } {
+    "${cache_root()}/java/META-INF/versions/$GAME/server-$GAME.jar"
+}
+pub fn depth_table() -> Vec<f32> needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let path = game_jar()
+    let buf = std.sys.Fs.read(path) catch {
+        std.sys.IoError { .. } => fail Problem { message: "Run verify/bootstrap.sh to install $path" }
+    }
+    let opts = zip.Options { max_entries: 200000 }
+    let bytes = try {
+        let jar = zip.Archive.from_bytes_with(buf,opts)?
+        jar.bytes("data/minecraft/worldgen/density_function/overworld/offset.json",opts)?
+    } catch {
+        _ => fail Problem { message: "Unable to read the offset spline in $path" }
+    }
+    depth_from_json(bytes)?
+}

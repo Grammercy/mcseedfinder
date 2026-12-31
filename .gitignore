@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+logs/
+build/
+run/
+
+.blood/
+data/reference.png
+results/
+*.class
+*.jar
+*.log
+hs_err_pid*

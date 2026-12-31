@@ -1,0 +1,19 @@
+namespace earthfinder;
+test "a lake inside the target costs more than a coastline tie" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Unsafe } { provide { CudaApi } { grade_lake()? } }
+    }
+}
+priv fn grade_lake() needs { std.sys.Fs,std.sys.Stdio,CudaApi,std.tasks.Tasks } fails { Problem } {
+    let cpu=engine("cpu",2)?
+    let t=load_target("data/ring.png")?
+    let fields=measurements(t,cpu,64)?
+    let gap=resize(t.maps[0],1024,64)
+    let shapes=fields.land.clone()
+    for j in 0u64..fields.land.len() {
+        shapes.push(if gap[j]>0.0 { 1.0f32 } else { fields.land[j] })
+    }
+    let pictures=cpu.upload(move shapes)?
+    let scores=grade(cpu,t,fields,pictures)?
+    assert scores.len()==2 && scores[0]>scores[1]+0.20
+}

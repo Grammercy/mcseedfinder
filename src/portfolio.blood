@@ -1,0 +1,245 @@
+namespace earthfinder;
+
+// Keep a small leaderboard per objective. A single scalar objective tends
+// to spend every expensive Java check on neighbouring versions of one idea.
+pub fn objectives(v: Quality) -> [f64;12] {
+    let fit=v.shape()
+    let land=fit-0.34*v.ice_area
+    let low=v.weakest.max(0.0).min(0.83)
+    let cover=v.footprints ?? Footprints { south:0.0,north:0.0,australia:0.0 }
+    let north=cover.north.min(0.76)
+    let aus=cover.australia.min(0.79)
+    let south=cover.south.min(0.80)
+    let strong=land+0.070*v.mean+0.094*low+0.022*aus
+    let shape=strong+0.026*north+0.019*south
+    [
+        if aus>0.50 && north>0.50 && low>0.65 { land } else { -1.0 },
+        shape,
+        if aus>0.55 && north>0.60 && low>0.68 { shape } else { -1.0 },
+        if aus>0.56 && low>0.64 { strong+0.017*north } else { -1.0 },
+        if aus>0.71 && low>0.70 { land } else { -1.0 },
+        if low>0.76 { land+0.011*north } else { -1.0 },
+        if v.antarctic_snow>0.46 && south>0.62 { land+0.011*v.antarctic_ice+0.010*low } else { -1.0 },
+        if v.greenland_snow>0.49 { land+0.014*low } else { -1.0 },
+        if v.antarctic_snow+v.antarctic_ice>0.50 && v.greenland_snow+v.greenland_ice>0.42 { land+0.013*low } else { -1.0 },
+        if v.antarctic_ice>0.47 && south>0.58 { land+0.018*low } else { -1.0 },
+        fit,
+        land+0.041*low+0.037*aus+0.015*north+0.026*v.antarctic_ice.min(v.greenland_ice),
+    ]
+}
+pub fn goals() -> Vec<str> {
+    ["Three key regions","Balanced","Greenland and Australia","Australia","Strong Australia","All continents",
+        "Southern snow","Greenland snow","Both poles","Antarctic ice","Overlap","Coastlines",
+        "Open oceans","Island Australia","Separate poles","Distinct continents",
+        "Coasts and seas","Outline","Regional outlines","Defined shores"]
+}
+pub struct Portfolio {
+    pub axes: Vec<Progress>
+    pub seen: Set<i64>
+    pub count: u64
+    pub per: u64
+}
+pub fn portfolio(per: u64) -> Portfolio {
+    let axes: Vec<Progress> = []
+    for _name in goals() { axes.push(progress(0,per*8,false)) }
+    Portfolio { axes,seen:Set.new(),count:0,per }
+}
+pub fn Portfolio.observe(mut s: Portfolio,v: Rated) {
+    let q=v.quality
+    let scores=[x for x in objectives(q)]
+    // Older archives contain a correlation with the target's coastal band.
+    // Use it only for screening. The refit measures both coast directions.
+    for _ in 0u64..4 { scores.push(-1.0) }
+    let edge=q.detail
+    let fill=q.shape()-0.34*q.ice_area
+    let balance=q.weakest.max(0.0).min(0.76)
+    scores.push(edge+0.097*q.mean+0.026*balance+0.095*fill)
+    scores.push(edge)
+    scores.push(edge+0.050*balance+0.091*q.mean+0.014*q.australia.min(0.84))
+    scores.push(edge+0.23*fill)
+    s.score(v,scores)
+}
+pub fn Portfolio.score(mut s: Portfolio,v: Rated,scores: [f64]) {
+    s.count+=1
+    if s.seen.contains(v.frame.seed) { return }
+    for i in 0u64..scores.len() {
+        let rank=scores[i]
+        if rank<=0.0 { continue }
+        let n=s.axes[i].leaders.len()
+        if n==s.axes[i].limit && s.axes[i].leaders[n-1].rank>rank { continue }
+        let row=Rated { frame:v.frame,quality:v.quality,rank }
+        s.axes[i].record(0,[row])
+    }
+}
+@derive(std.Json)
+pub struct Choice { pub goal: str, pub candidate: Candidate }
+pub fn Portfolio.best(s: Portfolio) -> Vec<Choice> {
+    let selected: Set<i64> = Set.new()
+    let cursor=Vec.filled(s.axes.len(),0u64)
+    let chosen: Vec<Choice> = []
+    let titles=goals()
+    // Spend the first part of a limited probe budget on the main goal.
+    let primary=16u64
+    let leaders=s.axes[primary].leaders
+    while cursor[primary]<leaders.len() && chosen.len()<s.per*5 {
+        let v=leaders[cursor[primary]]
+        cursor[primary]+=1
+        if selected.insert(v.frame.seed) {
+            chosen.push(Choice { goal:titles[primary].clone(),candidate:candidate(v) })
+        }
+    }
+    // Round robin keeps a short verification budget spread across objectives.
+    for _j in 0u64..s.per {
+        for i in 0u64..s.axes.len() {
+            while cursor[i]<s.axes[i].leaders.len() {
+                let v=s.axes[i].leaders[cursor[i]]
+                cursor[i]+=1
+                if selected.insert(v.frame.seed) {
+                    chosen.push(Choice { goal:titles[i].clone(),candidate:candidate(v) })
+                    break
+                }
+            }
+        }
+    }
+    if !chosen.is_empty() && chosen[0].candidate.estimate.shore.is_some() {
+        chosen.sort_by(|a: Choice,b: Choice| -> std.Ordering {
+            let left=if a.candidate.estimate.shore is .Some(coast) { coast.rank } else { 0.0 }
+            let right=if b.candidate.estimate.shore is .Some(coast) { coast.rank } else { 0.0 }
+            if left>right { .Less } else if left<right { .Greater } else { .Equal }
+        })
+    }
+    chosen
+}
+
+// The two older formats predate the visible and polar estimates. Use them
+// only to select locations for measurement. Never publish proxy values.
+pub fn import_frames(mut s: Portfolio,path: str,refit: bool) needs { std.sys.Fs } fails { Problem } {
+    let a=archive_read(path)?
+    let (v,cols)=row_data(a,"data",[22,24,40])?
+    if cols!=40 && !refit { fail Problem { message:"Use --refine with older $cols-column observations in $path" } }
+    for i in 0u64..(v.len()/cols) {
+        let k=i*cols
+        if v[k].abs()>9007199254740991.0 || v[k+10].abs()>30000000.0 || v[k+11].abs()>30000000.0 ||
+           v[k+12]<4.0 || v[k+12]>8192.0 || v[k+13]<0.0 || v[k+13]>1.0 { fail Problem { message:"Invalid frame in $path" } }
+        let f=Frame { seed:v[k].to_i64(),x:v[k+10].to_i64(),z:v[k+11].to_i64(),width:v[k+12].to_u64() }
+        if !f.valid() || f.seed.to_f64()!=v[k] || f.x.to_f64()!=v[k+10] || f.z.to_f64()!=v[k+11] || f.width.to_f64()!=v[k+12] {
+            fail Problem { message:"Invalid integral frame or frame outside the border in $path" }
+        }
+        if cols!=40 {
+            let q=Quality { full:v[k+13],visible:v[k+13],smooth:v[k+14],smooth_visible:v[k+14],ice_area:v[k+15],
+                mean:v[k+16],weakest:v[k+17],australia:v[k+18],detail:v[k+19] }
+            s.observe(Rated { frame:f,rank:q.shape(),quality:q })
+            continue
+        }
+        let q=Quality { full:v[k+13],smooth:v[k+14],ice_area:v[k+33],mean:v[k+16],weakest:v[k+17],australia:v[k+18],detail:v[k+19],
+            visible:v[k+23],smooth_visible:v[k+35],antarctic_ice:v[k+27],greenland_ice:v[k+28],
+            antarctic_snow:v[k+29],greenland_snow:v[k+30],footprints:.Some(Footprints { south:v[k+24],north:v[k+25],australia:v[k+26] }) }
+        s.observe(Rated { frame:f,rank:q.shape(),quality:q })
+    }
+}
+pub fn read_batch(mut s: Portfolio,folder: str,refit: bool) needs { std.sys.Fs } fails { Problem } {
+    if folder.ends_with(".npz") {
+        import_frames(mut s,folder,refit)?
+    } else if folder.ends_with(".json") {
+        let rows=std.json.decode<Vec<Rechecked>>(read_text(folder)?) catch { _ => fail Problem { message:"Expected a refined Earth shortlist in $folder" } }
+        for row in rows { row.submit(mut s)? }
+    } else if std.sys.Fs.exists("$folder/cycles.json") ?? false {
+        let state=cycle_state(folder)?
+        for i in 1u64..=state.finished { read_jobs(mut s,"$folder/cycle-$i")? }
+    } else if std.sys.Fs.exists("$folder/jobs.json") ?? false {
+        read_jobs(mut s,folder)?
+    } else {
+        let all=std.sys.Fs.list(folder) catch { _ => fail Problem { message:"Cannot read search directory $folder" } }
+        let files: Vec<str> = []
+        for f in all { if f.name.starts_with("batch") && f.name.ends_with(".npz") { files.push(f.name.clone()) } }
+        std.slice.sort(mut files)
+        for name in files { import_frames(mut s,"$folder/$name",refit)? }
+    }
+}
+priv fn read_jobs(mut s: Portfolio,folder: str) needs { std.sys.Fs } fails { Problem } {
+    let jobs=std.json.decode<Vec<Job>>(read_text("$folder/jobs.json")?) catch { _ => fail Problem { message:"Bad job list in $folder" } }
+    for j in jobs {
+        let path="$folder/checkpoints/${j.index}.json"
+        if !(std.sys.Fs.exists(path) ?? false) { continue }
+        for r in read_checkpoint(path,j)? {
+            if r.quality.smooth<=0.0 { fail Problem { message:"Use an Earth hunt with calibrated scores in $folder" } }
+            s.observe(r)
+        }
+    }
+}
+pub fn screen(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks } fails { Problem } {
+    let paths: Vec<str> = []
+    let exclude: Vec<str> = []
+    let rest: Vec<str> = []
+    let per=5u64
+    let detailed=0u64
+    let i=0u64
+    while i<args.len() {
+        let opt=args[i]
+        i+=1
+        if opt=="--per-goal" { per=arg_u64(next_arg(args,mut i)?)? }
+        else if opt=="--refine" { detailed=arg_u64(next_arg(args,mut i)?)? }
+        else if opt=="--seen" { exclude.push(next_arg(args,mut i)?) }
+        else if opt=="--world" { rest.push(opt.clone()) }
+        else if opt.starts_with("--") {
+            if opt!="--threads" && opt!="--verify" && opt!="--out" && opt!="--stride" && opt!="--probe" && opt!="--limit" && opt!="--device" {
+                fail Problem { message:"Unknown screen option $opt" }
+            }
+            rest.push(opt.clone())
+            rest.push(next_arg(args,mut i)?)
+        } else { paths.push(opt.clone()) }
+    }
+    let b=batch_options(rest)?
+    let o=b.single
+    if per<1 || per>48 || paths.is_empty() || o.out.is_empty() || detailed>4096 {
+        fail Problem { message:"Use screen RUN [...] --out DIR [--per-goal 1..48] [--seen DIR] [--refine 1..4096] [--probe N --stride 16 --verify N]" }
+    }
+    let board=portfolio(std.num.max(per,(detailed+11)/12))
+    for dir in exclude {
+        let files=std.sys.Fs.list(dir) catch { _ => fail Problem { message:"Cannot read $dir" } }
+        if std.sys.Fs.exists("$dir/probes.json") ?? false {
+            let prior=std.json.decode<Vec<Probe>>(read_text("$dir/probes.json")?) catch { _ => fail Problem { message:"Expected probes.json in $dir" } }
+            for p in prior { let _=board.seen.insert(p.location()?.seed) }
+        }
+        for f in files {
+            let seed=std.num.parse_i64(f.name) ?? 0i64
+            if f.name=="$seed" { let _=board.seen.insert(seed) }
+        }
+    }
+    for path in paths { read_batch(mut board,path,detailed>0)? }
+    let selected=board.best()
+    if selected.is_empty() { fail Problem { message:"No eligible Earth frames in these runs" } }
+    mkdir(o.out)?
+    let best=if detailed==0 { move selected }
+        else { fine_screen(o,selected[0..std.num.min(selected.len(),detailed)],per)? }
+    atomic_text("${o.out}/shortlist.json",std.json.encode(best))?
+    say("Considered ${board.count} estimates and selected ${best.len()} distinct seeds")
+    for j in 0u64..std.num.min(12u64,best.len()) {
+        let c=best[j]
+        say("${c.goal}   ${c.candidate.frame.seed}   estimated full ${percent(c.candidate.estimate.full)}")
+    }
+    let frames: Vec<Frame> = []
+    for item in best { frames.push(item.candidate.unpacked()?.frame) }
+    if b.probe>0 || o.verify>0 {
+        if frames.is_empty() { fail Problem { message:"No eligible refitted frames" } }
+        check_hunt(b,Target.earth()?,frames)?
+    }
+}
+test "portfolio includes different objectives and rejects duplicate and excluded seeds" {
+    let s=portfolio(2)
+    let _=s.seen.insert(102)
+    for i in 0u64..10 {
+        let cold=if i==6 { 0.7f64 } else { 0.0f64 }
+        let q=Quality { full:0.60-0.001*i.to_f64(),visible:0.61,smooth:0.59,smooth_visible:0.6,mean:0.78,weakest:0.70,
+            antarctic_ice:cold,greenland_snow:cold,footprints:.Some(Footprints { south:0.80,north:0.63,australia:0.78 }) }
+        let r=Rated { frame:Frame { seed:100+i.to_i64(),x:0,z:0,width:1536 },quality:q,rank:q.shape() }
+        s.observe(r)
+        s.observe(r)
+    }
+    let rows=s.best()
+    let seen: Set<str> = Set.new()
+    for row in rows {
+        assert row.candidate.frame.seed!="102" && seen.insert(row.candidate.frame.seed.clone())
+    }
+    assert seen.contains("106") && seen.contains("100") && rows.len()>4
+}

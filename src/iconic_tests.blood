@@ -1,0 +1,34 @@
+namespace earthfinder;
+
+test "continental landmarks punish absence, transposed coasts and a missing taper" {
+    provide { std.sys.Host } {
+        let t=Target.earth()?
+        let src=[if x>0.5 { 255u8 } else { 0u8 } for x in t.land]
+        let actual=landmarks(src,1024)
+        let blank_map=landmarks(Vec.filled(CELLS,0u8),1024)
+        let inverse=landmarks([255u8-p for p in src],1024)
+        let mirrored=landmarks([src[i/1024*1024+1023-i%1024] for i in 0u64..CELLS],1024)
+        assert actual.score>0.70 && actual.weakest>0.5
+        assert actual.score>mirrored.score+0.30
+        assert blank_map.score<0.16 && inverse.score<0.35
+        let filled=src.clone()
+        for z in 302u64..404 {
+            for x in 247u64..422 { filled[z*1024+x]=255 }
+        }
+        let lump=landmarks(filled,1024)
+        assert actual.south>lump.south+0.15
+        assert actual.score>lump.score && actual.north==lump.north
+    }
+}
+
+test "the center of the padded preview recovers the original survey" {
+    let s=icon_windows()
+    let frame=Frame { seed:77,x: -1945359,z:8922143,width:1964 }
+    let same=s.windows[0].location(frame)
+    assert same.x==frame.x && same.z==frame.z && same.width==frame.width
+    for window in s.windows {
+        assert window.x+window.width<=PREVIEW_W && window.z+window.width/2<=PREVIEW_H
+        let f=window.location(frame)
+        assert f.valid() && f.seed==77
+    }
+}

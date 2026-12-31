@@ -1,0 +1,155 @@
+namespace earthfinder;
+
+priv fn mirrored(i: i64,n: u64) -> u64 {
+    let span=2*n.to_i64()
+    let k=((i%span+span)%span).to_u64()
+    if k<n { k } else { 2*n-1-k }
+}
+@overflow(wrap)
+priv fn smooth_transpose(src: [f32],w: u64,weights: [f32]) -> Vec<f32> {
+    let h=src.len()/w
+    let offset=Vec.filled(weights.len(),0u64)
+    let radius=(weights.len()/2).to_i64()
+    let out=Vec.filled(src.len(),0.0f32)
+    let row=Vec.filled(w,0.0f32)
+    for z in 0u64..h {
+        for i in 0u64..weights.len() { offset[i]=mirrored(z.to_i64()+i.to_i64()-radius,h)*w }
+        let x=0u64
+        while x+8<=w {
+            let sum=std.simd.f32x8.splat(0.0)
+            for j in 0u64..weights.len() {
+                let s=std.simd.f32x8.load_slice(src,offset[j]+x)
+                sum=std.simd.f32x8.fma(s,std.simd.f32x8.splat(weights[j]),sum)
+            }
+            std.simd.f32x8.store_slice(sum,mut row,x)
+            x+=8
+        }
+        while x<w {
+            let sum=0.0f32
+            for j in 0u64..weights.len() { sum+=src[offset[j]+x]*weights[j] }
+            row[x]=sum
+            x+=1
+        }
+        for col in 0u64..w { out[col*h+z]=row[col] }
+    }
+    out
+}
+pub fn relief(src: [f32],width: u64,sigma: f64) -> Vec<f32> {
+    let r=(4.0*sigma+0.5).to_u64()
+    let weights=Vec.filled(2*r+1,0.0f32)
+    for k in 0u64..weights.len() {
+        let x=(k.to_f64()-r.to_f64())/sigma
+        weights[k]=(-0.5*x*x).exp().to_f32()
+    }
+    normalize(mut weights)
+    let first=smooth_transpose(src,width,weights)
+    let m=smooth_transpose(first,width/2,weights)
+    let out=Vec.filled(m.len(),0.0f32)
+    for i in 0u64..m.len() {
+        let x=if i%width==0 { m[i+1]-m[i] } else if i%width==width-1 { m[i]-m[i-1] } else { (m[i+1]-m[i-1])*0.5 }
+        let z=if i<width { m[i+width]-m[i] } else if i+width>=m.len() { m[i]-m[i-width] } else { (m[i+width]-m[i-width])*0.5 }
+        out[i]=((x*0.65+z*0.76)*1.4).tanh()
+    }
+    out
+}
+pub fn terrain_color(name: str) -> u32 {
+    if name.contains("sand") || name.contains("gravel") { return 0xd1d3a6 }
+    if name.contains("snow") || name.contains("ice") { return 0xc3e0d0 }
+    if name.contains("leaves") || name.contains("log") || name.contains("vine") { return 0x64b08e }
+    if name.contains("stone") || name.contains("andesite") || name.contains("granite") { return 0xa7bea1 }
+    if name.ends_with("dirt") || name=="minecraft:podzol" || name=="minecraft:mud" || name=="minecraft:mycelium" { return 0x9fb68b }
+    LAND
+}
+priv fn clip(x: f32) -> u32 { x.max(0.0).min(255.0).to_u32() }
+priv fn tint(r: f32,g: f32,b: f32,v: f32) -> u32 { 65536*clip(r*v)+256*clip(g*v)+clip(b*v) }
+priv fn shade(c: u32,v: f32) -> u32 {
+    tint((c>>16).to_f32(),((c>>8)&255).to_f32(),(c&255).to_f32(),v)
+}
+
+pub fn topography(s: Surface) -> image.Image {
+    let w=s.frame.width
+    let count=w*w/2
+    let heights=[s.height(i).to_f32() for i in 0u64..count]
+    let floor=[s.floor(i).to_f32() for i in 0u64..count]
+    let water=relief(floor,w,2.0)
+    let close=relief(heights,w,0.95)
+    let far=relief(heights,w,3.0)
+    let palette=[terrain_color(name) for name in s.names]
+    let img=blank(w)
+    for i in 0u64..count {
+        let rgb=if s.water(i) {
+            let depth=(floor[i]-62.0).min(0.0)
+            let shore=0.8f32*(depth/10.0).exp()+0.2*(depth/35.0).exp()
+            tint(16.0+15.0*shore,50.0+51.0*shore,74.0+52.0*shore,1.0+0.051*water[i])
+        } else {
+            let light=1.0f32+0.118*close[i]+0.083*far[i]+0.06*((heights[i]-70.0)/32.0).tanh()
+            shade(palette[s.kind(i)],light)
+        }
+        paint(mut img.pixels,i,rgb,255)
+    }
+    img
+}
+pub fn materials(s: Surface) -> image.Image {
+    let w=s.frame.width
+    let height=[s.height(i).to_f32() for i in 0u64..(w*w/2)]
+    let light=relief(height,w,0.7)
+    let img=blank(w)
+    for i in 0u64..height.len() {
+        let rgb=if s.water(i) {
+            let d=(s.floor(i).to_f32()-42.0).max(0.0).min(20.0)
+            tint(55.0+1.7*d,96.0+2.2*d,165.0+1.6*d,1.0)
+        } else {
+            let c=s.rgb(i)
+            shade(if c==0 { 0x79ac58 } else { c },0.87+0.12*light[i])
+        }
+        paint(mut img.pixels,i,rgb,255)
+    }
+    img
+}
+pub fn probe_map(s: Surface) -> image.Image fails { Problem } {
+    if s.names.len()>256 { fail Problem { message:"Probe encoding needs a wider material index" } }
+    let img=blank(s.frame.width)
+    for i in 0u64..(s.blocks.len()/11) {
+        let packed=(s.height(i)+65).to_u32()*256+s.kind(i).to_u32()
+        paint(mut img.pixels,i,packed,255)
+    }
+    img
+}
+pub fn comparison(land: [u8],width: u64,t: Target) -> image.Image {
+    let img=palette(land,width)
+    let index=raster_indices(CANVAS,width)
+    for z in 0u64..(width/2) {
+        for x in 0u64..width {
+            let i=z*width+x
+            let target=t.land[index[z]*CANVAS+index[x]]>=0.5
+            if target!=(land[i]==255) { paint(mut img.pixels,i,if target { MISSED } else { EXCESS },255) }
+        }
+    }
+    img
+}
+pub fn save_webp(path: str,src: image.Image) needs { std.sys.Fs } fails { Problem } {
+    let bytes=image.webp_encode(src) catch { _ => fail Problem { message:"Cannot encode $path" } }
+    write_file(path,bytes)?
+}
+pub fn maps(s: Surface,out: str,t: Target) needs { std.sys.Fs } fails { Problem } {
+    mkdir(out)?
+    let w=s.frame.width
+    let land=s.mask()
+    save_png("$out/coasts.png",palette(land,w))?
+    save_png("$out/comparison.png",comparison(land,w,t))?
+    save_png("$out/probe.png",probe_map(s)?)?
+    save_webp("$out/materials.webp",materials(s))?
+    let img=topography(s)
+    save_png("$out/terrain.png",img)?
+    let curve=outline(t.land,w)
+    save_png("$out/outline.png",curve)?
+    composite(mut img,curve)
+    save_png("$out/overlay.png",img)?
+}
+pub fn world(frame: Frame,out: str,t: Target,threads: u64)
+    needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Stdio,std.sys.Clock } fails { Problem } {
+    let s=capture(frame,out,t,threads)?
+    maps(s,out,t)?
+    say("Finished terrain and target outline in $out/overlay.png")
+    let _=save_world(s,out,threads)?
+}

@@ -1,0 +1,19 @@
+namespace earthfinder;
+test "water and canopy clearances equal direct nearest-neighbour distances" {
+    for w in 3u64..30 {
+        let mask=[if (i*i+31*i+w)%17<3 { 0u8 } else { 255u8 } for i in 0u64..(w*13)]
+        let actual=clearance(mask,w)
+        for i in 0u64..mask.len() {
+            let best=100000u64
+            for j in 0u64..mask.len() {
+                if mask[j]==0 {
+                    let x=(j%w).to_i64()-(i%w).to_i64()
+                    let z=(j/w).to_i64()-(i/w).to_i64()
+                    best=std.num.min(best,(x*x+z*z).to_u64())
+                }
+            }
+            if best==100000 { best=(i%w)*(i%w)+(i/w+1)*(i/w+1) }
+            assert actual[i].to_u64()==best
+        }
+    }
+}

@@ -1,0 +1,83 @@
+namespace earthfinder;
+
+// Only numeric and fixed-width Unicode arrays. Pickled objects are never decoded.
+// Array headers use NumPy v1 with 64-byte alignment for external inspection.
+pub fn archive_read(path: str) -> zip.Archive needs { std.sys.Fs } fails { Problem } {
+    let bytes=read_file(path)?
+    zip.Archive.from_bytes(bytes) catch { _ => fail Problem { message:"Cannot decode ZIP archive $path" } }
+}
+pub fn entry(a: zip.Archive,name: str) -> Vec<u8> fails { Problem } {
+    a.bytes(name,zip.Options.default()) catch { _ => fail Problem { message:"Missing or corrupt ZIP entry $name" } }
+}
+pub fn archive_put(mut a: zip.Archive,name: str,bytes: [u8]) fails { Problem } {
+    a.put(name,bytes,.Deflated) catch { _ => fail Problem { message:"Cannot compress $name" } }
+}
+
+pub const RECORD_TYPE: str = "[('height', '>i2'), ('floor', '>i2'), ('type', '>i2'), ('water', '|u1'), ('rgb', '>i4')]";
+pub fn npy(descriptor: str,shape: str,bytes: [u8]) -> Vec<u8> {
+    let header="{'descr': $descriptor, 'fortran_order': False, 'shape': ($shape), }"
+    let count=64*((header.len()+11+63)/64)-10
+    let data: Vec<u8> = Vec.with_capacity(10+count+bytes.len())
+    data.push_bytes([147,78,85,77,80,89,1,0,(count%256).to_u8(),(count/256).to_u8()])
+    for i in 0u64..header.len() { data.push(std.text.byte(header,i)) }
+    while data.len()<count+9 { data.push(32) }
+    data.push(10)
+    data.push_bytes(bytes)
+    data
+}
+pub fn array_put(mut a: zip.Archive,name: str,descriptor: str,shape: str,bytes: [u8]) fails { Problem } {
+    archive_put(mut a,"$name.npy",npy(descriptor,shape,bytes))?
+}
+pub fn label_array(mut a: zip.Archive,name: str,labels: [str]) fails { Problem } {
+    let width=1u64
+    for value in labels { width=std.num.max(width,value.len()) }
+    let data=Vec.filled(labels.len()*width*4,0u8)
+    for i in 0u64..labels.len() {
+        for j in 0u64..labels[i].len() {
+            let c=std.text.byte(labels[i],j)
+            if c>127 { fail Problem { message:"Expected an ASCII Minecraft resource identifier" } }
+            data[(i*width+j)*4]=c
+        }
+    }
+    array_put(mut a,name,"'<U$width'","${labels.len()},",data)?
+}
+
+pub struct ArrayData { pub header: str, pub data: Vec<u8> }
+pub fn array_read(a: zip.Archive,name: str) -> ArrayData fails { Problem } {
+    let buf=entry(a,"$name.npy")?
+    if buf.len()<10 || !buf.view_range(0,8).eq([147u8,78,85,77,80,89,1,0]) {
+        fail Problem { message:"Unexpected array header in $name" }
+    }
+    let off=10+buf[8].to_u64()+256*buf[9].to_u64()
+    if off>buf.len() { fail Problem { message:"Truncated array header in $name" } }
+    let header=std.text.from_utf8_slice(buf.view_range(10,off)) catch { _ => fail Problem { message:"Bad array header" } }
+    if !header.contains("'fortran_order': False") { fail Problem { message:"Expected a row-major array, got $header" } }
+    let data: Vec<u8> = Vec.with_capacity(buf.len()-off)
+    data.push_bytes(buf.view_range(off,buf.len()))
+    ArrayData { header,data }
+}
+pub fn read_labels(a: zip.Archive,name: str) -> Vec<str> fails { Problem } {
+    let array=array_read(a,name)?
+    let parts=array.header.split("'<U")
+    if parts.len()!=2 { fail Problem { message:"Expected a UTF-32LE label array" } }
+    let rest=parts[1].split("'")
+    let n=arg_u64(rest[0])?
+    if n==0 || n>1024 || array.data.len()%(4*n)!=0 { fail Problem { message:"Invalid string array width" } }
+    let labels: Vec<str> = []
+    for i in 0u64..(array.data.len()/(4*n)) {
+        let key=""
+        for j in 0u64..n {
+            let p=4*(i*n+j)
+            let v=array.data[p]
+            if v>127 || array.data[p+1]!=0 || array.data[p+2]!=0 || array.data[p+3]!=0 { fail Problem { message:"Invalid material ID" } }
+            if v==0 { break }
+            std.text.push_byte(mut key,v)
+        }
+        labels.push(move key)
+    }
+    labels
+}
+pub fn int16(hi: u8,lo: u8) -> i64 {
+    let word=256*hi.to_i64()+lo.to_i64()
+    if word>32767 { word-65536 } else { word }
+}

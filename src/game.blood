@@ -1,0 +1,75 @@
+namespace earthfinder;
+
+pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.resolve(path) catch { _ => fail Problem { message:"Cannot resolve path $path" } }
+}
+pub fn scratch(parent: str) -> str needs { std.sys.Fs,std.sys.Clock } fails { Problem } {
+    mkdir(parent)?
+    let path="${absolute(parent)?}/.earth-${std.sys.Clock.now()}"
+    std.sys.Fs.create_dir_mode(path,448) catch { _ => fail Problem { message:"Could not create a private work directory in $parent" } }
+    path
+}
+pub fn discard(dir: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove_tree(dir) ?? ()
+}
+pub fn replace(src: str,dst: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.rename(src,dst) catch { _ => fail Problem { message:"Cannot move $src to $dst" } }
+}
+
+pub fn minecraft(move args: Vec<str>,cwd: str,threads: u64) -> str
+    needs { std.sys.Fs,std.sys.Process,std.sys.Env } fails { Problem } {
+    let launcher=absolute("verify/run.sh")?
+    let env: Vec<str> = []
+    for (key,value) in std.sys.Env.vars() {
+        if key!="MCSEEDFINDER_CACHE" && key!="JAVA_OPTS" { env.push("$key=$value") }
+    }
+    let java_opts=std.sys.Env.var("JAVA_OPTS") ?? "-Xmx5G -XX:ActiveProcessorCount=$threads"
+    env.push("JAVA_OPTS=$java_opts")
+    env.push("MCSEEDFINDER_CACHE=${absolute(cache_root())?}")
+    let argv: Vec<str> = [launcher]
+    for arg in args { argv.push(arg.clone()) }
+    let cmd=std.sys.Command { program:"/bin/bash",args:move argv,cwd:cwd.clone(),env:.Some(move env),stdout:.Capture,stderr:.Capture,timeout_ns:43200000000000 }
+    let result=std.sys.Process.run(cmd) catch {
+        std.sys.IoError { kind,path } => fail Problem { message:"Cannot start the Minecraft verifier in $cwd ($path)" },
+        std.sys.Nonzero { output } => fail Problem { message:"Minecraft verifier failed (${output.status})\n${output.stderr}\n${output.stdout}" },
+    }
+    result.stdout.clone()
+}
+
+pub fn json_file(path: str) -> std.json.Value needs { std.sys.Fs } fails { Problem } {
+    let data=read_file(path)?
+    std.json.Value.parse_bytes(data) catch { _ => fail Problem { message:"Malformed JSON in $path" } }
+}
+pub fn get_text(o: std.json.Value,key: str) -> str fails { Problem } {
+    let .Some(v)=o.get_view(key) else { fail Problem { message:"Missing $key" } }
+    let .Some(s)=v.as_str() else { fail Problem { message:"Expected text in $key" } }
+    s
+}
+pub fn get_int(o: std.json.Value,key: str) -> i64 fails { Problem } {
+    let .Some(v)=o.get_view(key) else { fail Problem { message:"Missing $key" } }
+    let .Some(i)=v.as_i64() else { fail Problem { message:"Expected an integer in $key" } }
+    i
+}
+pub fn get_float(o: std.json.Value,key: str) -> f64 fails { Problem } {
+    let .Some(v)=o.get_view(key) else { fail Problem { message:"Missing $key" } }
+    let .Some(x)=v.as_f64() else { fail Problem { message:"Expected a number in $key" } }
+    x
+}
+pub fn get_names(o: std.json.Value,key: str) -> Vec<str> fails { Problem } {
+    let .Some(v)=o.get_view(key) else { fail Problem { message:"Missing $key" } }
+    let items: Vec<str> = []
+    for i in 0u64..v.len() {
+        let .Some(value)=v.at_view(i) else { fail Problem { message:"Invalid list in $key" } }
+        let .Some(s)=value.as_str() else { fail Problem { message:"Invalid palette item in $key" } }
+        items.push(move s)
+    }
+    items
+}
+pub fn get_frame(o: std.json.Value) -> Frame fails { Problem } {
+    let .Some(v)=o.get_view("frame") else { fail Problem { message:"Missing frame" } }
+    let width=get_int(v,"width")?
+    if width<=0 || width>8192 { fail Problem { message:"Out of range frame width" } }
+    let f=Frame { seed:arg_i64(get_text(v,"seed")?)?,x:get_int(v,"x")?,z:get_int(v,"z")?,width:width.to_u64() }
+    if !f.valid() { fail Problem { message:"Invalid frame coordinates" } }
+    f
+}

@@ -1,0 +1,115 @@
+namespace earthfinder;
+
+// This is the eleven-byte big-endian record on the wire from SurfaceSurvey.
+// Keeping the unmodified rows lets a reader re-check every height and block.
+pub struct Surface {
+    pub frame: Frame
+    pub chunks: u64
+    pub blocks: Vec<u8>
+    pub names: Vec<str>
+}
+pub fn Surface.height(s: Surface,i: u64) -> i64 { int16(s.blocks[11*i],s.blocks[11*i+1]) }
+pub fn Surface.floor(s: Surface,i: u64) -> i64 { int16(s.blocks[11*i+2],s.blocks[11*i+3]) }
+pub fn Surface.kind(s: Surface,i: u64) -> u64 { s.blocks[11*i+4].to_u64()*256+s.blocks[11*i+5].to_u64() }
+pub fn Surface.water(s: Surface,i: u64) -> bool { s.blocks[11*i+6]==1 }
+pub fn Surface.rgb(s: Surface,i: u64) -> u32 {
+    s.blocks[11*i+8].to_u32()*65536+s.blocks[11*i+9].to_u32()*256+s.blocks[11*i+10].to_u32()
+}
+pub fn Surface.mask(s: Surface) -> Vec<u8> {
+    [if s.water(i) { 0u8 } else { 255u8 } for i in 0u64..(s.frame.width*s.frame.height())]
+}
+priv fn chunk_count(start: i64,n: u64) -> u64 {
+    // Shift to a positive multiple-of-16 origin so truncating division is floor division.
+    let a=(start+32000000).to_u64()
+    (a+n-1)/16-a/16+1
+}
+pub fn Frame.chunks(f: Frame) -> u64 { chunk_count(f.west(),f.width)*chunk_count(f.north(),f.height()) }
+pub fn Surface.validate(s: Surface) fails { Problem } {
+    let f=s.frame
+    if !f.valid() || f.width>4096 || f.chunks()!=s.chunks || s.blocks.len()!=11*f.width*f.height() {
+        fail Problem { message:"Incomplete FULL chunk survey" }
+    }
+    for i in 0u64..(s.blocks.len()/11) {
+        if s.kind(i)>=s.names.len() || s.blocks[11*i+6]>1 {
+            fail Problem { message:"Invalid material or fluid flag at surface column $i" }
+        }
+        if s.height(i)< -65 || s.height(i)>319 || s.floor(i)< -65 || s.floor(i)>s.height(i) {
+            fail Problem { message:"Impossible height at surface column $i" }
+        }
+    }
+}
+pub fn raw_surface(root: str) -> Surface needs { std.sys.Fs } fails { Problem } {
+    let fields=std.text.split_whitespace(read_text("$root/world.txt")?)
+    if fields.len()!=5 { fail Problem { message:"Invalid FULL survey header" } }
+    let f=Frame { seed:arg_i64(fields[0])?,x:arg_i64(fields[1])?,z:arg_i64(fields[2])?,width:arg_u64(fields[3])? }
+    let s=Surface { frame:f,chunks:arg_u64(fields[4])?,blocks:read_file("$root/terrain.bin")?,
+        names:std.text.lines(read_text("$root/materials.txt")?) }
+    s.validate()?
+    s
+}
+pub fn read_surface(root: str,f: Frame) -> Surface needs { std.sys.Fs } fails { Problem } {
+    let s=raw_surface(root)?
+    if s.frame.seed!=f.seed || s.frame.x!=f.x || s.frame.z!=f.z || s.frame.width!=f.width {
+        fail Problem { message:"Finished survey returned a different world or frame" }
+    }
+    s
+}
+pub fn load_surface(dir: str) -> Surface needs { std.sys.Fs } fails { Problem } {
+    let meta=json_file("$dir/metrics.json")?
+    let frame=get_frame(meta)?
+    let chunks=get_int(meta,"chunks")?
+    if chunks<1 { fail Problem { message:"Invalid chunk count" } }
+    let a=archive_read("$dir/surface.npz")?
+    let b=array_read(a,"blocks")?
+    if !b.header.contains(RECORD_TYPE) || !b.header.contains("(${frame.height()}, ${frame.width})") {
+        fail Problem { message:"Unexpected surface array layout" }
+    }
+    let s=Surface { frame,chunks:chunks.to_u64(),blocks:b.data,names:read_labels(a,"materials")? }
+    s.validate()?
+    s
+}
+@derive(Copy,std.Json)
+pub struct Bounds { pub west: i64,pub north: i64,pub east: i64,pub south: i64 }
+pub fn bounds(f: Frame) -> Bounds {
+    Bounds { west:f.west(),north:f.north(),east:f.west()+f.width.to_i64()-1,south:f.north()+f.height().to_i64()-1 }
+}
+pub const SURFACE_RULE: str = "Highest non-air block in a FULL chunk has no water fluid. Ice and tree canopies count as surface.";
+pub fn Surface.save(s: Surface,dir: str,t: Target) -> Scores needs { std.sys.Fs } fails { Problem } {
+    mkdir(dir)?
+    let f=s.frame
+    let a=zip.Archive.new()
+    array_put(mut a,"blocks",RECORD_TYPE,"${f.height()}, ${f.width}",s.blocks)?
+    label_array(mut a,"materials",s.names)?
+    write_file("$dir/surface.npz",a.to_bytes())?
+    let land=s.mask()
+    let count=0u64
+    let lo=320i64
+    let hi= -66i64
+    for i in 0u64..land.len() {
+        if land[i]==255 { count+=1 }
+        lo=std.num.min(lo,s.height(i))
+        hi=std.num.max(hi,s.height(i))
+    }
+    let result=scores(land,f.width,t,false)
+    let info=r#"{"version":"#
+    info.push(std.json.encode(GAME))
+    info.push(",\"preset\":\"default\",\"frame\":${std.json.encode(place(f))}")
+    info.push(",\"bounds_inclusive\":${std.json.encode(bounds(f))},\"chunks\":${s.chunks},\"columns\":${land.len()}")
+    info.push(",\"non_water\":$count,\"height_min\":$lo,\"height_max\":$hi,\"rule\":${std.json.encode(SURFACE_RULE)}")
+    info.push(",\"scores\":${result.json()}}\n")
+    write_text("$dir/metrics.json",info)?
+    result
+}
+pub fn capture(f: Frame,out: str,t: Target,threads: u64) -> Surface
+    needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { Problem } {
+    if !f.valid() || f.width>4096 { fail Problem { message:"A FULL survey needs a valid frame up to 4096 blocks wide" } }
+    let dir=scratch(out)?
+    defer discard(dir)
+    say("Generating ${f.chunks()} FULL chunks on Minecraft $GAME for seed ${f.seed}")
+    let log=minecraft(["surface","${f.seed}","${f.x}","${f.z}","${f.width}",dir.clone()],dir,threads)?
+    let s=read_surface(dir,f)?
+    let result=s.save(out,t)?
+    write_text("$out/generation.log",log)?
+    say("Surveyed ${s.chunks} FULL chunks   ${result.display()}")
+    s
+}

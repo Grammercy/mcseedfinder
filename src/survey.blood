@@ -1,0 +1,133 @@
+namespace earthfinder;
+
+pub struct Survey {
+    pub frame: Frame
+    pub mask: Vec<u8>
+    pub heights: Vec<u8>
+    pub biomes: Vec<u8>
+    pub names: Vec<str>
+}
+pub fn Survey.validate(s: Survey) fails { Problem } {
+    let f=s.frame
+    let n=f.width*f.height()
+    if !f.valid() || s.mask.len()!=n || s.heights.len()!=2*n || s.biomes.len()!=n || s.names.is_empty() || s.names.len()>256 {
+        fail Problem { message:"Incomplete base terrain survey" }
+    }
+    for i in 0u64..n {
+        let value=s.mask[i]
+        let y=int16(s.heights[2*i+1],s.heights[2*i])
+        if (value!=0 && value!=128 && value!=255) || (value==255)!=(y>=62) {
+            fail Problem { message:"Base height and sea-level classification disagree at column $i" }
+        }
+        if s.biomes[i].to_u64()>=s.names.len() { fail Problem { message:"Invalid biome index at column $i" } }
+    }
+}
+pub fn read_land(stem: str,f: Frame,step: u64,meta: std.json.Value) -> Vec<u8> needs { std.sys.Fs } fails { Problem } {
+    if step==0 || f.width%(step*2)!=0 || get_text(meta,"seed")?!="${f.seed}" || get_text(meta,"preset")?!="default" || get_int(meta,"stride")?!=step.to_i64() ||
+        get_int(meta,"center_x")?!=f.x || get_int(meta,"center_z")?!=f.z || get_int(meta,"width_blocks")?!=f.width.to_i64() {
+        fail Problem { message:"The verifier returned a different world, stride or frame" }
+    }
+    let raw=read_file("$stem.pgm")?
+    let w=f.width/step
+    let header="P5\n$w ${w/2}\n255\n"
+    if raw.len()!=header.len()+w*w/2 || std.text.from_utf8_lossy(raw.view_range(0,header.len()))!=header {
+        fail Problem { message:"Unexpected PGM layout in $stem.pgm" }
+    }
+    let mask: Vec<u8> = Vec.with_capacity(w*w/2)
+    mask.push_bytes(raw.view_range(header.len(),raw.len()))
+    mask
+}
+pub fn read_survey(stem: str,f: Frame) -> Survey needs { std.sys.Fs } fails { Problem } {
+    let meta=json_file("$stem.json")?
+    let names=get_names(meta,"biome_palette")?
+    let mask=read_land(stem,f,1,meta)?
+    let s=Survey { frame:f,mask,heights:read_file("$stem.i16")?,biomes:read_file("$stem.u8")?,names }
+    s.validate()?
+    s
+}
+pub fn load_survey(dir: str) -> Survey needs { std.sys.Fs } fails { Problem } {
+    let meta=json_file("$dir/location.json")?
+    let frame=get_frame(meta)?
+    let a=archive_read("$dir/columns.npz")?
+    let s=Survey { frame,mask:array_read(a,"mask")?.data,heights:array_read(a,"heights")?.data,
+        biomes:array_read(a,"biomes")?.data,names:get_names(meta,"biomes")? }
+    s.validate()?
+    s
+}
+pub fn Survey.crop(s: Survey,c: Crop) -> Survey {
+    let f=c.frame(s.frame)
+    let n=f.width*f.height()
+    let mask: Vec<u8> = Vec.with_capacity(n)
+    let heights: Vec<u8> = Vec.with_capacity(2*n)
+    let biomes: Vec<u8> = Vec.with_capacity(n)
+    for j in 0u64..f.height() {
+        let p=(j+c.z)*s.frame.width+c.x
+        mask.push_bytes(s.mask.view_range(p,p+f.width))
+        heights.push_bytes(s.heights.view_range(2*p,2*(p+f.width)))
+        biomes.push_bytes(s.biomes.view_range(p,p+f.width))
+    }
+    Survey { frame:f,mask,heights,biomes,names:s.names.clone() }
+}
+
+pub fn Survey.save(s: Survey,dir: str,t: Target) -> Scores needs { std.sys.Fs } fails { Problem } {
+    mkdir(dir)?
+    let f=s.frame
+    let shape="${f.height()}, ${f.width}"
+    let a=zip.Archive.new()
+    array_put(mut a,"mask","'|u1'",shape,s.mask)?
+    array_put(mut a,"heights","'<i2'",shape,s.heights)?
+    array_put(mut a,"biomes","'|u1'",shape,s.biomes)?
+    write_file("$dir/columns.npz",a.to_bytes())?
+    let gray=blank(f.width)
+    for i in 0u64..s.mask.len() { paint(mut gray.pixels,i,65793*s.mask[i].to_u32(),255) }
+    save_png("$dir/mask.png",gray)?
+    let map=palette(s.mask,f.width)
+    composite(mut map,outline(t.land,f.width))
+    save_png("$dir/overlay.png",map)?
+    let result=scores(s.mask,f.width,t,true)
+    let info=r#"{"frame":"#
+    info.push(std.json.encode(place(f)))
+    info.push(",\"score\":${result.json()},\"columns\":${s.mask.len()},\"biomes\":${std.json.encode(s.names)}}\n")
+    write_text("$dir/location.json",info)?
+    result
+}
+
+pub fn expanded(f: Frame) -> Frame {
+    let half=std.num.min(BORDER-f.x.abs(),2*(BORDER-f.z.abs()))
+    let padded=4*round_pixel(0.28*f.width.to_f64())
+    let w=std.num.min(8192, std.num.min(4*(half/2),padded))
+    Frame { seed:f.seed,x:f.x,z:f.z,width:w.to_u64() }
+}
+pub fn base_jobs(frames: [Frame],dir: str,threads: u64) needs { std.sys.Process,std.sys.Env,std.sys.Fs } fails { Problem } {
+    let rows=""
+    for i in 0u64..frames.len() {
+        let f=frames[i]
+        if !f.valid() || f.width>8192 { fail Problem { message:"Base survey must fit within the border and be at most 8192 blocks wide" } }
+        rows.push("${f.seed} ${f.x} ${f.z} ${f.width} 1 default frame-$i.pgm --heights frame-$i.i16 --biomes frame-$i.u8\n")
+    }
+    write_text("$dir/frames.tsv",rows)?
+    let _=minecraft(["--threads","$threads","batch","frames.tsv"],dir,threads)?
+}
+@derive(Copy,Eq)
+pub enum FitMode { Fixed,Overlap,Coast }
+pub fn verify(o: Options,frames: [Frame],t: Target,mode: FitMode) -> Frame
+    needs { std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let fixed=mode==.Fixed
+    let references: Vec<CoastReference> = if mode==.Coast { coast_target(t) } else { [] }
+    let dir=scratch(o.out)?
+    defer discard(dir)
+    let windows=[if fixed { f } else { expanded(f) } for f in frames]
+    say("Checking ${windows.len()} Minecraft base terrain frame(s) at block resolution")
+    base_jobs(windows,dir,o.threads)?
+    let first=frames[0]
+    for i in 0u64..windows.len() {
+        let raw=read_survey("$dir/frame-$i",windows[i])?
+        let folder="${o.out}/match-${i+1}"
+        let survey=if fixed { move raw } else { raw.crop(fit_map(raw.mask,raw.frame.width,t,references,o.threads)?) }
+        let result=survey.save(folder,t)?
+        let f=survey.frame
+        if i==0 { first=f }
+        say("$folder   X ${f.x}   Z ${f.z}   ${f.width} × ${f.height()}   ${result.display()}")
+    }
+    first
+}

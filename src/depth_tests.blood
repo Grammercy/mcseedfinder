@@ -1,0 +1,17 @@
+namespace earthfinder;
+test "depth lookup interpolates the installed game data" {
+    provide { std.sys.Host } {
+        if std.sys.Fs.exists(game_jar())? {
+            let table = depth_table()?
+            assert table.len()==161*65*81
+            assert (table[0]+0.1159375).abs()<0.000001
+            assert (table[(27*65+54)*81+73]-0.019359395).abs()<0.000001
+            assert (table[(42*65+24)*81+62]-0.13394327).abs()<0.000001
+            assert (table[table.len()-1]+0.008332378).abs()<0.000001
+        }
+    }
+}
+test "bad game data is rejected" {
+    let got = try depth_from_json("{}")
+    assert got.is_err()
+}

@@ -1,0 +1,103 @@
+namespace earthfinder;
+
+// Read the entire map color array, including its NBT byte-array type and
+// length. A different palette index with the same RGB value still fails.
+pub fn check_saved_colors(nbt: [u8],colors: [u8]) -> bool {
+    let tag=[7u8,0,6,99,111,108,111,114,115,0,0,64,0]
+    let n=tag.len()+16384
+    if colors.len()!=16384 || nbt.len()<n { return false }
+    for i in 0u64..=(nbt.len()-n) {
+        if nbt[i]==7 && nbt[i..i+tag.len()].eq(tag) && nbt[i+tag.len()..i+n].eq(colors) { return true }
+    }
+    false
+}
+
+priv fn collect_game_files(src: str,dir: str,mut paths: Vec<str>) needs { std.sys.Fs } fails { Problem } {
+    let list=std.sys.Fs.list("$src/$dir") catch { _ => fail Problem { message:"Cannot read generated save folder $dir" } }
+    for p in list {
+        let path="$dir/${p.name}"
+        if p.kind==.Dir { collect_game_files(src,path,mut paths)? }
+        else if p.kind==.File && (path.ends_with(".dat") || path.ends_with(".mca") || path.ends_with(".mcc")) {
+            paths.push(path)
+        }
+    }
+}
+
+pub fn archive_gallery(root: str,f: Frame,order: [Tile],tiles: zip.Archive,path: str)
+    needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let grid=map_grid(f)
+    let line=std.text.split_whitespace(read_text("$root/gallery.txt")?)
+    if line.len()!=5 || arg_u64(line[0])?!=grid.columns || arg_u64(line[1])?!=grid.rows ||
+        order.len()!=grid.columns*grid.rows { fail Problem { message:"The gallery dimensions and the survey differ" } }
+    let src="$root/Earth-${f.seed}"
+    let folder="Earth-wall-${f.seed}"
+    let paths: Vec<str> = ["level.dat"]
+    collect_game_files(src,"data",mut paths)?
+    collect_game_files(src,"dimensions",mut paths)?
+    std.slice.sort(mut paths)
+    let dst=zip.Archive.new()
+    let entities=false
+    for key in paths {
+        if key.starts_with("dimensions/minecraft/overworld/entities/") && key.ends_with(".mca") { entities=true }
+        archive_put(mut dst,"$folder/$key",read_file("$src/$key")?)?
+    }
+    if !entities { fail Problem { message:"No saved item frames in gallery" } }
+    for i in 0u64..order.len() {
+        let bytes=entry(dst,"$folder/data/minecraft/maps/$i.dat")?
+        let nbt=std.compress.gzip.decompress(bytes,65536) catch { _ => fail Problem { message:"Invalid map data for frame $i" } }
+        let expected=entry(tiles,"map-${order[i].id}.bin")?
+        if !check_saved_colors(nbt,expected) { fail Problem { message:"Colors changed in the saved map at position $i" } }
+    }
+    publish_archive(dst,path)?
+    say("${order.len()} map items checked. Face the wall at /tp @s ${line[2]} ${line[3]} ${line[4]} 180 0")
+}
+
+pub fn make_gallery(args: [str]) needs { std.sys.Clock,std.sys.Env,std.sys.Fs,std.sys.Stdio,std.sys.Process } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use wall-save SURVEY [--out DIR] [--threads N]" } }
+    let o=options(args[1..args.len()])?
+    let src="${args[0]}/maps"
+    let f=get_frame(json_file("${args[0]}/metrics.json")?)?
+    let dst=if o.out.is_empty() { src.clone() } else { o.out.clone() }
+    let tmp=scratch(dst)?
+    defer discard(tmp)
+    let tiles=archive_read("$src/tiles.zip")?
+    let raw=entry(tiles,"grid.json")?
+    if !raw.eq(read_file("$src/grid.json")?) { fail Problem { message:"Grid file differs from the one packed with the maps" } }
+    let layout=std.json.decode<MapWall>(std.text.from_utf8_lossy(raw)) catch { _ => fail Problem { message:"Invalid map grid" } }
+    let grid=map_grid(f)
+    let info=layout.frame.frame()?
+    if layout.version!=GAME || layout.scale!=0 || f.seed!=info.seed || f.x!=info.x || f.z!=info.z || f.width!=info.width ||
+        grid.west!=layout.grid.west || grid.north!=layout.grid.north || grid.columns!=layout.grid.columns || grid.rows!=layout.grid.rows ||
+        layout.maps.len()!=grid.columns*grid.rows { fail Problem { message:"This map grid does not match the survey" } }
+    let canvas=decode_image("$src/stitched.png")?
+    if canvas.w.to_u64()!=128*grid.columns || canvas.h.to_u64()!=128*grid.rows { fail Problem { message:"Wrong size for stitched.png" } }
+    let compare=canvas.pixels.clone()
+    let colors=entry(tiles,"palette.bin")?
+    let present: Set<u64> = Set.new()
+    let ids: Set<u64> = Set.new()
+    let text=""
+    for item in layout.maps {
+        let i=check_tile(grid,item)?
+        if !present.insert(i) || !ids.insert(item.id) { fail Problem { message:"Duplicate map in tile archive" } }
+        let name="map-${item.id}.bin"
+        let content=entry(tiles,name)?
+        place_tile(mut canvas,i,content,colors)?
+        write_file("$tmp/$name",content)?
+        text.push("${item.id} ${item.x} ${item.z}\n")
+    }
+    if !canvas.pixels.eq(compare) { fail Problem { message:"Displayed pixels do not match the Minecraft maps" } }
+    write_text("$tmp/maps.txt",text)?
+    let _=minecraft(["gallery","${f.seed}","${f.x}","${f.z}","${f.width}",tmp.clone(),"$tmp/display"],tmp,o.threads)?
+    archive_gallery("$tmp/display",f,layout.maps,tiles,"$dst/Map-wall.zip")?
+}
+
+test "gallery checks the complete packed map byte array" {
+    let nbt: Vec<u8> = [10,0,0,7,0,6,99,111,108,111,114,115,0,0,64,0]
+    let colors=Vec.filled(16384,49u8)
+    nbt.push_bytes(colors)
+    nbt.push(0)
+    assert check_saved_colors(nbt,colors)
+    colors[16383]=48
+    assert !check_saved_colors(nbt,colors)
+    assert !check_saved_colors(nbt,colors[0..16383])
+}

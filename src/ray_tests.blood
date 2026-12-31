@@ -1,0 +1,52 @@
+namespace earthfinder;
+
+test "a coastline needs land and sea on the right sides across the entire word" {
+    let mask=Vec.filled(PREVIEW_CELLS,0u8)
+    let words=[0u64;40]
+    for z in 9u64..24 {
+        for x in 8u64..43 { mask[64*z+x]=128 }
+        mask[64*z+63]=255
+    }
+    mask[0]=127
+    sketch_words(mask,mut words)
+    assert words[0]==0
+    assert words[9]==(((1u64<<35)-1)<<8 | (1u64<<63))
+    let target=ray_target(words[0..32],64,2)
+    let same=target.compare(words,0,0)
+    assert same.outline==1.0 && same.open==1.0 && same.iou==1.0
+    let negative=[~v for v in words]
+    let reverse=target.compare(negative,0,0)
+    assert reverse.outline==0.0 && reverse.iou==0.0 && reverse.open==0.0
+    let blank_map=target.compare([0u64;40],0,0)
+    assert blank_map.open==1.0 && blank_map.outline==0.0 && blank_map.value()<0.25
+    for z in 0u64..40 { words[z]|=1u64<<52 }
+    let blocked=target.compare(words,0,0)
+    assert blocked.open<same.open && blocked.outline<same.outline
+}
+
+test "an offset contour ignores neighboring bits outside the selected rectangle" {
+    let profile=[0u64;24]
+    let words=[0u64;40]
+    for i in 0u64..24 {
+        if i<9 || i>15 { profile[i]=0xff0000f0 } else { profile[i]=0x7fffe0 }
+        words[7+i]=(profile[i]<<8) | (1u64<<56) | 0xff
+    }
+    for d in 1u64..=4 {
+        let target=ray_target(profile,48,d)
+        assert target.compare(words,8,7).outline==1.0
+        assert target.compare(words,7,7).outline<1.0
+        assert target.compare(words,8,6).outline<1.0
+    }
+}
+
+test "map samples keep the fitted survey bounds at a negative coordinate" {
+    let source=Frame { seed:7,x: -512,z:64,width:128 }
+    let crop=Frame { seed:7,x: -528,z:80,width:64 }
+    let mask=[i.to_u8() for i in 0u64..32]
+    let part=probe_pixels(mask,source,crop,16)?
+    assert part.len()==8 && part[0]==17 && part[3]==20 && part[4]==25 && part[7]==28
+    crop.x+=1
+    assert (try probe_pixels(mask,source,crop,16)).is_err()
+    crop.x=source.x-64
+    assert (try probe_pixels(mask,source,crop,16)).is_err()
+}

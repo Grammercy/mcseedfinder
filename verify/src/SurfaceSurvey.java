@@ -1,0 +1,480 @@
+import com.mojang.authlib.GameProfile;
+import java.io.BufferedOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Supplier;
+import net.minecraft.CrashReport;
+import net.minecraft.SharedConstants;
+import net.minecraft.commands.Commands;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.UUIDUtil;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTestServer;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.WorldLoader;
+import net.minecraft.server.WorldStem;
+import net.minecraft.server.level.ChunkResult;
+import net.minecraft.server.level.ClientInformation;
+import net.minecraft.server.level.GenerationChunkHolder;
+import net.minecraft.server.level.ServerChunkCache;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.packs.repository.PackRepository;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.permissions.LevelBasedPermissionSet;
+import net.minecraft.util.StaticCache2D;
+import net.minecraft.util.Util;
+import net.minecraft.util.thread.BlockableEventLoop;
+import net.minecraft.world.entity.decoration.GlowItemFrame;
+import net.minecraft.world.item.MapItem;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.status.ChunkPyramid;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.WorldGenSettings;
+import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.level.storage.LevelDataAndDimensions;
+import net.minecraft.world.level.storage.LevelStorageSource;
+import net.minecraft.world.level.storage.PrimaryLevelData;
+
+public final class SurfaceSurvey {
+  private static final PrintStream OUT = System.out;
+  private static final PrintStream ERRORS = System.err;
+  /** collect relies on how this release schedules its chunk steps. */
+  private static final String VERSION = "26.4.1";
+  /** Use the original loop, which requests one chunk at a time on the server thread. */
+  private static final boolean BLOCKING = Boolean.getBoolean("survey.blocking");
+  private static final int STALL_SECONDS = 30;
+
+  static void fail(Throwable failure) {
+    try {
+      failure.printStackTrace(ERRORS);
+      ERRORS.flush();
+    } finally {
+      Runtime.getRuntime().halt(1);
+    }
+  }
+
+  /**
+   * Stop when chunk generation crashes or the calling process dies. The game stores a crash for the server loop to
+   * throw, but the test server never does, so its chunk would stay unfinished forever.
+   */
+  static void guard() throws Exception {
+    var field = BlockableEventLoop.class.getDeclaredField("delayedCrash");
+    field.setAccessible(true);
+    String pid = System.getenv("SURVEY_PARENT");
+    var parent = pid == null ? null : ProcessHandle.of(Long.parseLong(pid)).orElse(null);
+    Thread.ofPlatform().daemon().name("guard").start(() -> {
+      try {
+        while (true) {
+          if (field.get(null) instanceof Supplier<?> crash)
+            throw new IllegalStateException("chunk generation failed", ((CrashReport) crash.get()).getException());
+          if (pid != null && (parent == null || !parent.isAlive()))
+            throw new IllegalStateException("the calling process has ended");
+          Thread.sleep(100);
+        }
+      } catch (Throwable failure) {
+        fail(failure);
+      }
+    });
+  }
+
+  static WorldStem stem(LevelStorageSource.LevelStorageAccess access, PackRepository packs, long seed,
+      boolean reopen, boolean display) throws Exception {
+    packs.reload();
+    var existing = reopen ? access.getUnfixedDataTagWithFallback() : null;
+    var configuration = reopen ? LevelStorageSource.readDataConfig(existing) : WorldDataConfiguration.DEFAULT;
+    var config = new WorldLoader.InitConfig(new WorldLoader.PackConfig(packs, configuration, false, true),
+        Commands.CommandSelection.INTEGRATED, LevelBasedPermissionSet.OWNER);
+    CompletableFuture<WorldStem> ready = Util.blockUntilDone(executor -> WorldLoader.load(config, ctx -> {
+      var registry = ctx.datapackDimensions().lookupOrThrow(Registries.LEVEL_STEM);
+      if (reopen) {
+        var saved = LevelStorageSource.getLevelDataAndDimensions(
+            access, existing, ctx.dataConfiguration(), registry, ctx.datapackWorldRegistries());
+        return new WorldLoader.DataLoadOutput<>(
+            saved.worldDataAndGenSettings(), saved.dimensions().dimensionsRegistryAccess());
+      }
+      var dimensions = WorldPresets.createNormalWorldDimensions(ctx.datapackWorldRegistries());
+      var complete = dimensions.bake(registry);
+      var settings = new LevelSettings((display ? "Map wall | " : "Earth | ") + seed, GameType.CREATIVE,
+          LevelSettings.DifficultySettings.DEFAULT, true, ctx.dataConfiguration());
+      var data = new PrimaryLevelData(settings, complete.specialWorldProperty(), complete.lifecycle());
+      var world = new WorldGenSettings(new WorldOptions(seed, true, false), dimensions);
+      return new WorldLoader.DataLoadOutput<>(
+          new LevelDataAndDimensions.WorldDataAndGenSettings(data, world), complete.dimensionsRegistryAccess());
+    }, WorldStem::new, Util.backgroundExecutor(), executor));
+    return ready.get();
+  }
+
+  static GameTestServer testWorld(LevelStorageSource.LevelStorageAccess access, long seed, boolean reopen,
+      boolean display, boolean surface) throws Exception {
+    var packs = ServerPacksSource.createPackRepository(access);
+    var world = stem(access, packs, seed, reopen, display);
+    if (surface)
+      world.worldDataAndGenSettings().data().overworldData().setInitialized(true);
+    // GameTestServer.create does not accept a custom WorldStem.
+    var create =
+        GameTestServer.class.getDeclaredConstructor(Thread.class, LevelStorageSource.LevelStorageAccess.class,
+            PackRepository.class, WorldStem.class, Optional.class, boolean.class, int.class);
+    create.setAccessible(true);
+    var test = create.newInstance(Thread.currentThread(), access, packs, world, Optional.empty(), false, 1);
+    var init = GameTestServer.class.getDeclaredMethod("initServer");
+    init.setAccessible(true);
+    if (!(Boolean) init.invoke(test))
+      throw new IllegalStateException("game test init failed");
+    return test;
+  }
+
+  static void landing(GameTestServer world, int x, int z, boolean reopen) {
+    var level = world.overworld();
+    var chunk = level.getChunk(x >> 4, z >> 4);
+    int y = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x & 15, z & 15);
+    var ground = new BlockPos(x, y, z);
+    var block = chunk.getBlockState(ground);
+    if (block.isAir() || !block.getFluidState().isEmpty())
+      throw new IllegalArgumentException("choose a dry landing spot. Found " + block + " at " + ground);
+    var pos = ground.above();
+    for (BlockPos space : new BlockPos[]{pos, pos.above()}) {
+      var body = chunk.getBlockState(space);
+      if (!body.getCollisionShape(level, space).isEmpty() || !body.getFluidState().isEmpty())
+        throw new IllegalStateException("Blocked landing at " + space + " by " + body);
+    }
+    if (!reopen)
+      world.setRespawnData(LevelData.RespawnData.of(Level.OVERWORLD, pos, 180, 0));
+    var spawn = level.getRespawnData();
+    if (!spawn.dimension().equals(Level.OVERWORLD) || !spawn.pos().equals(pos)) {
+      throw new IllegalStateException("Unexpected spawn " + spawn + " expected " + pos);
+    }
+    OUT.printf(
+        "Seed %d at %d %d %d, surface %s, %s%n", level.getSeed(), x, y + 1, z, block, chunk.getPersistedStatus());
+  }
+
+  /** Request a row of chunks. On the server thread getChunkFuture would block for each one in turn. */
+  static CompletableFuture<ChunkResult<ChunkAccess>>[] request(
+      ServerChunkCache src, int west, int east, int z, ChunkStatus status) {
+    @SuppressWarnings("unchecked")
+    var chunks = (CompletableFuture<ChunkResult<ChunkAccess>>[]) new CompletableFuture<?>[east - west + 1];
+    Runnable all = () -> {
+      for (int k = 0; k < chunks.length; k++) {
+        chunks[k] = src.getChunkFuture(west + k, z, status, true);
+        chunks[k].whenComplete((result, failure) -> {
+          if (failure != null || !result.isSuccess())
+            fail(new IllegalStateException("missing chunk: " + (result == null ? null : result.getError()), failure));
+        });
+      }
+    };
+    if (BLOCKING)
+      all.run();
+    else
+      CompletableFuture.runAsync(all).join();
+    return chunks;
+  }
+
+  static ChunkAccess await(ServerChunkCache src, CompletableFuture<ChunkResult<ChunkAccess>> request) {
+    var workers = (ForkJoinPool) Util.backgroundExecutor().service();
+    long busy = System.nanoTime();
+    while (!request.isDone()) {
+      boolean ran = src.pollTask();
+      if (ran || !workers.isQuiescent())
+        busy = System.nanoTime();
+      else if (System.nanoTime() - busy > TimeUnit.SECONDS.toNanos(STALL_SECONDS))
+        throw new IllegalStateException("chunk generation stopped before its chunk was ready");
+      if (!ran)
+        LockSupport.parkNanos(50_000);
+    }
+    var chunk = request.join().orElse(null);
+    if (chunk == null)
+      throw new IllegalStateException("missing chunk");
+    return chunk;
+  }
+
+  /** Add structures, trees and other features to one chunk. Its neighbors must have their terrain. */
+  static void decorate(ServerChunkCache src, int x, int z) {
+    var map = src.chunkMap;
+    var step = ChunkPyramid.GENERATION_PYRAMID.getStepTo(ChunkStatus.FEATURES);
+    StaticCache2D<GenerationChunkHolder> area = StaticCache2D.create(
+        x, z, step.directDependencies().getRadius(), (i, j) -> map.acquireGeneration(ChunkPos.pack(i, j)));
+    try {
+      var made = map.applyStep(area.get(x, z), step, area);
+      if (!made.isDone())
+        throw new IllegalStateException("decoration did not finish on this thread");
+      made.join();
+    } finally {
+      area.forEach(map::releaseGeneration);
+    }
+  }
+
+  static void collect(GameTestServer test, int cx, int cz, int width, Path out) throws Exception {
+    int x0 = cx - width / 2, z0 = cz - width / 4, x1 = x0 + width, z1 = z0 + width / 2;
+    var level = test.overworld();
+    int n = width * width / 2;
+    var state = new short[n];
+    var height = new short[n];
+    var floor = new short[n];
+    var water = new byte[n];
+    var color = new int[n];
+    var blocks = new LinkedHashMap<String, Short>();
+    var src = level.getChunkSource();
+    var pos = new BlockPos.MutableBlockPos();
+    long begin = System.nanoTime();
+    int count = 0;
+    int west = x0 >> 4, north = z0 >> 4, east = (x1 - 1) >> 4, south = (z1 - 1) >> 4;
+    // Terrain does not depend on order, so it is generated in parallel, a few rows ahead. Decoration does, so it runs
+    // on this thread, one chunk at a time. It needs the terrain around a chunk and changes blocks one chunk away.
+    var terrain = new ArrayList<CompletableFuture<ChunkResult<ChunkAccess>>[]>();
+    var decorated = new HashSet<Long>();
+    var full = new ArrayList<CompletableFuture<ChunkResult<ChunkAccess>>[]>();
+    for (int j = north; j <= south + 1; j++) {
+      if (j <= south) {
+        while (!BLOCKING && terrain.size() < Math.min(j + 4, south) - north + 5)
+          terrain.add(request(src, west - 2, east + 2, north - 2 + terrain.size(), ChunkStatus.TERRAIN));
+        for (int i = west; !BLOCKING && i <= east; i++) {
+          for (int a = i - 1; a <= i + 1; a++) {
+            for (int b = j - 1; b <= j + 1; b++) {
+              if (!decorated.add(ChunkPos.pack(a, b)))
+                continue;
+              for (int v = b - 1; v <= b + 1; v++)
+                for (int u = a - 1; u <= a + 1; u++) await(src, terrain.get(v - north + 2)[u - west + 2]);
+              decorate(src, a, b);
+            }
+          }
+        }
+        full.add(request(src, west, east, j, ChunkStatus.FULL));
+      }
+      if (j == north)
+        continue;
+      // Read the previous row, so that its lighting and this decoration overlap.
+      for (int i = west; i <= east; i++) {
+        var chunk = await(src, full.get(j - north - 1)[i - west]);
+        if (chunk.getPersistedStatus() != ChunkStatus.FULL)
+          throw new IllegalStateException("missing full chunk");
+        count++;
+        for (int z = Math.max(z0, j * 16 - 16); z < Math.min(z1, j * 16); z++) {
+          for (int x = Math.max(x0, i * 16); x < Math.min(x1, i * 16 + 16); x++) {
+            int p = (z - z0) * width + x - x0;
+            int y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x & 15, z & 15);
+            int oy = chunk.getHeight(Heightmap.Types.OCEAN_FLOOR, x & 15, z & 15);
+            height[p] = (short) y;
+            floor[p] = (short) oy;
+            var b = chunk.getBlockState(pos.set(x, y, z));
+            if (b.isAir() && y >= level.getMinY())
+              throw new IllegalStateException("air at top " + pos);
+            if (!chunk.getBlockState(pos.set(x, y + 1, z)).isAir())
+              throw new IllegalStateException("wrong height " + pos);
+            String name = BuiltInRegistries.BLOCK.getKey(b.getBlock()).toString();
+            state[p] = blocks.computeIfAbsent(name, k -> (short) blocks.size());
+            water[p] = (byte) (b.getFluidState().is(Fluids.WATER) ? 1 : 0);
+            color[p] = b.getMapColor(chunk, pos.set(x, y, z)).col;
+          }
+        }
+      }
+      OUT.printf(Locale.ROOT, "Row %d/%d, %d full, %d loaded, %.2f s%n", j - north,
+          south - north + 1, count, src.getLoadedChunksCount(), (System.nanoTime() - begin) * 1e-9);
+    }
+    Files.createDirectories(out);
+    try (var data =
+             new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(out.resolve("terrain.bin"))))) {
+      for (int i = 0; i < n; i++) {
+        data.writeShort(height[i]);
+        data.writeShort(floor[i]);
+        data.writeShort(state[i]);
+        data.writeByte(water[i]);
+        data.writeInt(color[i]);
+      }
+    }
+    Files.write(out.resolve("materials.txt"), blocks.keySet());
+    Files.writeString(out.resolve("world.txt"),
+        String.format(Locale.ROOT, "%d %d %d %d %d%n", level.getSeed(), cx, cz, width, count));
+    if (OUT.checkError())
+      throw new IOException("could not write the log");
+  }
+
+  // A level-zero map at its center sees all four corners. Sixteen updates
+  // visit every column even when the previous column did not change.
+  static void filledMaps(GameTestServer test, int cx, int cz, int width, Path out) throws Exception {
+    var level = test.overworld();
+    var profile = new GameProfile(UUIDUtil.createOfflinePlayerUUID("Cartographer"), "Cartographer");
+    var player = new ServerPlayer(test, level, profile, ClientInformation.createDefault());
+    int west = cx - width / 2, north = cz - width / 4;
+    int firstX = Math.floorDiv(west + 64, 128), firstZ = Math.floorDiv(north + 64, 128);
+    int lastX = Math.floorDiv(west + width + 63, 128), lastZ = Math.floorDiv(north + width / 2 + 63, 128);
+    Files.createDirectories(out);
+    try (var table = new DataOutputStream(Files.newOutputStream(out.resolve("palette.bin")))) {
+      for (int i = 0; i < 256; i++) table.writeInt(MapColor.getColorFromPackedId(i));
+    }
+    var index = new StringBuilder();
+    long start = System.nanoTime();
+    int count = 0;
+    for (int j = firstZ; j <= lastZ; j++) {
+      // Load the eight rows of this strip and its northern shading sample.
+      for (int z = j * 8 - 5; z < j * 8 + 4; z++) {
+        for (int x = firstX * 8 - 4; x < lastX * 8 + 4; x++) {
+          level.getChunkSource().getChunkFuture(x, z, ChunkStatus.FULL, true);
+        }
+      }
+      for (int i = firstX; i <= lastX; i++) {
+        int x = i * 128, z = j * 128;
+        var item = MapItem.create(level, x, z, (byte) 0, false, false);
+        var data = MapItem.getSavedData(item, level);
+        if (data == null || data.centerX != x || data.centerZ != z || data.scale != 0)
+          throw new IllegalStateException("Unexpected filled map grid");
+        player.setPos(x + 0.5, 192, z + 0.5);
+        var map = (MapItem) item.getItem();
+        for (int tick = 0; tick < 16; tick++) map.update(level, player, data);
+        for (byte value : data.colors)
+          if ((value & 255) < 4) throw new IllegalStateException("Unexplored map at " + x + ", " + z);
+        int id = item.get(DataComponents.MAP_ID).id();
+        Files.write(out.resolve("map-" + id + ".bin"), data.colors);
+        index.append(id).append(' ').append(x).append(' ').append(z).append('\n');
+        OUT.printf(Locale.ROOT, "%d maps, center %d %d, %.2f s%n",
+            ++count, x, z, (System.nanoTime() - start) * 1e-9);
+      }
+    }
+    Files.writeString(out.resolve("maps.txt"), index);
+  }
+
+  // Reopen the exact explored map bytes in a separate Creative display copy.
+  // The backing and platform are above the landscape and never enter the maps.
+  static void gallery(GameTestServer test, int cx, int cz, int width, Path source, Path output)
+      throws Exception {
+    var level = test.overworld();
+    int west = cx - width / 2, north = cz - width / 4;
+    int firstX = Math.floorDiv(west + 64, 128), firstZ = Math.floorDiv(north + 64, 128);
+    int cols = Math.floorDiv(west + width + 63, 128) - firstX + 1;
+    int rows = Math.floorDiv(north + width / 2 + 63, 128) - firstZ + 1;
+    int bx = (cx & ~15) + 2, bz = (cz & ~15) + 2, by = 238;
+    int displayZ = bz + 1 + (cols + 1) / 2;
+    var seen = new boolean[rows * cols];
+    for (int y = -1; y <= rows; y++) {
+      for (int x = -1; x <= cols; x++) {
+        level.setBlockAndUpdate(new BlockPos(bx + x, by + y, bz), Blocks.POLISHED_DEEPSLATE.defaultBlockState());
+      }
+    }
+    int standing = by + rows / 2 - 1;
+    for (int z = displayZ - 2; z <= displayZ + 2; z++) {
+      for (int x = bx + cols / 2 - 3; x <= bx + cols / 2 + 3; x++) {
+        level.setBlockAndUpdate(new BlockPos(x, standing - 1, z), Blocks.DARK_OAK_PLANKS.defaultBlockState());
+      }
+    }
+    for (var line : Files.readAllLines(source.resolve("maps.txt"))) {
+      String[] fields = line.split(" ");
+      int id = Integer.parseInt(fields[0]), x = Integer.parseInt(fields[1]), z = Integer.parseInt(fields[2]);
+      int col = x / 128 - firstX, row = z / 128 - firstZ;
+      if (x % 128 != 0 || z % 128 != 0 || col < 0 || row < 0 || col >= cols || row >= rows
+          || seen[col + cols * row]) throw new IllegalStateException("Invalid map location");
+      seen[col + cols * row] = true;
+      var item = MapItem.create(level, x, z, (byte) 0, false, false);
+      var data = MapItem.getSavedData(item, level);
+      byte[] raw = Files.readAllBytes(source.resolve("map-" + id + ".bin"));
+      if (raw.length != 128 * 128) throw new IllegalStateException("Incomplete map");
+      System.arraycopy(raw, 0, data.colors, 0, raw.length);
+      level.setMapData(item.get(DataComponents.MAP_ID), data.locked());
+      var pos = new BlockPos(bx + col, by + rows - 1 - row, bz + 1);
+      var frame = new GlowItemFrame(level, pos, Direction.SOUTH);
+      frame.setItem(item, false);
+      if (!level.addFreshEntity(frame)) throw new IllegalStateException("Could not place frame " + pos);
+    }
+    for (boolean present : seen) if (!present) throw new IllegalStateException("Missing map in gallery");
+    var spawn = new BlockPos(bx + cols / 2, standing, displayZ);
+    level.getGameRules().set(GameRules.RESPAWN_RADIUS, 0, test);
+    test.setRespawnData(LevelData.RespawnData.of(Level.OVERWORLD, spawn, 180, 0));
+    test.saveEverything(true, true, true);
+    Files.writeString(output.resolve("gallery.txt"),
+        String.format(Locale.ROOT, "%d %d %d %d %d%n", cols, rows, spawn.getX(), spawn.getY(), spawn.getZ()));
+    OUT.printf(Locale.ROOT, "%d maps in glow item frames at %s%n", seen.length, spawn);
+  }
+
+  public static void main(String[] args) throws Exception {
+    if (args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
+        : (args[0].equals("surface") || args[0].equals("filled-maps") || args[0].equals("surface-maps")) ? args.length == 6
+        : (args[0].equals("save") || args[0].equals("reopen")) && args.length == 5))
+      throw new IllegalArgumentException(
+          "surface|filled-maps|surface-maps SEED X Z WIDTH OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
+    Thread.currentThread().setUncaughtExceptionHandler((thread, failure) -> failure.printStackTrace(ERRORS));
+    SharedConstants.tryDetectVersion();
+    Bootstrap.bootStrap();
+    String action = args[0];
+    long seed = Long.parseLong(args[1]);
+    int x = Integer.parseInt(args[2]), z = Integer.parseInt(args[3]);
+    boolean reopen = action.equals("reopen");
+    boolean combined = action.equals("surface-maps");
+    boolean surface = action.equals("surface") || combined;
+    boolean maps = action.equals("filled-maps") || combined;
+    if (surface || maps) {
+      String version = SharedConstants.getCurrentVersion().id();
+      if (!version.equals(VERSION))
+        throw new IllegalStateException("the survey requires " + VERSION + ", found " + version);
+      guard();
+    }
+    boolean display = action.equals("gallery");
+    Path root = Path.of(args[args.length - 1]).toAbsolutePath();
+    String folder = "Earth-" + seed;
+    if (!reopen && Files.exists(root.resolve(folder))) {
+      throw new IllegalArgumentException("choose a fresh working directory");
+    }
+    if (reopen && !Files.isRegularFile(root.resolve(folder).resolve("level.dat"))) {
+      throw new IllegalArgumentException("no level.dat in test copy");
+    }
+    int width = (surface || maps || display) ? Integer.parseInt(args[4]) : 16;
+    if (width <= 0 || width % 4 != 0 || width > 4096 || Math.abs((long) x) + width / 2 > 29999984
+        || Math.abs((long) z) + width / 4 > 29999984)
+      throw new IllegalArgumentException("invalid frame");
+    Files.createDirectories(root);
+    var loader = LevelStorageSource.createDefault(root);
+    try (var access = loader.validateAndCreateAccess(folder)) {
+      if (reopen) {
+        var summary = access.fixAndGetSummary();
+        if (!summary.isCompatible() || summary.requiresManualConversion())
+          throw new IllegalStateException("incompatible save");
+        OUT.println("Loading " + summary.getLevelName());
+      }
+      try (var world = testWorld(access, seed, reopen, display, surface)) {
+        if (world.overworld().getSeed() != seed || world.isPublished())
+          throw new IllegalStateException("unexpected test world");
+        if (surface || maps) {
+          try {
+            if (surface) collect(world, x, z, width, root);
+            if (maps) filledMaps(world, x, z, width, root);
+          } catch (Throwable failure) {
+            // The normal shutdown waits forever if chunk generation failed.
+            fail(failure);
+          }
+          // A plain survey only needs the closed column files. Map runs
+          // shut down normally to make the saved map NBT available too.
+          if (!maps) Runtime.getRuntime().halt(0);
+        } else if (display) {
+          gallery(world, x, z, width, Path.of(args[5]), root);
+        } else {
+          landing(world, x, z, reopen);
+        }
+      }
+    } finally {
+      Util.shutdownExecutors();
+    }
+  }
+}

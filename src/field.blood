@@ -1,0 +1,353 @@
+/// Allocation-free work items. CPU chunks pass their starting index. GPU launches use zero.
+/// Slices retain the bounds checks on both targets.
+namespace earthfinder;
+
+@inline(always)
+pub fn lerp32(a: f32,b: f32,t: f32) -> f32 { a+t*(b-a) }
+@inline(always)
+pub fn fade32(t: f32) -> f32 { t*t*t*(10.0+t*(6.0*t-15.0)) }
+@inline(always) @overflow(wrap)
+pub fn dot_plane(p: [f32], i: u64, x: f32, z: f32) -> f32 {
+    p[i]*x+p[i+1]*z+p[i+2]
+}
+@inline(always) @overflow(wrap)
+pub fn perlin(p: [f32], layer: u64, x: f32, z: f32) -> f32 {
+    let ix = x.floor()
+    let iz = z.floor()
+    let u = x-ix
+    let v = z-iz
+    let a = ix.to_i32().to_u32().to_u64() & 255
+    let b = iz.to_i32().to_u32().to_u64() & 255
+    let row = layer*262144+b*1024
+    let next = layer*262144+((b+1)&255)*1024
+    let left = a*4
+    let right = ((a+1)&255)*4
+    let fx = fade32(u)
+    let lo = lerp32(dot_plane(p,row+left,u,v),dot_plane(p,row+right,u-1.0,v),fx)
+    let hi = lerp32(dot_plane(p,next+left,u,v-1.0),dot_plane(p,next+right,u-1.0,v-1.0),fx)
+    lerp32(lo,hi,fade32(v))
+}
+
+@inline(always) @overflow(wrap)
+pub fn layer_value(planes: [f32], offsets: [f32], j: u64, x: f32, z: f32) -> f32 {
+    perlin(planes,j,x+offsets[j*3],z+offsets[j*3+1])
+}
+@inline(always) @overflow(wrap)
+pub fn local_value(p: [f32], phases: [f32], base: u64, j: u64, x: f32, z: f32) -> f32 {
+    let k = base+j*3
+    let s = phases[k+2]
+    perlin(p,j,phases[k]+s*x,phases[k+1]+s*z)
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_expand(i: u64, start: u64, mut out: [f32], perm: [f32], grad: [f32], offsets: [f32]) {
+    let j = i>>16
+    let p = j*256
+    let z = (i>>8)&255
+    let y = perm[p+(i&255)].to_u64()+offsets[j*3+2].to_u64()
+    let a = perm[p+(y&255)].to_u64()
+    let b = perm[p+((y+1)&255)].to_u64()
+    let upper = j*128+4*(perm[p+((z+a)&255)].to_u64()&15)
+    let lower = j*128+64+4*(perm[p+((z+b)&255)].to_u64()&15)
+    let at = (i-start)*4
+    out[at] = grad[upper]+grad[lower]
+    out[at+1] = grad[upper+1]+grad[lower+1]
+    out[at+2] = grad[upper+2]+grad[lower+2]
+    out[at+3] = 0.0
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_tile(i: u64, start: u64, mut out: [f32], cfg: [f32], planes: [f32], offsets: [f32]) {
+    let n = cfg[0].to_u64()
+    let base = 9*cfg[1].to_u64()
+    let margin = cfg[2].to_u64()
+    let cols = n+2*margin
+    let x = ((i%cols+n-margin)%n).to_f32()*256.0/cfg[0]
+    let z = ((i/cols+n-margin)%n).to_f32()*256.0/cfg[0]
+    let total = 0.0f32
+    for j in 0u64..5 {
+        total += layer_value(planes,offsets,base+j,x,z)
+        x *= 2.0
+        z *= 2.0
+    }
+    out[i-start] = total
+}
+
+@inline(always)
+pub fn window_score(dot: f32, sum: f32, sq: f32, cfg: [f32]) -> f32 {
+    let inv = 2.0/(cfg[1]*cfg[1])
+    let mean = sum*inv
+    let bias = mean+cfg[4]
+    dot - cfg[2]*(sq*inv-mean*mean) - cfg[3]*bias*bias
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_score(i: u64, start: u64, mut out: [f32], cfg: [f32], field: [f32], filter: [f32]) {
+    let n = cfg[0].to_u64()
+    let w = cfg[1].to_u64()
+    let p = (i/n+16-w/4)*(n+32)+i%n+16-w/2
+    let sum = 0.0f32
+    let sq = 0.0f32
+    let dot = 0.0f32
+    for j in 0u64..(w/2) {
+        let row = p+j*(n+32)
+        for x in 0u64..w {
+            let v = field[row+x]
+            dot += v*filter[j*w+x]
+            sum += v
+            sq += v*v
+        }
+    }
+    out[i-start] = window_score(dot,sum,sq,cfg)
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_gather(i: u64, start: u64, mut out: [f32], cfg: [f32], tiles: [f32], positions: [f32], planes: [f32], offsets: [f32]) {
+    let n = cfg[0].to_u64()
+    let w = cfg[1].to_u64()
+    let side = cfg[2].to_u64()
+    let p = positions[i%positions.len()].to_bits().to_u64()
+    let k = i/positions.len()
+    let x = (p%n + n + k%w - w/2)%n
+    let z = (p/n + n + k/w - w/4)%n
+    let dest = (i-start)*4
+    out[dest] = tiles[(z+16)*(n+32)+x+16]
+    if cfg.len()>3 { return }
+    let xx = x.to_f32()*256.0/cfg[0]
+    let zz = z.to_f32()*256.0/cfg[0]
+    let e = 0.0f32
+    let r = 0.0f32
+    for j in 0u64..5 {
+        if j != 2 { e += layer_value(planes,offsets,18+5*side+j,xx,zz) }
+        if j >= 2 { r += layer_value(planes,offsets,26+3*side+j,xx,zz) }
+        xx *= 2.0
+        zz *= 2.0
+    }
+    out[dest+1] = e
+    out[dest+2] = r
+    out[dest+3] = 0.0
+}
+
+@inline(always)
+pub fn bound32(a: f32, max: f32) -> f32 {
+    if a < 0.0 { 0.0 } else if a > max { max } else { a }
+}
+@inline(always) @overflow(wrap)
+pub fn lookup_depth(table: [f32], c: f32, e: f32, r: f32) -> f32 {
+    let x = bound32((c+0.205)*200.0,159.9999)
+    let y = bound32((e+0.85)*40.0,63.9999)
+    let z = bound32(r.abs()*80.0,79.9999)
+    let ix = x.to_u64()
+    let iy = y.to_u64()
+    let iz = z.to_u64()
+    let t = (ix*65+iy)*81+iz
+    let dx = x-ix.to_f32()
+    let dy = y-iy.to_f32()
+    let dz = z-iz.to_f32()
+    let a = lerp32(lerp32(table[t],table[t+1],dz),lerp32(table[t+81],table[t+82],dz),dy)
+    let u = t+5265
+    let b = lerp32(lerp32(table[u],table[u+1],dz),lerp32(table[u+81],table[u+82],dz),dy)
+    lerp32(a,b,dx)
+}
+@inline(always)
+pub fn softsign(x: f32, variance: f32) -> f32 { x/(x*x+variance).sqrt() }
+@inline(always)
+pub fn dry_score(table: [f32], c: f32, e: f32, r: f32, smoothing: f32, mix: f32) -> f32 {
+    let d = if c <= -0.19 { -0.115f32 } else { lookup_depth(table,c,e,r) }
+    lerp32(softsign(d+0.024,smoothing*smoothing),softsign(c+0.18,0.0016),mix)
+}
+
+// The host eliminates incompatible and out-of-bounds pairs before scoring.
+@inline(always) @overflow(wrap)
+pub fn k_pairs(i: u64, start: u64, mut out: [f32], cfg: [f32], ids: [f32], a: [f32], b: [f32], filter: [f32], table: [f32]) {
+    let na = cfg[0].to_u64()
+    let nb = cfg[1].to_u64()
+    let left = ids[2*i].to_u64()
+    let right = ids[2*i+1].to_u64()
+    let total = 0.0f32
+    if cfg.len()>3 {
+        for j in 0u64..filter.len() {
+            let x=a[(na*j+left)*4]+b[(nb*j+right)*4]+cfg[2]
+            total+=filter[j]*softsign(x,cfg[3])
+        }
+        out[i-start]=total
+        return
+    }
+    for j in 0u64..filter.len() {
+        let u = (na*j+left)*4
+        let v = (nb*j+right)*4
+        let c = a[u]+b[v]
+        let e = a[u+1]+b[v+1]
+        let r = a[u+2]+b[v+2]
+        total += filter[j]*dry_score(table,c,e,r,0.026,cfg[2])
+    }
+    out[i-start] = total
+}
+
+@inline(always) @overflow(wrap)
+pub fn temperature(planes: [f32],phases: [f32],base: u64,x: f32,z: f32) -> f32 {
+    local_value(planes,phases,base,34,x,z)+local_value(planes,phases,base,36,x,z)
+        +local_value(planes,phases,base,37,x,z)+local_value(planes,phases,base,39,x,z)
+}
+@inline(always)
+pub fn freezing(c: f32,temp: f32,base: f32) -> f32 {
+    let cold=0.5f32+0.5*softsign(-0.45-temp,0.028*0.028)
+    let shallow=0.5f32+0.5*softsign(c+0.455,0.026*0.026)
+    let shore=0.5f32+0.5*softsign(-0.178-c,0.015*0.015)
+    cold*(0.075+0.79*shallow*shore+0.41*(1.0-shore))*(1.0-base)
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_sample(i: u64, start: u64, mut out: [f32], cfg: [f32], planes: [f32], phases: [f32], table: [f32]) {
+    let w = cfg[0].to_u64()
+    let layers = cfg[1].to_u64()
+    let base = (i/(w*w/2))*121
+    let p = i%(w*w/2)
+    let step = phases[base+120]/cfg[0]
+    let x = ((p%w).to_f32()-0.5*cfg[0]+0.5)*step
+    let z = ((p/w).to_f32()-0.25*cfg[0]+0.5)*step
+    let c = 0.0f32
+    for j in 0u64..layers {
+        c += local_value(planes,phases,base,j,x,z)
+        c += local_value(planes,phases,base,9+j,x,z)
+    }
+    if cfg[4]==1.0 { out[i-start] = c; return }
+    if cfg[4]==2.0 {
+        out[i-start]=temperature(planes,phases,base,x,z)
+        return
+    }
+    let e = 0.0f32
+    let r = 0.0f32
+    if c > -0.19 {
+        for j in 18u64..28 {
+            if j!=20 && j!=25 { e += local_value(planes,phases,base,j,x,z) }
+        }
+        for j in 28u64..34 { r += local_value(planes,phases,base,j,x,z) }
+    }
+    let dry=0.5f32+0.5*dry_score(table,c,e,r,cfg[2],cfg[3])
+    if cfg[4]>=3.0 && dry<0.93 && c> -0.65 {
+        let t=temperature(planes,phases,base,x,z)
+        if t< -0.31 {
+            let ice=freezing(c,t,dry)
+            out[i-start]=dry+(if cfg[4]==4.0 { 1.04f32 } else { 0.97f32 })*ice
+            return
+        }
+    }
+    out[i-start]=dry
+}
+
+pub fn World.phases(w: World, basis: Basis, x: f64, z: f64, width: f32, mut out: Vec<f32>) {
+    for j in 0u64..LAYERS {
+        let step = basis.layers[j].frequency
+        let u = w.origins[3*j]+x*step
+        let v = w.origins[3*j+1]+z*step
+        out.push((u-256.0*(u/256.0).floor()).to_f32())
+        out.push((v-256.0*(v/256.0).floor()).to_f32())
+        out.push(step.to_f32())
+    }
+    out.push(width)
+}
+
+// Only a stratified sample and one selection bit per grid point cross the PCIe bus.
+@inline(always) @overflow(wrap)
+pub fn k_sparse(i: u64, start: u64, mut out: [f32], cfg: [f32], scores: [f32], step: [f32]) {
+    let n = cfg[0].to_u64()
+    let stride = step[0].to_u64()
+    let w = (n+stride-1)/stride
+    out[i-start] = scores[(i/w*stride)*n+i%w*stride]
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_bits(i: u64, start: u64, mut out: [f32], cfg: [f32], scores: [f32], cut: [f32]) {
+    let count = cfg[0].to_u64()*cfg[0].to_u64()
+    let word = 0u32
+    for j in 0u64..32 {
+        let p = i*32+j
+        if p<count && scores[p]>=cut[0] { word |= 1u32 << j.to_u32() }
+    }
+    out[i-start]=std.f32.from_bits(word)
+}
+
+// One warp per dot product. Split the independent partial sums to keep the portable
+// CPU implementation and generated GPU module on the same reduction order.
+@inline(always) @overflow(wrap)
+pub fn k_product(i: u64, start: u64, mut out: [f32], cfg: [f32], pictures: [f32], fields: [f32]) {
+    let size = cfg[0].to_u64()
+    let n = cfg[1].to_u64()
+    let k = i/32
+    let left = k/n*size
+    let right = k%n*size
+    let p = i%32
+    let sum = 0.0f32
+    while p<size {
+        sum += pictures[left+p]*fields[right+p]
+        p+=32
+    }
+    out[i-start]=sum
+}
+@inline(always) @overflow(wrap)
+pub fn k_reduce(i: u64, start: u64, mut out: [f32], cfg: [f32], partials: [f32], scale: [f32]) {
+    let lanes = cfg[0].to_u64()
+    let sum = 0.0f32
+    for j in 0u64..lanes { sum+=partials[lanes*i+j] }
+    out[i-start]=sum*scale[0]
+}
+// Compute four overlapping windows in one GPU thread. Advancing the tap
+// consumes one new field value while the other three stay in registers.
+// Preserve the scalar order of accumulation to keep threshold ties stable.
+@inline(always) @overflow(wrap)
+pub fn k_strip(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],filter: [f32]) {
+    let n=cfg[0].to_u64()
+    let w=cfg[1].to_u64()
+    let index=i*4
+    let x=index%n
+    if x+4>n {
+        for k in 0u64..4 {
+            if index+k<n*n { k_score(index+k,start,mut out,cfg,field,filter) }
+        }
+        return
+    }
+    let p=(index/n+16-w/4)*(n+32)+x+16-w/2
+    let a=0.0f32
+    let b=0.0f32
+    let c=0.0f32
+    let d=0.0f32
+    let sa=0.0f32
+    let sb=0.0f32
+    let sc=0.0f32
+    let sd=0.0f32
+    let qa=0.0f32
+    let qb=0.0f32
+    let qc=0.0f32
+    let qd=0.0f32
+    for j in 0u64..(w/2) {
+        let row=p+j*(n+32)
+        let v0=field[row]
+        let v1=field[row+1]
+        let v2=field[row+2]
+        for tap in 0u64..w {
+            let v3=field[row+tap+3]
+            let f=filter[j*w+tap]
+            a+=v0*f
+            b+=v1*f
+            c+=v2*f
+            d+=v3*f
+            sa+=v0
+            sb+=v1
+            sc+=v2
+            sd+=v3
+            qa+=v0*v0
+            qb+=v1*v1
+            qc+=v2*v2
+            qd+=v3*v3
+            v0=v1
+            v1=v2
+            v2=v3
+        }
+    }
+    let k=index-start
+    out[k]=window_score(a,sa,qa,cfg)
+    out[k+1]=window_score(b,sb,qb,cfg)
+    out[k+2]=window_score(c,sc,qc,cfg)
+    out[k+3]=window_score(d,sd,qd,cfg)
+}

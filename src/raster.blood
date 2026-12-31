@@ -1,0 +1,128 @@
+namespace earthfinder;
+
+pub const CANVAS: u64 = 1024;
+pub const CELLS: u64 = 524288;
+
+// Round half-way cases to the nearest even pixel, as in the original mask and frame fits.
+pub fn round_pixel(x: f64) -> i64 {
+    let a = x.floor()
+    let i = a.to_i64()
+    if x-a > 0.5 || (x-a==0.5 && i%2!=0) { i+1 } else { i }
+}
+
+pub fn decode_image(path: str) -> image.Image needs { std.sys.Fs } fails { Problem } {
+    let raw = read_file(path)?
+    image.decode(raw,image.Caps.default()) catch { _ => fail Problem { message: "Cannot decode mask $path" } }
+}
+pub fn save_png(path: str, src: image.Image) needs { std.sys.Fs } fails { Problem } {
+    let bytes = image.png_encode(src) catch { _ => fail Problem { message: "Cannot encode $path" } }
+    write_file(path,bytes)?
+}
+
+pub fn mask_image(src: image.Image) -> Vec<f32> fails { Problem } {
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    if w==0 || h==0 || src.pixels.len()!=4*w*h { fail Problem { message: "Empty or invalid mask image" } }
+    let out_w = if w>=2*h { CANVAS } else { std.num.max(1i64,round_pixel(w.to_f64()*512.0/h.to_f64())).to_u64() }
+    let out_h = if w<2*h { CANVAS/2 } else { std.num.max(1i64,round_pixel(h.to_f64()*1024.0/w.to_f64())).to_u64() }
+    let sx = round_pixel((CANVAS-out_w).to_f64()*0.5).to_u64()
+    let sz = round_pixel((CANVAS/2-out_h).to_f64()*0.5).to_u64()
+    let lum = Vec.filled(w*h*4,255u8)
+    for i in 0u64..(w*h) {
+        let k = 4*i
+        let y = (19595*src.pixels[k].to_u64()+38470*src.pixels[k+1].to_u64()+7471*src.pixels[k+2].to_u64()+32768)>>16
+        let v = ((y*src.pixels[k+3].to_u64()+127)/255).to_u8()
+        lum[k] = v
+        lum[k+1] = v
+        lum[k+2] = v
+    }
+    let gray = image.Image { w: src.w, h: src.h, pixels: move lum }
+    let fit = image.resample(gray,out_w.to_u32(),out_h.to_u32(),.Box) catch {
+        _ => fail Problem { message: "Cannot resample the target mask" }
+    }
+    let mask = Vec.filled(CELLS,0.0f32)
+    let count = 0u64
+    for j in 0u64..out_h {
+        for i in 0u64..out_w {
+            let value = fit.pixels[4*(j*out_w+i)]
+            if value>=128 { count+=1 }
+            mask[(sz+j)*CANVAS+sx+i] = value.to_f32()/255.0
+        }
+    }
+    if count==0 || count==CELLS { fail Problem { message: "Use a mask with white land and dark ocean" } }
+    mask
+}
+pub fn read_mask(path: str) -> Vec<f32> needs { std.sys.Fs } fails { Problem } {
+    let img = decode_image(path)?
+    mask_image(img)?
+}
+
+// Resize 2:1 floating-point maps with a separable box filter. Shrinking selects the
+// source pixel centres in each output cell. Enlarging uses nearest pixel centres.
+@derive(Copy)
+priv struct Bin { lo: u64, hi: u64 }
+priv fn bins(n: u64, width: u64) -> Vec<Bin> {
+    let ranges: Vec<Bin> = Vec.with_capacity(width)
+    for i in 0u64..width {
+        let a = (i*n*2+width)/(width*2)
+        let b = ((i+1)*n*2+width)/(width*2)
+        let p = ((2*i+1)*n)/(2*width)
+        ranges.push(if width>n { Bin { lo: p, hi: p+1 } } else { Bin { lo: a, hi: b } })
+    }
+    ranges
+}
+
+@overflow(wrap)
+pub fn resize(src: [f32], n: u64, w: u64) -> Vec<f32> {
+    let out = Vec.filled(w*w/2,0.0f32)
+    if n==w {
+        for i in 0u64..src.len() { out[i]=src[i] }
+        return out
+    }
+    let range = bins(n,w)
+    let h = n/2
+    let buf = Vec.filled(h*w,0.0f32)
+    for z in 0u64..h {
+        for x in 0u64..w {
+            let r = range[x]
+            let sum = 0.0f64
+            for j in r.lo..r.hi { sum += src[z*n+j].to_f64() }
+            buf[z*w+x] = (sum/(r.hi-r.lo).to_f64()).to_f32()
+        }
+    }
+    for z in 0u64..(w/2) {
+        let r = range[z]
+        for x in 0u64..w {
+            let sum = 0.0f64
+            for j in r.lo..r.hi { sum += buf[j*w+x].to_f64() }
+            out[z*w+x] = (sum/(r.hi-r.lo).to_f64()).to_f32()
+        }
+    }
+    out
+}
+
+pub fn raster_indices(src: u64, dst: u64) -> Vec<u64> {
+    [((i*2+1)*src)/(2*dst) for i in 0u64..dst]
+}
+pub fn rasterize(mask: [u8], src: u64, dst: u64) -> Vec<u8> {
+    let index = raster_indices(src,dst)
+    let result = Vec.filled(dst*dst/2,0u8)
+    for z in 0u64..(dst/2) {
+        for x in 0u64..dst { result[z*dst+x] = mask[index[z]*src+index[x]] }
+    }
+    result
+}
+
+pub fn normalize(mut x: [f32]) {
+    let sum = 0.0f64
+    for v in x { sum += v.abs().to_f64() }
+    if sum>0.0 {
+        let f = (1.0/sum).to_f32()
+        for i in 0u64..x.len() { x[i] *= f }
+    }
+}
+pub fn average(x: [f32]) -> f32 {
+    let sum = 0.0f64
+    for v in x { sum += v.to_f64() }
+    (sum/x.len().to_f64()).to_f32()
+}

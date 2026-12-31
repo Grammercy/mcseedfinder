@@ -1,0 +1,194 @@
+namespace earthfinder;
+
+pub const NATURAL_EARTH: str = "data/ne_110m_land.zip";
+pub const LAND_DIGEST: str = "1926c621afd6ac67c3f36639bb1236134a48d82226dc675d3e3df53d02d2a3de";
+@derive(Copy)
+pub struct GeoPoint { pub lon: f64,pub lat: f64 }
+pub struct Ring { pub shape: u64,pub points: Vec<GeoPoint> }
+pub struct RegionMask { pub name: str,pub mask: Vec<u8> }
+pub fn region_names() -> Vec<str> { ["Australia","Greenland","Antarctica"] }
+pub fn island_names() -> Vec<str> { ["Australia","Greenland","New Guinea","Borneo","Madagascar","Baffin"] }
+
+pub fn natural_earth(archive: [u8]) -> Vec<Ring> fails { Problem } {
+    if std.text.to_hex([byte for byte in std.crypto.sha256(archive)])!=LAND_DIGEST {
+        fail Problem { message:"Expected the pinned Natural Earth 110m land archive, version 4.0.0" }
+    }
+    let a=zip.Archive.from_bytes(archive) catch { _ => fail Problem { message:"Cannot decode Natural Earth ZIP" } }
+    let shp=entry(a,"ne_110m_land.shp")?
+    let rings: Vec<Ring> = []
+    let off=100u64
+    let shape=0u64
+    while off+8<=shp.len() {
+        let bytes=2*std.bytes.load_u32_be(shp,off+4).to_u64()
+        off+=8
+        if bytes<44 || off+bytes>shp.len() || std.bytes.load_u32_le(shp,off)!=5 {
+            fail Problem { message:"Invalid Natural Earth polygon record" }
+        }
+        let parts=std.bytes.load_u32_le(shp,off+36).to_u64()
+        let count=std.bytes.load_u32_le(shp,off+40).to_u64()
+        let first=off+44+4*parts
+        if parts==0 || first+16*count>off+bytes { fail Problem { message:"Truncated polygon" } }
+        for k in 0u64..parts {
+            let start=std.bytes.load_u32_le(shp,off+44+4*k).to_u64()
+            let end=if k+1<parts { std.bytes.load_u32_le(shp,off+48+4*k).to_u64() } else { count }
+            if start>=end || end>count { fail Problem { message:"Invalid polygon part" } }
+            let points: Vec<GeoPoint> = []
+            for i in start..end {
+                let lon=std.f64.from_bits(std.bytes.load_u64_le(shp,first+16*i))
+                let lat=std.f64.from_bits(std.bytes.load_u64_le(shp,first+16*i+8))
+                points.push(GeoPoint { lon,lat })
+            }
+            rings.push(Ring { shape,points })
+        }
+        off+=bytes
+        shape+=1
+    }
+    if shape<127 || off!=shp.len() { fail Problem { message:"Incomplete Natural Earth archive" } }
+    rings
+}
+
+@derive(Copy)
+pub struct Vertex { pub x: i64,pub y: i64 }
+priv fn geo_vertices(points: [GeoPoint],local: bool) -> Vec<Vertex> {
+    if !local {
+        return [Vertex { x:((p.lon+180.0)*4096.0/360.0).to_i64(),y:((90.0-p.lat)*2048.0/180.0).to_i64() } for p in points]
+    }
+    let west=180.0f64
+    let east= -180.0f64
+    let north= -90.0f64
+    let south=90.0f64
+    for p in points {
+        west=west.min(p.lon)
+        east=east.max(p.lon)
+        north=north.max(p.lat)
+        south=south.min(p.lat)
+    }
+    let lon=(west+east)*0.5
+    let lat=(north+south)*0.5
+    let stretch=(lat*3.141592653589793/180.0).cos()
+    let scale=0.8*(4096.0/((east-west)*stretch)).min(2048.0/(north-south))
+    [Vertex { x:((p.lon-lon)*stretch*scale+2048.0).to_i64(),y:((lat-p.lat)*scale+1024.0).to_i64() } for p in points]
+}
+priv fn span(mut pixels: [u8],w: u64,y: i64,lo: i64,hi: i64) {
+    if y<0 || y>=w.to_i64()/2 { return }
+    let start=std.num.max(0i64,lo)
+    let end=std.num.min(hi,w.to_i64()-1)
+    for x in start..(end+1) { pixels[y.to_u64()*w+x.to_u64()]=255 }
+}
+
+// Narrow diagonal tips can miss the entire next scanline. At a shared upper
+// vertex, extend one crossing to the pixel adjacent to the nearer edge below.
+priv fn tip(a: Vertex,b: Vertex,c: Vertex) -> f32 {
+    let x=b.x.to_f32()
+    if a.y<=b.y || c.y<=b.y { return x }
+    let left=(a.x-b.x).to_f32()/(a.y-b.y).to_f32()
+    let right=(c.x-b.x).to_f32()/(c.y-b.y).to_f32()
+    if left>1.0 && right>1.0 { return x+left.min(right).round()-1.0 }
+    if left< -1.0 && right< -1.0 { return x+left.max(right).round()+1.0 }
+    x
+}
+// Projected vertices lie on pixel centres. Horizontal edges include their endpoints.
+pub fn fill_polygon(mut pixels: [u8],w: u64,polygon: [Vertex]) {
+    if polygon.len()<3 { return }
+    let lo=w.to_i64()/2
+    let hi=0i64
+    for p in polygon { lo=std.num.min(lo,p.y); hi=std.num.max(hi,p.y) }
+    let rows: Vec<Vec<f32>> = []
+    for _j in lo..=hi { rows.push([]) }
+    let n=polygon.len()
+    if polygon[n-1].x==polygon[0].x && polygon[n-1].y==polygon[0].y { n-=1 }
+    for k in 0u64..n {
+        let a=polygon[k]
+        let b=polygon[(k+1)%n]
+        if a.y==b.y {
+            span(mut pixels,w,b.y,std.num.min(a.x,b.x),std.num.max(a.x,b.x))
+        } else {
+            let slope=(b.x-a.x).to_f32()/(b.y-a.y).to_f32()
+            let end=std.num.max(a.y,b.y)
+            for y in std.num.min(a.y,b.y)..=end {
+                let x=if y==a.y { tip(polygon[(k+n-1)%n],a,b) } else { (y-a.y).to_f32()*slope+a.x.to_f32() }
+                let j=(y-lo).to_u64()
+                rows[j].push(x)
+                if y==end && end<hi { rows[j].push(x) }
+            }
+        }
+    }
+    for i in 0u64..rows.len() {
+        let row=rows[i].clone()
+        row.sort_by(|x: f32,y: f32| -> std.Ordering { descending(y,x) })
+        for j in 0u64..(row.len()/2) {
+            let left=(row[2*j]+0.5).floor().to_i64()
+            let right=(row[2*j+1]-0.5).ceil().to_i64()
+            span(mut pixels,w,lo+i.to_i64(),left,right)
+        }
+    }
+}
+// Preserve both rounds of the separable 4:1 BOX reduction.
+pub fn reduce_mask(src: [u8]) -> Vec<u8> {
+    let result=Vec.filled(CELLS,0u8)
+    for i in 0u64..CELLS {
+        let start=(i/1024)*16384+(i%1024)*4
+        let sum=0u64
+        for k in 0u64..4 {
+            let j=start+4096*k
+            sum+=(src[j].to_u64()+src[j+1].to_u64()+src[j+2].to_u64()+src[j+3].to_u64()+2)/4
+        }
+        result[i]=((sum+2)/4).to_u8()
+    }
+    result
+}
+pub fn geo_mask(all: [Ring],id: Option<u64>,local: bool) -> Vec<u8> {
+    let pixels=Vec.filled(4096*2048,0u8)
+    for ring in all {
+        if id is .Some(n) && n!=ring.shape { continue }
+        fill_polygon(mut pixels,4096,geo_vertices(ring.points,local))
+    }
+    reduce_mask(pixels)
+}
+pub fn region_masks() -> Vec<RegionMask> needs { std.sys.Fs } fails { Problem } {
+    let all=natural_earth(read_file(NATURAL_EARTH)?)?
+    let ids=[21u64,126,7]
+    let names=region_names()
+    let result: Vec<RegionMask> = []
+    for i in 0u64..3 {
+        let area=geo_mask(all,.Some(ids[i]),false)
+        let mask=[if v>=128 { 1u8 } else { 0u8 } for v in area]
+        result.push(RegionMask { name:names[i].clone(),mask })
+    }
+    result
+}
+pub fn save_gray(path: str,values: [u8],w: u64) needs { std.sys.Fs } fails { Problem } {
+    let img=blank(w)
+    for i in 0u64..values.len() { paint(mut img.pixels,i,65793*values[i].to_u32(),255) }
+    save_png(path,img)?
+}
+pub fn shape_masks(dir: str) needs { std.sys.Fs } fails { Problem } {
+    mkdir(dir)?
+    let heart=Vec.filled(CELLS,0u8)
+    let ring=Vec.filled(CELLS,0u8)
+    let vertices: Vec<Vertex> = []
+    for j in 0u64..2000 {
+        let t=j.to_f64()*6.283185307179586/1999.0
+        let s=t.sin()
+        let u=16.0*s*s*s
+        let v=13.0*t.cos()-5.0*(2.0*t).cos()-2.0*(3.0*t).cos()-(4.0*t).cos()
+        vertices.push(Vertex { x:(512.0+14.0*u).to_i64(),y:(220.0-14.0*v).to_i64() })
+    }
+    fill_polygon(mut heart,CANVAS,vertices)
+    for i in 0u64..CELLS {
+        let x=((i%CANVAS).to_f32()+0.5-512.0)/174.0
+        let y=(265.0-(i/CANVAS).to_f32()-0.5)/174.0
+        let r=x*x+y*y
+        if r>0.64*0.64 && r<1.32*1.32 { ring[i]=255 }
+    }
+    save_gray("$dir/heart.png",heart,CANVAS)?
+    save_gray("$dir/ring.png",ring,CANVAS)?
+    let all=natural_earth(read_file(NATURAL_EARTH)?)?
+    save_gray("$dir/earth.png",geo_mask(all,.None,false),CANVAS)?
+    let ids=[21u64,126,38,42,20,99]
+    let names=island_names()
+    for i in 0u64..ids.len() {
+        let name=std.text.ascii_lower_str(names[i].replace(" ","-"))
+        save_gray("$dir/$name.png",geo_mask(all,.Some(ids[i]),true),CANVAS)?
+    }
+}

@@ -1,0 +1,103 @@
+namespace earthfinder;
+
+pub fn transfer_maps() -> Vec<Location> {
+    let rows: Vec<Location> = [Location { key:"earth",title:"Earth" }]
+    for name in island_names() {
+        let id=std.text.ascii_lower_str(name.replace(" ","-"))
+        rows.push(Location { key:id,title:name.clone(),label:name.clone() })
+    }
+    rows
+}
+pub fn case_mask(dir: str,loc: Location) -> str needs { std.sys.Fs } fails { Problem } {
+    if loc.label=="Earth" { return "" }
+    if loc.key=="heart" || loc.key=="ring" { return "data/${loc.key}.png" }
+    let mask="$dir/target.png"
+    if !(std.sys.Fs.exists(mask) ?? false) { fail Problem { message:"Missing island mask $mask" } }
+    mask
+}
+pub fn digest_columns(s: Survey) -> str {
+    let buf: Vec<u8> = Vec.with_capacity(s.mask.len()*4)
+    buf.push_bytes(s.mask)
+    buf.push_bytes(s.heights)
+    buf.push_bytes(s.biomes)
+    std.text.to_hex([v for v in std.crypto.sha256(buf)])
+}
+
+priv fn reproduce_case(root: str,item: Location,o: Options) -> str
+    needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let dir="$root/${item.key}"
+    let expected=json_file("$dir/base.json")?
+    let f=get_frame(json_file("$dir/metrics.json")?)?
+    let cfg=options(["--out","${o.out}/${item.key}","--seed","${f.seed}","--device",o.device.clone(),"--threads","${o.threads}","--verify","1"])?
+    if item.key=="fixed" { cfg.grid=22; cfg.columns=[18,22,26,30] }
+    if item.key=="ring" { cfg.grid=21; cfg.columns=[12] }
+    let t=load_target(case_mask(dir,item)?)?
+    let proposals=run_search(cfg,t)?
+    let fitted=verify(cfg,proposals[0..1],t,.Overlap)?
+    if !f.same(fitted) { fail Problem { message:"${item.key} requires ${std.json.encode(place(f))}, found ${std.json.encode(place(fitted))}" } }
+    let s=load_survey("${cfg.out}/match-1")?
+    validate_score(expected,"score",s.frame,scores(s.mask,f.width,t,true))?
+    if !s.names.eq(get_names(expected,"biomes")?) { fail Problem { message:"Biome palette changed in $dir" } }
+    let line="${item.key}\t${f.seed}\t${f.x}\t${f.z}\t${f.width}\t${digest_columns(s)}"
+    if std.sys.Fs.exists("$root/cpu.tsv") ?? false {
+        let original=read_text("$root/cpu.tsv")?
+        if !original.contains("$line\n") { fail Problem { message:"Base column digest mismatch for ${item.key}" } }
+    }
+    line
+}
+
+pub fn reproduce(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use reproduce ROOT --out WORK [--transfer] [--only NAME] [--device cpu|cuda]" } }
+    let transfer=false
+    let only=""
+    let rest: Vec<str> = []
+    let i=1u64
+    while i<args.len() {
+        let arg=args[i]
+        i+=1
+        if arg=="--transfer" { transfer=true }
+        else if arg=="--only" { only=next_arg(args,mut i)? }
+        else { rest.push(arg.clone()) }
+    }
+    let cfg=options(rest)?
+    if cfg.out.is_empty() || absolute(cfg.out)?==absolute(args[0])? { fail Problem { message:"Use --out with a separate directory for reproduction" } }
+    let items=if transfer { transfer_maps() } else { locations(false) }
+    let report="map\tseed\tx\tz\twidth\tbase_columns_sha256\n"
+    let count=0u64
+    for item in items {
+        if !only.is_empty() && only!=item.key { continue }
+        let result=reproduce_case(args[0],item,cfg)?
+        report.push("$result\n")
+        atomic_text("${cfg.out}/checks.tsv",report)?
+        count+=1
+    }
+    if count==0 { fail Problem { message:"No such reproduction case $only" } }
+    say("Reproduced $count base surveys and scores in ${cfg.out}/checks.tsv")
+}
+
+// Run a fixed seed once for Earth and each of the six pinned Natural Earth masks.
+pub fn islands(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let cfg=options(args)?
+    if cfg.out.is_empty() || !cfg.mask.is_empty() || cfg.frame.is_some() {
+        fail Problem { message:"Use islands --out DIR [--device cpu|cuda] [--verify 1] [--world]" }
+    }
+    let masks="${cfg.out}/masks"
+    shape_masks(masks)?
+    let root=cfg.out.clone()
+    cfg.seed=2026
+    for item in transfer_maps() {
+        cfg.out="$root/${item.key}"
+        mkdir(cfg.out)?
+        if item.key!="earth" {
+            let path="${cfg.out}/target.png"
+            write_file(path,read_file("$masks/${item.key}.png")?)?
+            cfg.mask=path
+        }
+        let t=load_target(cfg.mask)?
+        let proposals=run_search(cfg,t)?
+        if cfg.verify>0 {
+            let f=verify(cfg,proposals[0..1],t,.Overlap)?
+            if cfg.world { world(f,"${cfg.out}/match-1/finished",t,cfg.threads)? }
+        }
+    }
+}

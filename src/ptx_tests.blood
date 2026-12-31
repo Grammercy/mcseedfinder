@@ -1,0 +1,5 @@
+namespace earthfinder;
+test "the device compiler rejects missing or changed entry points" {
+    let bad = try device_ir(["define hidden void @unexpected() {\n}\n"])
+    assert bad.is_err()
+}

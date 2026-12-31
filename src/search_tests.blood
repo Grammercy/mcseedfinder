@@ -1,0 +1,30 @@
+namespace earthfinder;
+test "full inverse solver recovers a known seed 42 window or reports missing game data" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Unsafe } { provide { CudaApi } {
+            let device=std.sys.Env.var("EARTH_TEST_SEARCH") ?? "cpu"
+            if std.sys.Fs.exists(game_jar()) ?? false { check_search(device)? }
+            else {
+                let outcome=try depth_table()
+                assert outcome.is_err()
+            }
+        } }
+    }
+}
+priv fn check_search(device: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, CudaApi } fails { Problem } {
+    let cpu=engine(device,4)?
+    defer cpu.close()
+    let t=Target.earth()?
+    let s=prepare(cpu,t,15,[14,18,22])?
+    defer s.close(cpu)
+    let m=cpu.model(s.basis,42)?
+    defer m.close(cpu)
+    let result=search(s,cpu,t,m,5,0.00053,700)?
+    assert result.passes.len()==3
+    assert result.matches.len()==5
+    assert result.passes[0].in_bounds==92306 && result.passes[2].compatible==695800
+    assert result.matches[4].frame.x== -7497624
+    let v=result.matches[0]
+    assert v.frame.x== -2202304 && v.frame.z==27875234 && v.frame.width==1860
+    assert (v.predicted_iou-0.4689841174707821).abs()<0.000001
+}

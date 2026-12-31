@@ -1,0 +1,41 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct CoastResult {
+    pub frame: Place,pub stage: str,pub full: f64,pub visible: f64
+    pub shore: Shore,pub ocean: Passages
+}
+pub fn assess_map(target: Target,reference: CoastReference,f: Frame,mask: [u8],stage: str) -> CoastResult {
+    let img=rasterize(mask,f.width,CANVAS)
+    let full=overlap(img,target.land,[],false).iou
+    let visible=overlap(img,target.land,target.visible,false).iou
+    let ocean=passages(img,CANVAS)
+    let shore=shoreline(reference,img,CANVAS,full,ocean)
+    CoastResult { frame:place(f),stage:stage.clone(),full,visible,shore,ocean }
+}
+pub fn coast_report(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let t=Target.earth()?
+    let reference=earth_coasts(t)
+    let results: Vec<CoastResult> = []
+    let out=""
+    let i=0u64
+    while i<args.len() {
+        let dir=args[i]
+        i+=1
+        if dir=="--out" { out=next_arg(args,mut i)?.clone(); continue }
+        if std.sys.Fs.exists("$dir/surface.npz") ?? false {
+            let s=load_surface(dir)?
+            results.push(assess_map(t,reference,s.frame,s.mask(),"full"))
+        } else {
+            let s=load_survey(dir)?
+            let land=[if v==255 { 255u8 } else { 0u8 } for v in s.mask]
+            results.push(assess_map(t,reference,s.frame,land,"base"))
+        }
+    }
+    if results.is_empty() { fail Problem { message:"Use coasts SURVEY ... [--out FILE.json]" } }
+    results.sort_by(|a: CoastResult,b: CoastResult| -> std.Ordering {
+        if a.shore.rank>b.shore.rank { .Less } else if a.shore.rank<b.shore.rank { .Greater } else { .Equal }
+    })
+    if !out.is_empty() { atomic_text(out,std.json.encode(results))? }
+    else { say(std.json.encode(results)) }
+}

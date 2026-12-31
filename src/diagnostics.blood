@@ -1,0 +1,90 @@
+namespace earthfinder;
+
+priv fn diagnostics(h: Engine, table: [f32]) -> Vec<Vec<f32>> needs { std.tasks.Tasks, CudaApi } fails { Problem } {
+    let b = noise_basis()
+    let m = h.model(b,42)?
+    defer m.close(h)
+    let depth = h.upload([v for v in table])?
+    defer h.release(depth)
+    let n = 231u64
+    let field = m.tile(h,n,1)?
+    defer h.release(field)
+    let mask = h.upload([((k*17)%113).to_f32()/7100.0-0.008 for k in 0u64..98])?
+    defer h.release(mask)
+    let cfg = h.upload([n.to_f32(),14.0,0.43,0.5,0.105])?
+    defer h.release(cfg)
+    let none = Buffer {}
+    let score = h.calculate(.Score,n*n,cfg,field,mask,none,none,none)?
+    defer h.release(score)
+    let ids = h.upload([std.f32.from_bits(((i*191)% (n*n)).to_u32()) for i in 0u64..153])?
+    defer h.release(ids)
+    let spec = h.upload([n.to_f32(),14.0,1.0])?
+    defer h.release(spec)
+    let pixels = h.calculate(.Gather,153*98,spec,field,ids,m.planes,m.offsets,none)?
+    defer h.release(pixels)
+    let xy = h.upload([(i%153).to_f32() for i in 0u64..1024])?
+    defer h.release(xy)
+    let counts = h.upload([153.0,153.0,0.37])?
+    defer h.release(counts)
+    let joint = h.calculate(.Pairs,512,counts,xy,pixels,pixels,mask,depth)?
+    defer h.release(joint)
+    let phases: Vec<f32> = []
+    m.world.phases(b,-29900000.0,133.5,1100.0,mut phases)
+    m.world.phases(b,52312.0,-4567791.0,2432.0,mut phases)
+    let sample = sample_field(h,m,depth,phases,128,9,0.018,0.04,0)?
+    defer h.release(sample)
+    let step=h.upload([7.0f32])?
+    defer h.release(step)
+    let cols=(n+6)/7
+    let sparse=h.calculate(.Sparse,cols*cols,cfg,score,step,none,none,none)?
+    defer h.release(sparse)
+    // Integer-valued inputs exercise exact threshold ties and the final partial word.
+    let tests=h.upload([((k*131)%597).to_f32() for k in 0u64..(n*n)])?
+    defer h.release(tests)
+    let cut=h.upload([500.0f32])?
+    defer h.release(cut)
+    let words=h.calculate(.Bits,(n*n+31)/32,cfg,tests,cut,none,none,none)?
+    defer h.release(words)
+    let dims=h.upload([98.0f32,1.0])?
+    defer h.release(dims)
+    let partials=h.calculate(.Product,153*32,dims,pixels,mask,none,none,none)?
+    defer h.release(partials)
+    let lanes=h.upload([32.0f32])?
+    defer h.release(lanes)
+    let scaled=h.upload([0.5f32])?
+    defer h.release(scaled)
+    let sums=h.calculate(.Reduce,153,lanes,partials,scaled,none,none,none)?
+    defer h.release(sums)
+    [h.download(field)?,h.download(score)?,h.download(pixels)?,h.download(joint)?,h.download(sample)?,
+     h.download(sparse)?,h.download(words)?,h.download(partials)?,h.download(sums)?]
+}
+pub fn check_gpu() needs { CudaApi, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
+    let cpu = engine("cpu",3)?
+    let gpu = engine("cuda",3)?
+    defer gpu.close()
+    let table = depth_table()?
+    let a = diagnostics(cpu,table)?
+    let b = diagnostics(gpu,table)?
+    let names: Vec<str> = ["tile","correlation","gather","pair scores","terrain","sparse","selection bits","products","reduction"]
+    for i in 0u64..a.len() {
+        let peak = 0.0f32
+        let sum = 0.0f64
+        let n = a[i].len()
+        if names[i]=="selection bits" {
+            for j in 0u64..n {
+                if a[i][j].to_bits()!=b[i][j].to_bits() { fail Problem { message:"GPU selection mismatch in word $j" } }
+            }
+            say("selection bits   $n words   identical")
+            continue
+        }
+        for j in 0u64..n {
+            let diff = (a[i][j]-b[i][j]).abs()
+            if !diff.is_finite() { fail Problem { message: "Nonfinite device result" } }
+            peak = peak.max(diff)
+            sum += diff.to_f64()
+        }
+        let avg = sum/n.to_f64()
+        say("${names[i]}   $n samples   max $peak   mean $avg")
+        if peak>0.002 || avg>0.00001 { fail Problem { message: "Excessive device discrepancy in ${names[i]}" } }
+    }
+}

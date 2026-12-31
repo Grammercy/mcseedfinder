@@ -1,0 +1,81 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct IconGrade { pub frame: Place,pub score: f64,pub marks: Landmarks,pub shore: Shore,pub ocean: Passages,pub full: f64 }
+
+pub fn Place.frame(p: Place) -> Frame fails { Problem } {
+    let f=Frame { seed:arg_i64(p.seed)?,x:p.x,z:p.z,width:p.width }
+    if !f.valid() || f.width>8192 { fail Problem { message:"Invalid frame for seed ${p.seed}" } }
+    f
+}
+
+// The four large shapes each need an edge in the right place. The contrasts
+// also check which side is land, even where most of the ocean is empty.
+pub fn icon_value(m: Landmarks,s: Shore) -> f64 {
+    let g=s.continents
+    let core=g.north_america.min(g.south_america).min(g.eurasia).min(g.africa)
+    let balance=(core/0.32).min(1.0)
+    let spread=m.wall().to_f64()
+    let center=(g.north_america+g.south_america+g.eurasia+g.africa)/4.0
+    0.35*spread+0.19*s.outline+0.10*center+0.09*balance+0.10*s.clear_water+0.08*s.straits
+        +0.05*g.australia.min(0.5)+0.04*m.weakest.to_f64()
+}
+
+pub fn grade_icon(f: Frame,mask: [u8],width: u64,target: [f32],refmap: CoastReference) -> IconGrade {
+    let marks=landmarks(mask,width)
+    let full=overlap(mask,target,[],false).iou
+    let picture=coast_reference([if p>=128 { 1.0f32 } else { 0.0f32 } for p in mask],width)
+    let s=refmap.compare(picture,full,picture.ocean)
+    IconGrade { frame:place(f),score:icon_value(marks,s),marks,shore:s,ocean:picture.ocean,full }
+}
+
+pub fn detailed_icons(o: Options,picks: [IconPick]) -> Vec<IconPick>
+    needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
+    let t=load_target(o.mask)?
+    let earth=is_earth(t)
+    let refmap=earth_coasts(t)
+    let target=resize(t.land,CANVAS,COAST_WIDTH)
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let table=h.upload(depth_table()?)?
+    defer h.release(table)
+    let b=noise_basis()
+    let first=0u64
+    let results: Vec<IconGrade> = []
+    let start=std.sys.Clock.now()
+    while first<picks.len() {
+        let end=std.num.min(first+96,picks.len())
+        let rows=[picks[i].frame for i in first..end]
+        let values=sketches(h,b,table,rows,COAST_WIDTH,COAST_WIDTH/2,COAST_WIDTH)?
+        let n=COAST_WIDTH*COAST_WIDTH/2
+        for i in 0u64..rows.len() {
+            let offset=i*n
+            let mask=[if values[offset+j]>=0.5 { 255u8 } else { 0u8 } for j in 0u64..n]
+            let row=grade_icon(rows[i],mask,COAST_WIDTH,target,refmap)
+            if !earth { row.score=0.68*row.shore.outline+0.24*row.shore.clear_water+0.08*row.full }
+            results.push(move row)
+        }
+        first=end
+        if first%960==0 || first==picks.len() {
+            say("$first/${picks.len()} coastlines checked in ${elapsed(start,std.sys.Clock.now())} ms")
+        }
+    }
+    results.sort_by(|a: IconGrade,b: IconGrade| -> std.Ordering {
+        if a.score>b.score { .Less } else if a.score<b.score { .Greater } else { .Equal }
+    })
+    atomic_text("${o.out}/coastlines.json",std.json.encode(results))?
+    let out: Vec<IconPick> = []
+    for row in results { out.push(IconPick { frame:row.frame.frame()?,marks:row.marks,score:row.score.to_f32() }) }
+    out
+}
+
+pub fn read_icons(path: str,limit: u64) -> Vec<IconPick> needs { std.sys.Fs } fails { Problem } {
+    let data=std.json.decode<Vec<IconRecord>>(read_text(path)?) catch { _ => fail Problem { message:"Bad recognition rows in $path" } }
+    if data.is_empty() { fail Problem { message:"Empty shortlist in $path" } }
+    let out: Vec<IconPick> = []
+    for i in 0u64..std.num.min(data.len(),limit) {
+        let row=data[i]
+        out.push(IconPick { frame:row.frame.frame()?,marks:row.marks,score:row.score })
+    }
+    out
+}

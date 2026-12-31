@@ -1,0 +1,13 @@
+namespace earthfinder;
+test "Natural Earth polygons produce the original visible polar and Australian masks" {
+    provide { std.sys.Host } {
+        let masks=region_masks()?
+        let valid=read_mask("data/visible.png")?
+        let expected=[4665u64,3857,44610]
+        for i in 0u64..3 {
+            let count=0u64
+            for j in 0u64..CELLS { if valid[j]>0.0 && masks[i].mask[j]>0 { count+=1 } }
+            assert count==expected[i]
+        }
+    }
+}

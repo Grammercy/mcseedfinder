@@ -1,0 +1,31 @@
+namespace earthfinder;
+test "base survey validates each biome and signed height before taking a crop" {
+    let f=Frame { seed:123,x: -3,z:0,width:8 }
+    let s=Survey { frame:f,mask:Vec.filled(32,0u8),heights:Vec.filled(64,0u8),biomes:Vec.filled(32,0u8),names:["test"] }
+    s.mask[10]=255
+    assert (try s.validate()).is_err()
+    s.heights[20]=62
+    s.validate()?
+    let c=s.crop(Crop { x:2,z:1,width:4,iou:0.5 })
+    assert c.mask.len()==8 && c.mask[0]==255 && c.heights[0]==62 && c.heights[1]==0
+    s.biomes[31]=1
+    assert (try s.validate()).is_err()
+}
+test "survey expansion respects corners and base job preserves spaces in paths" {
+    let f=Frame { seed:42,x:BORDER-100,z: -BORDER+50,width:200 }
+    assert expanded(f).width==200
+    provide { std.sys.Host } {
+        if std.sys.Env.var("EARTH_TEST_JAVA").is_some() {
+            let dir=scratch("build/base jobs")?
+            defer discard(dir)
+            let v=Frame { seed: -1234567890123456789,x:302,z: -521,width:104 }
+            base_jobs([v],dir,2)?
+            let s=read_survey("$dir/frame-0",v)?
+            let t=Target.earth()?
+            let result=s.save("$dir/checked",t)?
+            assert result.full.pixels==524288
+            let restored=load_survey("$dir/checked")?
+            assert restored.frame.seed==v.seed && restored.mask.view_of().eq(s.mask)
+        }
+    }
+}

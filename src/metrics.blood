@@ -1,0 +1,50 @@
+namespace earthfinder;
+
+@derive(Copy,std.Json)
+pub struct Overlap { pub pixels: u64,pub intersection: u64,pub union: u64,pub iou: f64,pub accuracy: f64 }
+
+pub fn overlap(land: [u8],wanted: [f32],visible: [u8],low: bool) -> Overlap {
+    let pixels=0u64
+    let intersection=0u64
+    let union=0u64
+    for i in 0u64..land.len() {
+        if !visible.is_empty() && visible[i]==0 { continue }
+        pixels+=1
+        let dry=land[i]==255 || (low && land[i]!=0)
+        let valid=wanted[i]>=0.5
+        if dry && valid { intersection+=1 }
+        if dry || valid { union+=1 }
+    }
+    let iou=if union==0 { 0.0f64 } else { intersection.to_f64()/union.to_f64() }
+    let accuracy=if pixels==0 { 0.0f64 } else { 1.0-(union-intersection).to_f64()/pixels.to_f64() }
+    Overlap { pixels,intersection,union,iou,accuracy }
+}
+
+@derive(Copy)
+pub struct Scores {
+    pub full: Overlap
+    pub visible: Option<Overlap> = .None
+    pub low: Option<Overlap> = .None
+}
+pub fn scores(mask: [u8],width: u64,t: Target,base: bool) -> Scores {
+    let land=rasterize(mask,width,CANVAS)
+    let result=Scores { full:overlap(land,t.land,[],false) }
+    if is_earth(t) {
+        result.visible=.Some(overlap(land,t.land,t.visible,false))
+        if base { result.low=.Some(overlap(land,t.land,[],true)) }
+    }
+    result
+}
+pub fn Scores.json(s: Scores) -> str {
+    let out=r#"{"full":"#
+    out.push(std.json.encode(s.full))
+    if s.visible is .Some(v) { out.push(r#","visible":"#); out.push(std.json.encode(v)) }
+    if s.low is .Some(v) { out.push(r#","including_low_dry_ground":"#); out.push(std.json.encode(v)) }
+    out.push("}")
+    out
+}
+pub fn Scores.display(s: Scores) -> str {
+    let out="full land IoU ${percent(s.full.iou)}"
+    if s.visible is .Some(v) { out.push("   visible ${percent(v.iou)}") }
+    out
+}

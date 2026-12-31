@@ -1,0 +1,43 @@
+namespace earthfinder;
+test "a raw Java survey can be recovered and checked against its requested frame" {
+    provide { std.sys.Host } {
+        let dir=scratch("build")?
+        defer discard(dir)
+        let f=Frame { seed: -5,x:8,z:8,width:4 }
+        write_text("$dir/world.txt","-5 8 8 4 1\n")?
+        write_text("$dir/materials.txt","minecraft:stone\n")?
+        write_file("$dir/terrain.bin",Vec.filled(88,0u8))?
+        assert raw_surface(dir)?.frame.same(f)
+        assert read_surface(dir,f)?.names[0]=="minecraft:stone"
+        let wrong=f
+        wrong.seed=99
+        assert (try read_surface(dir,wrong)).is_err()
+        write_file("$dir/terrain.bin",Vec.filled(87,0u8))?
+        assert (try raw_surface(dir)).is_err()
+        write_text("$dir/world.txt","-5 8 8\n")?
+        assert (try raw_surface(dir)).is_err()
+    }
+}
+test "negative chunk edges use floor division" {
+    let f=Frame { seed:42,x: -9,z: -1,width:16 }
+    assert f.chunks()==4
+    let g=Frame { seed:42,x: -8,z: -12,width:16 }
+    assert g.chunks()==1
+}
+test "re-read a finished game survey and recover its landing and Earth score" {
+    provide { std.sys.Host } {
+        let path="results/improved/8316642498411"
+        let s=load_surface(path)?
+        let p=landings(s)?[0]
+        assert p.x==18883263 && p.y==96 && p.z== -10790059
+        let t=Target.earth()?
+        let result=scores(s.mask(),s.frame.width,t,false)
+        assert result.full.intersection==125861 && result.full.union==220487
+        assert result.visible is .Some(v) && v.union==185197 && v.intersection==112671
+        let dir=scratch("build")?
+        defer discard(dir)
+        let _=s.save(dir,t)?
+        let restored=load_surface(dir)?
+        assert restored.blocks.view_of().eq(s.blocks) && restored.chunks==s.chunks
+    }
+}

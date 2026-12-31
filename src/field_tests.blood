@@ -1,0 +1,29 @@
+namespace earthfinder;
+test "flat planes, toroidal samples and climate agree with reference" {
+    let basis = noise_basis()
+    let world = basis.world(42)
+    let p: Vec<f32> = [v.to_f32() for v in world.permutation]
+    let planes = Vec.filled(LAYERS*65536*4,0.0f32)
+    for i in 0u64..(LAYERS*65536) {
+        k_expand(i,0,mut planes,p,world.gradients,world.offsets)
+    }
+    assert (planes[0]+0.7514677).abs()<1.0e-6
+    assert (planes[2]-0.25890613).abs()<1.0e-6
+    let samples = Vec.filled(33*33,0.0f32)
+    for i in 0u64..(33*33) {
+        k_tile(i,0,mut samples,[33.0,0.0,0.0],planes,world.offsets)
+    }
+    assert (samples[0]-0.23568909).abs()<0.00001
+    // Reference compiled without fast-math so x/n rounds before the octaves.
+    assert (samples[20*33+23]+0.30172387).abs()<0.000001
+    let ph: Vec<f32> = []
+    world.phases(basis,1234.5,-4567.25,0.0,mut ph)
+    let cfg: Vec<f32> = [2.0,0.0,0.0,0.0,2.0]
+    k_sample(0,0,mut samples,cfg,planes,ph,[])
+    assert (samples[0]-0.2420863568944425).abs()<0.000025
+}
+test "trilinear depth clamps both ends of the table" {
+    let t = Vec.filled(161*65*81,3.0f32)
+    assert lookup_depth(t,1.0,2.0,-1.5)==3.0
+    assert lookup_depth(t,-1.5,-1.9,0.0)==3.0
+}

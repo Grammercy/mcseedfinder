@@ -1,0 +1,15 @@
+namespace earthfinder;
+test "options preserve long seeds, column order, custom paths and implicit verification" {
+    let opt=options(["mask file.png","--seed","-9223372036854775808","--world","--out","some dir","--columns","14","14","18"])?
+    assert opt.seed==std.i64.MIN && opt.world && opt.verify==1
+    assert opt.columns.len()==2 && opt.columns[1]==18 && opt.mask=="mask file.png"
+    let fixed=options(["--frame","12","-5","240","--seed","42","--out","map"])?
+    assert fixed.frame is .Some(v) && v.seed==42 && v.z== -5
+}
+test "options reject malformed and unbounded jobs before allocation" {
+    let cases: Vec<Vec<str>> = [["--columns"],["--world"],["--verify","2"],["--grid","30"],["--threads","0"],["--columns","11"],["--seed","9223372036854775808"],["--frame","29999980","500","64","--out","dir"]]
+    for args in cases {
+        let test_result=try options(args)
+        assert test_result.is_err()
+    }
+}

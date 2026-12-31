@@ -1,0 +1,115 @@
+namespace earthfinder;
+
+// Position and taper matter separately. A continent-sized blob can cover
+// all the land anchors, but fails the paired water tests beside the tip.
+// Coordinates use the unmodified 1024 by 512 equirectangular Earth target.
+@derive(Copy)
+pub struct Patch { pub a: u64,pub b: u64,pub c: u64,pub d: u64,pub scale: f32 }
+pub fn landmark_patches(width: u64,stride: u64) -> Vec<Patch> {
+    let points: Vec<(u64,u64,u64,u64)> = [
+        // 0..9  North America, its Pacific coast, Gulf and Caribbean
+        (102,62,173,96),(174,66,296,112),(180,110,275,149),(211,151,245,185),
+        (49,119,139,191),(144,174,191,227),(250,166,294,194),(337,118,399,179),
+        (249,195,298,227),(315,185,366,221),
+        // 10..19  South America, Pacific shelf and the Atlantic side of its taper
+        (285,231,340,282),(337,245,389,294),(312,283,358,328),(306,328,333,371),
+        (240,243,272,322),(254,330,293,390),(379,322,428,377),(418,238,469,303),
+        (345,367,387,413),(300,370,321,397),
+        // 20..29  Africa including the Gulf of Guinea, Madagascar Channel and Cape
+        (482,179,544,227),(544,178,608,236),(540,228,605,282),(554,281,593,327),
+        (467,251,521,308),(487,306,535,349),(638,266,684,335),(595,333,639,373),
+        (537,358,603,395),(531,139,580,154),
+        // 30..39  The breadth of Eurasia and its two southern peninsulas
+        (514,97,582,132),(582,64,659,129),(653,61,791,132),(790,62,888,121),
+        (704,137,835,170),(716,179,751,219),(783,164,826,200),
+        (665,209,699,251),(753,218,781,250),(884,152,974,240),
+        // 40..47  The Australian island and its surrounding sea
+        (842,316,884,349),(884,304,930,349),(859,303,899,340),
+        (786,297,819,363),(957,303,1004,355),(843,378,944,409),
+        (820,270,890,288),(934,281,981,303),
+        // 48..55  Width of the four oceans at different latitudes
+        (394,118,472,199),(389,189,467,239),(422,258,488,340),(397,343,512,408),
+        (0,137,122,405),(125,237,230,399),(669,258,790,369),(902,163,1024,263),
+        // 56..65  Southern Ocean, polar land, Greenland and the Arctic Ocean
+        (210,409,447,442),(454,389,689,431),(700,399,942,434),
+        (64,483,267,511),(471,464,698,506),(735,462,957,505),
+        (358,35,422,78),(325,78,358,115),(438,50,483,100),(174,0,849,28),
+        // 66..73  Open space around the map and interruptions in long coastlines
+        (0,270,112,439),(942,388,1024,437),(83,14,201,42),(862,23,988,54),
+        (189,219,252,263),(535,155,585,187),(625,170,668,207),(701,232,771,261)
+    ]
+    let boxes: Vec<Patch> = []
+    for (x0,z0,x1,z1) in points {
+        let x=std.num.min(width-1,(x0*width+512)/1024)
+        let z=std.num.min(width/2-1,(z0*width+512)/1024)
+        let r=std.num.min(width,std.num.max(x+1,(x1*width+512)/1024))
+        let b=std.num.min(width/2,std.num.max(z+1,(z1*width+512)/1024))
+        boxes.push(Patch { a:z*stride+x,b:z*stride+r,c:b*stride+x,d:b*stride+r,scale:1.0/((b-z)*(r-x)*255).to_f32() })
+    }
+    boxes
+}
+
+// Use integer prefix sums so a water patch always has exactly zero mass.
+pub fn landmark_sums(mut sums: [u32],mask: [u8],width: u64) {
+    let stride=width+1
+    for z in 0u64..mask.len()/width {
+        let prev=z*stride
+        let row=0u32
+        for x in 0u64..width {
+            row+=mask[z*width+x].to_u32()
+            sums[prev+stride+x+1]=sums[prev+x+1]+row
+        }
+    }
+}
+
+@derive(Copy,std.Json)
+pub struct Landmarks {
+    pub north: f32,pub south: f32,pub africa: f32,pub eurasia: f32,pub australia: f32
+    pub atlantic: f32,pub open: f32,pub neck: f32,pub polar: f32,pub greenland: f32
+    pub weakest: f32,pub score: f32,pub arctic: f32 = 0.0,pub ocean_margin: f32 = 0.0
+}
+
+@inline(always)
+priv fn opposed(inside: f32,outside: f32) -> f32 {
+    let contrast=(inside-outside).max(0.0)
+    0.64*contrast+0.36*inside.min(1.0-outside)
+}
+
+@overflow(wrap)
+pub fn distinguish(patches: [Patch],sums: [u32],origin: u64) -> Landmarks {
+    let v=[0.0f32;74]
+    for i in 0u64..patches.len() {
+        let t=patches[i]
+        let n=sums[t.d+origin]-sums[t.c+origin]-(sums[t.b+origin]-sums[t.a+origin])
+        v[i]=n.to_f32()*t.scale
+    }
+    let north=0.71*opposed(0.19*v[0]+0.41*v[1]+0.40*v[2],0.43*v[4]+0.37*v[7]+0.20*v[68])
+        +0.29*opposed(v[3],0.5*(v[5]+v[6]))
+    let neck=opposed(0.31*v[3]+0.28*v[8]+0.41*v[10],0.26*v[70]+0.25*v[6]+0.26*v[9]+0.23*v[14])
+    let south=0.47*opposed(0.5*(v[10]+v[11]),0.5*(v[14]+v[17]))
+        +0.53*opposed(0.49*v[12]+0.39*v[13]+0.12*v[19],0.33*v[15]+0.45*v[16]+0.22*v[18])
+    let africa=0.48*opposed(0.42*v[20]+0.42*v[21]+0.16*v[71],0.38*v[17]+0.33*v[24]+0.29*v[29])
+        +0.52*opposed(0.59*v[22]+0.41*v[23],0.24*v[24]+0.20*v[25]+0.26*v[26]+0.16*v[27]+0.14*v[28])
+    let eurasia=0.66*opposed(0.14*v[30]+0.22*v[31]+0.24*v[32]+0.21*v[33]+0.19*v[34],
+        0.35*v[39]+0.30*v[65]+0.18*v[69]+0.17*v[48])
+        +0.34*opposed(0.42*v[35]+0.34*v[36]+0.24*v[72],0.33*v[37]+0.26*v[38]+0.41*v[73])
+    let australia=opposed(0.36*v[40]+0.36*v[41]+0.28*v[42],
+        0.25*v[43]+0.24*v[44]+0.24*v[45]+0.17*v[46]+0.10*v[47])
+    let atlantic=1.0-0.16*(v[48]+v[49]+v[50]+v[51])-0.36*v[48].max(v[49]).max(v[50]).max(v[51])
+    let open=0.40*atlantic+0.60*(1.0-0.16*v[52]-0.15*v[53]-0.20*v[54]-0.13*v[55]-
+        0.08*v[56]-0.09*v[57]-0.09*v[58]-0.05*v[66]-0.05*v[67])
+    let polar=opposed(0.22*v[59]+0.41*v[60]+0.37*v[61],0.28*v[56]+0.37*v[57]+0.35*v[58])
+    let greenland=opposed(v[62],0.50*(v[63]+v[64]))
+    let weakest=north.min(south).min(africa).min(eurasia)
+    let main=0.235*north+0.265*south+0.26*africa+0.24*eurasia
+    let score=0.40*main+0.17*weakest+0.11*australia.min(0.85)+0.07*neck+0.15*open+0.06*polar+0.04*greenland
+    let arctic=1.0-0.65*v[65]-0.17*v[69]-0.18*v[68]
+    let ocean_margin=1.0-0.22*v[52]-0.16*v[53]-0.16*v[55]-0.17*v[66]-0.12*v[67]-0.17*v[45]
+    Landmarks { north,south,africa,eurasia,australia,atlantic,open,neck,polar,greenland,weakest,score,arctic,ocean_margin }
+}
+
+pub fn landmarks(mask: [u8],w: u64) -> Landmarks {
+    let areas=Vec.filled((w+1)*(w/2+1),0u32)
+    landmark_sums(mut areas,mask,w)
+    distinguish(landmark_patches(w,w+1),areas,0)
+}

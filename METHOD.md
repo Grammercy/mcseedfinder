@@ -1,0 +1,116 @@
+# How Earthfinder locates a shape
+
+Earthfinder searches for a north-up rectangle in one vanilla Java Edition world. Its inputs are a signed seed and a land mask. Its output is a center X, center Z, and width in blocks. The height is half the width. The search can also choose seeds by examining their noise offsets.
+
+## Recover a coordinate from two patches
+
+Minecraft Java 26.4.1 uses two stacks of Perlin noise for continentalness. Each stack repeats in the unshifted model. The longest wavelengths share a convenient ratio. If `m` is the grid resolution, both stacks have the same sample spacing.
+
+```text
+P = 2048 × 256 = 524288 blocks
+Q = P × 331 / 337
+spacing = P / (337 × m) = Q / (331 × m)
+```
+
+At `m = 15`, one period covers 5055 cells in the first stack and 4965 in the second. The solver computes each tile once per seed and resolution. It can reuse those tiles for several candidate sizes.
+
+Suppose the target resembles a patch at index `a` in the first tile and a patch at `b` in the second. A world coordinate `g` in cell units must satisfy both congruences on each axis.
+
+```text
+g ≡ a  (mod 337m)
+g ≡ b  (mod 331m)
+```
+
+The two indices must have the same remainder modulo `m`. Substituting `g = a + 337m × k` gives a congruence for `k`. The inverse of 337 modulo 331 is −55.
+
+```text
+k = (−55 × ((b − a) / m)) mod 331
+g = a + 337m × k
+cycle = 337 × 331 × m
+```
+
+[The coordinate code](src/phase.blood) chooses the signed representative nearest zero. A patch of even length is centered half a cell before the index. An odd-length patch is centered on the index.
+
+[The pairing code](src/selection.blood) groups peaks by the remainders on both axes. Within a group, the difference between the integer quotients equals `(b − a) / m`. That lets the solver compute two positions on the period circle once per peak.
+
+```text
+A = a + 337m × ((55 × floor(a / m)) mod 331)
+B =     337m × ((55 × floor(b / m)) mod 331)
+```
+
+The shortest distance between A and B is the absolute value of the signed coordinate. The solver checks eight candidate distances at a time with integer SIMD. It reconstructs signed coordinates for the surviving placements. [The join tests](src/lift_tests.blood) compare both the membership and order against direct lifting.
+
+This identity holds for the two sampled fields. Minecraft shifts its lookups, interpolates density, places aquifers, and generates structures and vegetation. The finished Overworld has more detail than the model predicts.
+
+## Select patches and improve their fit
+
+[The target builder](src/target.blood) downsamples the land mask. For Earth, it assigns weight to landmarks and neighbouring seas. For a custom mask, it detects enclosed water so that holes in a ring affect the score.
+
+A covariance-weighted filter reduces the influence of broad, smooth slopes. The search correlates the filter with each tile. It penalizes high variance and a mean far from the estimated coast. The standard cutoff retains roughly 0.053% of each tile.
+
+A stratified sample sets the cutoff. A second, smaller sample helps choose a pivot for the quantile calculation. The solver examines every value in the first sample and falls back to a full partition if the pivot misses the requested tail. This shortcut preserves the quantile, including ties.
+
+The solver pairs compatible peaks and reads Minecraft's Overworld offset spline from the cached server JAR. It estimates the combined effect of continentalness, erosion, and ridges. [Refinement](src/search.blood) tries small moves and scale changes at increasing resolution. The final rank also considers continent coverage, so the first result can have a lower raw overlap than a later result.
+
+The CPU implementation uses Blood tasks and SIMD. It caches each axis's fractional coordinates and groups rows that use the same gradients. The NVIDIA backend compiles [the shared work items](src/field.blood) through Blood's LLVM output and the NVPTX backend. [The adapter](src/ptx.blood) binds thread indices, lengths, and device traps. [The runtime](src/driver.blood) loads the driver dynamically.
+
+## Choose seeds from offsets
+
+[The signature](src/signature.blood) describes how the octave offsets line up before the solver constructs a tile. `plan` evaluates these signatures in a deterministic pool. The pool size counts inexpensive offset evaluations. Only the selected seeds advance to the inverse search.
+
+The Earth selector uses 59 features and six fitted outputs. [The predictor](src/selector.blood) combines those outputs with physical priors. It alternates objectives to explore profiles that a single rank would omit. The included [selector](data/selector.npz) comes from the earlier 160,000-observation Earth fit. [The training code](src/train.blood) fits the same model from numeric observations. The analytic route uses the target without a trained selector.
+
+The calibrated pass uses [28 filters](data/filters.npz) covering seven widths and four climate modes. [Calibration](src/calibration.blood) derives them from empirical covariance data. A normal hunt also retains some proposals from less common grid settings. A small polar bonus favours ice or snow in the correct places. Training chooses one observation per seed using the unbonused land objective.
+
+The [adaptive search](src/adapt.blood) advances the start index by the pool size times the number of rounds per cycle. Each cycle saves its orders, estimates, observations and next model. A resumed run rebuilds the same sequence from its checkpoints. The selector can learn trends in these observations, but its score on previously selected seeds is an optimistic estimate of future performance.
+
+The `screen` command keeps separate lists for overlap, balanced continents, the Australian mainland, Greenland, and the polar regions. It alternates among those lists and sends a seed to Minecraft at most once per shortlist. Ocean ice can improve a land score without improving a continent. The regional shortlist penalizes this effect.
+
+With `--refine`, the finder fits two more grids of 92 and 128 columns and projects a 264 × 132 surface. It measures each region's dominant piece of land. A candidate for island Australia must cover over 55% of the footprint on one piece, occupy less than 3.2% of the map, and avoid the map edges. The additional queues favour clear oceans and separate landmasses. A dedicated queue keeps the raw overlap leaders even if their geography is poor.
+
+These filters can discard promising combinations. A better seed can exist in an unselected part of the pool, at another grid resolution, or elsewhere in the same world. The result is the best measured candidate so far.
+
+## Compare coastlines
+
+[The preview cache](src/sketch_cache.blood) stores 64 × 40 one-byte samples per location. The original search frame occupies the middle 56 × 28 cells. The margin lets the finder move the frame or change its width without computing the noise again.
+
+[The outline test](src/rays.blood) packs each row into a 64-bit integer. With `--rays 2`, it compares points two cells to either side of a pixel, first horizontally and then vertically. A crossing counts when exactly one endpoint is land. A match requires a crossing at the same position in the target, with the land on the same side.
+
+The outline score is twice the matching crossings divided by the total crossings in both images. This penalizes extra edges as well as missing ones. The initial rank gives 68% to this score, 24% to clear water away from the target coast and 8% to land overlap. On Earth, the default mix then gives a quarter of the combined rank to [continental landmarks](src/iconic.blood). Each landmark pairs a land patch with nearby water, so a large blob loses points for filling the Gulf of Guinea or the Atlantic.
+
+The [detailed pass](src/coast.blood) compares the direction of exterior coastlines at four resolutions. It checks the water between continents separately. A high outline rank can go to a seed with less land overlap. The two numbers answer different questions.
+
+## Compare the reference and the world
+
+The target is a 1024 × 512 equirectangular raster of [Natural Earth 110m land](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/). The repository includes the public-domain source archive. [The rasterizer](src/geography.blood) checks its digest, reads the shapefile, and produces the masks.
+
+Land overlap is intersection over union. It counts shared land pixels and divides by all pixels marked as land on either map. A correct empty ocean adds nothing. Plain pixel accuracy appears separately in the evidence.
+
+**Full overlap** uses 524,288 pixels. **Visible overlap** uses the same 478,302 pixels in every comparison. A gold line covers the other pixels in the original reference. The [classification mask](data/reference-mask.png) preserves the land decision and all four color thresholds used to estimate how much the line hides. [The baseline](src/baseline.blood) gives 39.48% visible overlap. The surface under the line is unknown.
+
+| Stage | What the score measures |
+|---|---|
+| Proposal | A noise approximation at a candidate location. |
+| Sparse Java probe | Samples of base terrain on a regular grid. A probe refits the viewport at that spacing. |
+| Base survey | Every column of Minecraft base terrain in the refitted frame. The main mask uses solid land at sea level. |
+| Finished survey | Every surface column of every intersecting FULL chunk. A column counts as land when its highest non-air block has no water fluid. |
+
+[The fitter](src/fit.blood) maximizes land overlap across the whole target. It uses a mixed-radix Fourier transform to test translations and an integral image to count land inside each rectangle. Coarse passes bracket the width, then finer passes return to block resolution. The reference's gold line never determines the crop.
+
+The finished survey includes ice and tree canopies. The regional report separates exposed ice, snow, and other materials. It labels eight-connected land at block resolution before it samples the footprint of each region. A component that touches the rectangle edge may continue outside the map.
+
+## Check the gaps between continents
+
+An ocean can match most of its target pixels and still have a land bridge across it. [The ocean check](src/passages.blood) measures each pixel's distance to land. It follows four-connected water paths that move forward or sideways through each corridor. Each path gets the distance to land at its narrowest point. The best path sets the reported radius. Zero means the corridor is blocked under this rule.
+
+| Corridor | Start and end on the 1024 × 512 map | Allowed sideways range | Bonus cap |
+|---|---|---|---:|
+| Atlantic | Rows 116 through 401 | Columns 350 through 517 | 0.013 |
+| Southern Ocean | Columns 356 through 959 | Rows 380 through 463 | 0.007 |
+| Indian Ocean | Rows 254 through 398 | Columns 622 through 834 | 0.004 |
+
+The bonuses reach their caps at radii of 32, 14, and 30 reference pixels respectively. They affect the order of Earth probes and confirmed candidates. Neither the crop nor the reported overlap includes these bonuses. The radii describe the sampled map. Verify a channel at block resolution before trying to sail through it.
+
+## Reproduce a result
+
+The [verification guide](verify/README.md) covers the raw files, coordinate conventions, and checks. Historical results retain the original metrics and experiment records. The earlier 784-seed experiment can be reconstructed with `shortlist`. The newer learned search uses a separate schedule.

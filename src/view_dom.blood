@@ -1,0 +1,127 @@
+namespace earthfinder;
+
+// The two WebAssembly entries are import-free. A browser reports input and
+// executes the returned presentation changes. No JS world-coordinate math.
+pub fn image_layers() -> Vec<str> { ["terrain","coasts","materials","comparison"] }
+
+priv fn handle_key(mut f: [f64],action: str,shift: bool) -> u32 {
+    if f[38]>0.0 {
+        if action!="Escape" { return 0 }
+        f[38]=0.0
+        f[42]=1.0
+        return atlas_update(mut f,4,0.0,0.0)
+    }
+    let by=if shift { 10.0f64 } else { 1.0f64 }
+    match action {
+        "ArrowLeft" => atlas_update(mut f,7,-by,0.0),
+        "ArrowRight" => atlas_update(mut f,7,by,0.0),
+        "ArrowUp" => atlas_update(mut f,7,0.0,-by),
+        "ArrowDown" => atlas_update(mut f,7,0.0,by),
+        "Escape" => atlas_update(mut f,0,0.0,0.0),
+        "+" => atlas_update(mut f,6,2.0,0.0),
+        "=" => atlas_update(mut f,6,2.0,0.0),
+        "-" => atlas_update(mut f,6,0.5,0.0),
+        _ => 0,
+    }
+}
+pub fn interact(mut f: [f64],action: str,x: f64,z: f64) -> u32 {
+    if f.len()<48 { return 0 }
+    f[42]=0.0
+    if action=="map" {
+        if f[41]==0.0 {
+            f[41]=1.0
+            f[39]=1.0
+            f[22]=50.0
+        }
+        if f[40]==0.0 { f[38]=0.0 }
+        return atlas_update(mut f,0,0.0,0.0)
+    }
+    if action.starts_with("pointer") {
+        if f[38]!=0.0 { return 0 }
+        let kind=match action {
+            "pointerdown" => 1u32, "pointermove" => 2, "pointerup" => 3, "pointerleave" => 4, "pointercancel" => 5, _ => 0,
+        }
+        if kind==0 { return 0 }
+        return atlas_update(mut f,kind,x,z)
+    }
+    if action=="compare" {
+        f[38]=if f[40]!=0.0 && x!=0.0 { 1.0 } else { 0.0 }
+        f[17]=0.0
+        return atlas_update(mut f,4,0.0,0.0)
+    }
+    if action=="gold" { f[39]=x; return 1 }
+    if action=="divider" { return atlas_update(mut f,8,x,0.0) }
+    if action=="reset" || action=="home" { return atlas_update(mut f,0,0.0,0.0) }
+    if action=="more" { return atlas_update(mut f,6,2.0,0.0) }
+    if action=="less" { return atlas_update(mut f,6,0.5,0.0) }
+    if action=="resize" || action=="probe" { return atlas_update(mut f,9,0.0,0.0) }
+    let names=image_layers()
+    for i in 0u64..names.len() {
+        if action==names[i] { f[37]=i.to_f64(); return 1 }
+    }
+    handle_key(mut f,action,x!=0.0)
+}
+@export("atlas_event")
+pub fn atlas_event(mut f: [f64],name: [u8],x: f64,z: f64) -> u32 {
+    if name.len()>48 { return 0 }
+    interact(mut f,std.text.from_utf8_lossy(name),x,z)
+}
+
+@derive(std.Json)
+pub struct Change { pub id: str,pub key: str,pub value: str }
+priv fn set(mut changes: Vec<Change>,id: str,key: str,value: str) {
+    changes.push(Change { id:id.clone(),key:key.clone(),value:value.clone() })
+}
+priv fn toggle(mut changes: Vec<Change>,id: str,key: str,active: bool) {
+    set(mut changes,id,key,if active { "true" } else { "false" })
+}
+pub fn projection(f: [f64],high: i32,low: i32) -> Vec<Change> {
+    let d: Vec<Change> = Vec.with_capacity(50)
+    let comparing=f[38]!=0.0
+    let form="translate(${100.0*f[11]}%,${100.0*f[12]}%) scale(${f[10]})"
+    for id in ["art","original"] { set(mut d,id,".transform",form) }
+    toggle(mut d,"stage","+magnified",f[10]>1.0)
+    toggle(mut d,"stage","+panning",f[17]>1.0 && f[10]>1.0)
+    toggle(mut d,"stage","+comparing",comparing)
+    set(mut d,"stage","tabindex",if comparing { "-1" } else { "0" })
+    set(mut d,"stage","aria-label",if comparing { "Compare the supplied reference with Minecraft terrain" }
+        else { "North-up Minecraft map. Select a block, use arrows to move and Escape to reset." })
+    if f[42]>0.0 { set(mut d,"stage","focus","") }
+    set(mut d,"art",".image-rendering",if f[33]!=0.0 { "pixelated" } else { "auto" })
+    set(mut d,"reset","text","${f[10].to_u64()}×")
+    toggle(mut d,"less","disabled",f[10]<=1.0)
+    toggle(mut d,"more","disabled",f[10]>=16.0)
+    set(mut d,"pin",".left","${f[26]}%")
+    set(mut d,"pin",".top","${f[27]}%")
+    toggle(mut d,"pin","hidden",f[13]<0.0 || comparing)
+    set(mut d,"scale",".width","${f[32]}%")
+    set(mut d,"swipe",".--split","${f[22]}%")
+    toggle(mut d,"before","hidden",f[34]!=0.0)
+    toggle(mut d,"after","hidden",f[35]!=0.0)
+    set(mut d,"divider","aria-valuetext","${f[22].to_u64()}% reference")
+    toggle(mut d,"compareLabel","hidden",f[40]==0.0)
+    toggle(mut d,"compare","checked",comparing)
+    for id in ["swipe","help"] { toggle(mut d,id,"hidden",!comparing) }
+    for id in ["readout","action"] { toggle(mut d,id,"hidden",comparing) }
+    let names=image_layers()
+    for j in 0u64..names.len() {
+        let current=j==f[37].to_u64()
+        toggle(mut d,"img-${names[j]}","hidden",!current)
+        toggle(mut d,"show-${names[j]}","aria-pressed",current)
+    }
+    toggle(mut d,"key","hidden",f[37]!=3.0)
+    toggle(mut d,"img-outline","hidden",f[39]==0.0)
+    toggle(mut d,"gold","checked",f[39]!=0.0)
+    for j in 0u64..4 {
+        set(mut d,["where","pick","feedback","scale"][j],"text",atlas_label(f,j.to_u32(),high,low))
+    }
+    d
+}
+@export("atlas_bindings")
+pub fn atlas_bindings(f: [f64],high: i32,low: i32,mut dest: [u8]) -> u32 {
+    if f.len()<48 || high< -1 || high>255 || low<0 || low>255 { return 0 }
+    let text=std.json.encode(projection(f,high,low))
+    if text.len()>dest.len() { return 0 }
+    for j in 0u64..text.len() { dest[j]=std.text.byte(text,j) }
+    text.len().to_u32()
+}

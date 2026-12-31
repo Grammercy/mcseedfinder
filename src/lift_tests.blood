@@ -1,0 +1,51 @@
+namespace earthfinder;
+// Every pair of quotient values in the two periods. The first/last residue
+// and odd/even cell counts cover wrap, signed ties and the border cutoff.
+test "period circle join matches scalar lifting across every pitch and quotient" {
+    for m in 5u64..=24 {
+        let grid=Grid { m,width:8+2*((m-5)%13) }
+        let limit=(BORDER.to_f64()/grid.pitch()-grid.width.to_f64()).to_i64()
+        let na=337*m
+        let nb=331*m
+        for residue in [0u64,m-1] {
+            let a=groups([i*m+residue for i in 0u64..337],na,m)
+            let b=groups([i*m+residue for i in 0u64..331],nb,m)
+            let q=pair_locations(a,b,grid)?
+            let pos=0u64
+            for i in 0u64..337 {
+                for j in 0u64..331 {
+                    if lift(i*m+residue,j*m+residue,m).abs()<=limit {
+                        assert q.indices[pos]==i.to_f32() && q.indices[pos+1]==j.to_f32()
+                        pos+=2
+                    }
+                }
+            }
+            assert pos==q.indices.len() && q.pass.compatible==337*331 && pos==2*q.pass.in_bounds
+        }
+    }
+}
+test "period circle join keeps sparse groups and both nonzero axes in scalar order" {
+    for m in [5u64,16,17,24] {
+        let grid=Grid { m,width:18 }
+        let limit=(BORDER.to_f64()/grid.pitch()-grid.width.to_f64()).to_i64()
+        let na=337*m
+        let nb=331*m
+        let a=groups([(k*612977)%(na*na) for k in 0u64..3764],na,m)
+        let b=groups([(k*377801)%(nb*nb) for k in 0u64..2449],nb,m)
+        let q=pair_locations(a,b,grid)?
+        let expected: Vec<f32> = []
+        for k in 0u64..(m*m) {
+            for i in a.starts[k]..a.starts[k+1] {
+                let r=a.positions[i]
+                for j in b.starts[k]..b.starts[k+1] {
+                    let s=b.positions[j]
+                    if lift(r%na,s%nb,m).abs()<=limit && lift(r/na,s/nb,m).abs()<=limit {
+                        expected.push(i.to_f32())
+                        expected.push(j.to_f32())
+                    }
+                }
+            }
+        }
+        assert expected.eq(q.indices)
+    }
+}

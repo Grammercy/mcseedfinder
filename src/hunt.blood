@@ -1,0 +1,171 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct Candidate { pub frame: Place,pub rank: f64,pub estimate: Quality }
+pub fn Candidate.unpacked(c: Candidate) -> Rated fails { Problem } {
+    let f=Frame { seed:arg_i64(c.frame.seed)?,x:c.frame.x,z:c.frame.z,width:c.frame.width }
+    if !f.valid() || !c.rank.is_finite() || c.estimate.full<0.0 || c.estimate.full>1.0 {
+        fail Problem { message:"Invalid candidate in checkpoint" }
+    }
+    Rated { frame:f,rank:c.rank,quality:c.estimate }
+}
+pub fn candidate(r: Rated) -> Candidate { Candidate { frame:place(r.frame),rank:r.rank,estimate:r.quality } }
+
+@derive(std.Json)
+pub struct Completed { pub seed: str,pub index: u64,pub rows: Vec<Candidate> }
+pub fn read_checkpoint(path: str,j: Job) -> Vec<Rated> needs { std.sys.Fs } fails { Problem } {
+    let input=read_text(path)?
+    let saved=std.json.decode<Completed>(input) catch { _ => fail Problem { message:"Damaged checkpoint $path" } }
+    if saved.seed!=j.seed || saved.index!=j.index { fail Problem { message:"Unexpected seed in $path" } }
+    let rows: Vec<Rated> = []
+    for item in saved.rows {
+        if item.frame.seed!=j.seed { fail Problem { message:"Frame from the wrong seed in $path" } }
+        rows.push(item.unpacked()?)
+    }
+    rows
+}
+pub fn save_checkpoint(path: str,j: Job,rows: [Rated]) needs { std.sys.Fs } fails { Problem } {
+    let record=Completed { seed:j.seed.clone(),index:j.index,rows:[candidate(v) for v in rows] }
+    atomic_text(path,std.json.encode(record))?
+}
+priv fn ordered(mut rows: Vec<Rated>) {
+    rows.sort_by(|a: Rated,b: Rated| -> std.Ordering {
+        if a.rank>b.rank { .Less } else if a.rank<b.rank { .Greater } else { .Equal }
+    })
+}
+pub fn rated_search(s: Search,h: Engine,t: Target,o: Options,seed: i64) -> Vec<Rated>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let m=h.model(s.basis,seed)?
+    defer m.close(h)
+    let found=search(s,h,t,m,o.limit,o.fraction,o.beam)?
+    let rows: Vec<Rated> = []
+    for item in found.matches {
+        let q=Quality { full:item.predicted_iou,ice_area:item.frozen_fraction }
+        rows.push(Rated { frame:item.frame,rank:item.rank.to_f64(),quality:q })
+    }
+    rows
+}
+pub fn summarize(dir: str,rows: [Rated],limit: u64) needs { std.sys.Fs } fails { Problem } {
+    let best: Vec<Candidate> = []
+    for i in 0u64..std.num.min(rows.len(),limit) { best.push(candidate(rows[i])) }
+    let json=r#"{"version":"#
+    json.push(std.json.encode(GAME))
+    json.push(",\"preset\":\"default\",\"matches\":${std.json.encode(best)}}\n")
+    atomic_text("$dir/best.json",json)?
+}
+priv fn display(rows: [Rated],limit: u64) needs { std.sys.Stdio } {
+    say("Leading estimates   one north-up frame per seed")
+    for i in 0u64..std.num.min(rows.len(),limit) {
+        let row=rows[i]
+        let q=row.quality
+        let f=row.frame
+        let info="seed ${f.seed}   X ${f.x}   Z ${f.z}   ${f.width} × ${f.height()}   full ${percent(q.full)}"
+        if q.smooth>0.0 {
+            info.push("   visible ${percent(q.visible)}   ice S ${percent(q.antarctic_ice)}   Greenland ${percent(q.greenland_ice)}")
+        }
+        say(info)
+    }
+}
+priv fn run_hunt(b: BatchOptions,t: Target,plan: [Job],cache: str,root: str) -> Vec<Rated>
+    needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let o=b.single
+    let done=Vec.filled(plan.len(),false)
+    let remaining=plan.len()
+    let board=progress(plan.len(),std.num.max(o.limit,b.probe),b.rapid)
+    for i in 0u64..plan.len() {
+        let path="$cache/${plan[i].index}.json"
+        if std.sys.Fs.exists(path) ?? false {
+            let previous=read_checkpoint(path,plan[i])?
+            board.record(i,previous)
+            done[i]=true
+            remaining-=1
+        }
+    }
+    if remaining<plan.len() { say("Restored ${plan.len()-remaining} of ${plan.len()} seed checkpoints") }
+    if remaining==0 { board.export(plan,o.out)?; return board.leaders }
+    let h=engine(o.device,o.threads)?
+    defer h.close()
+    let fast: Vec<Rapid> = []
+    let ordinary: Vec<Search> = []
+    defer release_solvers(fast,ordinary,h)
+    if b.rapid { fast.push(rapid(h,t)?) } else { ordinary.push(prepare(h,t,o.grid,o.columns)?) }
+    let n=0u64
+    let during=std.sys.Clock.now()
+    for i in 0u64..plan.len() {
+        if done[i] { continue }
+        if std.sys.Fs.exists("$root/stop") ?? false {
+            summarize(o.out,board.leaders,o.limit)?
+            board.export(plan,o.out)?
+            fail Problem { message:"Stopped at a seed boundary. Remove $root/stop and repeat with --resume." }
+        }
+        let j=plan[i]
+        let seed=arg_i64(j.seed)?
+        let rated=if b.rapid {
+            fast_search(mut fast[0],h,t,seed,j.plan(),Strategy { mode:j.mode,knob:j.knob },b.bonus,o.fraction,o.beam)?
+        } else {
+            rated_search(ordinary[0],h,t,o,seed)?
+        }
+        ordered(mut rated)
+        save_checkpoint("$cache/${j.index}.json",j,rated)?
+        board.record(i,rated)
+        n+=1
+        if n==1 || n%32==0 || n==remaining {
+            summarize(o.out,board.leaders,o.limit)?
+            let time=elapsed(during,std.sys.Clock.now())
+            let message="${h.name()}   ${plan.len()-remaining+n}/${plan.len()} seeds   ${time/n.to_f64()} ms/seed"
+            if !board.leaders.is_empty() { message.push("   leader ${board.leaders[0].frame.seed}   estimated full ${percent(board.leaders[0].quality.full)}") }
+            say(message)
+        }
+    }
+    board.export(plan,o.out)?
+    board.leaders
+}
+pub fn run_batch(b: BatchOptions,t: Target,root: str) -> Vec<Rated>
+    needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let start=std.sys.Clock.now()
+    let plan=jobs(t,b)?
+    say("Selected ${plan.len()} seeds from ${b.pool*b.rounds} offset signatures in ${elapsed(start,std.sys.Clock.now())} ms")
+    let dir=checkpoint_dir(b,std.json.encode(plan))?
+    let rows=run_hunt(b,t,plan,dir,root)?
+    if rows.is_empty() { fail Problem { message:"No in-bounds candidates in this batch" } }
+    summarize(b.single.out,rows,b.single.limit)?
+    rows
+}
+pub fn hunt(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let b=batch_options(args)?
+    let o=b.single
+    if o.out.is_empty() { fail Problem { message:"Use hunt [MASK] --out DIR [--pool N --take N --start N --resume]" } }
+    let t=load_target(o.mask)?
+    if std.sys.Fs.exists("${o.out}/cycles.json") ?? false { fail Problem { message:"Use adapt --resume for ${o.out}" } }
+    let rows=run_batch(b,t,o.out)?
+    finish_hunt(b,t,rows)?
+}
+pub fn finish_hunt(b: BatchOptions,t: Target,rows: [Rated])
+    needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let o=b.single
+    display(rows,o.limit)
+    if b.probe>0 || o.verify>0 {
+        let selected=[r.frame for r in rows]
+        check_hunt(b,t,selected)?
+    }
+}
+pub fn check_hunt(b: BatchOptions,t: Target,selected: [Frame])
+    needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let o=b.single
+    let frames: Vec<Frame> = []
+    if b.probe>0 {
+        let tested=probes(selected[0..std.num.min(selected.len(),b.probe)],t,o.out,o.threads,b.stride)?
+        for p in tested { frames.push(p.location()?) }
+        let lead=tested[0]
+        say("Sparse Java leader   seed ${lead.frame.seed}   sampled full ${percent(lead.sampled_full)}   ${lead.samples} points")
+    } else { frames=[f for f in selected] }
+    if o.verify>0 {
+        let n=std.num.min(o.verify,frames.len())
+        let _=verify(o,frames[0..n],t,.Coast)?
+        report_verified(o,t,n)?
+    }
+}
+priv fn release_solvers(fast: [Rapid],ordinary: [Search],h: Engine) needs { CudaApi } {
+    for r in fast { r.close(h) }
+    for s in ordinary { s.close(h) }
+}

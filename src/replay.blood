@@ -1,0 +1,40 @@
+namespace earthfinder;
+
+pub fn replay(command: str,args: [str]) needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"$command needs a survey directory" } }
+    let dir=args[0]
+    let o=options(args[1..args.len()])?
+    let out=if o.out.is_empty() { dir.clone() } else { o.out.clone() }
+    if command=="stamp" {
+        let s=load_surface(dir)?
+        let _=save_world(s,out,o.threads)?
+        return
+    }
+    let t=load_target(o.mask)?
+    if command=="fit" {
+        if o.out.is_empty() || absolute(out)?==absolute(dir)? { fail Problem { message:"Supply a new --out directory for a fitted copy" } }
+        let s=load_survey(dir)?
+        let c=fit_map(s.mask,s.frame.width,t,coast_target(t),o.threads)?
+        let result=s.crop(c)
+        let score=result.save(out,t)?
+        say("${std.json.encode(place(result.frame))}   ${score.display()}")
+        return
+    }
+    let raw=command=="maps" && !(std.sys.Fs.exists("$dir/metrics.json") ?? false) &&
+        (std.sys.Fs.exists("$dir/world.txt") ?? false)
+    let s=if raw { raw_surface(dir)? } else { load_surface(dir)? }
+    let score=scores(s.mask(),s.frame.width,t,false)
+    say("${std.json.encode(place(s.frame))}   ${score.display()}")
+    if command=="maps" {
+        if raw || (!o.out.is_empty() && absolute(dir)?!=absolute(out)?) { let _=s.save(out,t)? }
+        maps(s,out,t)?
+        say("Wrote terrain, material, probe, coastline, outline, overlay and comparison maps in $out")
+    }
+}
+pub fn capture_only(o: Options) needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let .Some(f)=o.frame else { fail Problem { message:"capture needs --seed N --frame X Z WIDTH --out DIR" } }
+    let t=load_target(o.mask)?
+    let s=capture(f,o.out,t,o.threads)?
+    maps(s,o.out,t)?
+    if o.world { let _=save_world(s,o.out,o.threads)? }
+}

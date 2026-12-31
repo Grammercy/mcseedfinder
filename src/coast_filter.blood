@@ -1,0 +1,65 @@
+namespace earthfinder;
+
+// D is the centered horizontal and vertical derivative. S is the symmetric
+// separable blur. <DS target, DS map> = <S Dᵀ DS target, map>. Applying the
+// transpose once lets the first cut score thousands of poses with one field.
+// The detailed pass later measures missed and extra edges in both directions.
+pub fn boundary_filter(land: [f32],w: u64,regional: f64) -> Vec<f32> {
+    let band=normals(land,w)
+    let area=[0.0f64;7]
+    let weight=[0.16f64,0.18,0.18,0.17,0.14,0.12,0.05]
+    for i in 0u64..land.len() {
+        let k=shore_zone((2*(i%w)+1)*CANVAS/(2*w),(2*(i/w)+1)*CANVAS/(2*w))
+        let x=band.horizontal[i]
+        let z=band.vertical[i]
+        area[k]+=(x*x+z*z).to_f64()
+    }
+    let stencil=Vec.filled(land.len(),0.0f32)
+    let total=band.energy.max(0.0000001)
+    for i in 0u64..land.len() {
+        let k=shore_zone((2*(i%w)+1)*CANVAS/(2*w),(2*(i/w)+1)*CANVAS/(2*w))
+        let factor=((1.0-regional)/total+regional*weight[k]/area[k].max(0.035*total)).to_f32()
+        let x=band.horizontal[i]*factor
+        let z=band.vertical[i]*factor
+        let lo=if i%w==0 { i } else { i-1 }
+        let hi=if i%w+1==w { i } else { i+1 }
+        let up=if i<w { i } else { i-w }
+        let down=if i+w>=land.len() { i } else { i+w }
+        stencil[lo]-=x
+        stencil[hi]+=x
+        stencil[up]-=z
+        stencil[down]+=z
+    }
+    soft_map(stencil,w)
+}
+
+pub fn sea_filter(t: Target,w: u64) -> Vec<f32> {
+    let water=Vec.filled(w*w/2,0.0f32)
+    for j in 6u64..9 {
+        let map=resize(t.maps[j],CANVAS,w)
+        for k in 0u64..map.len() { water[k]+=map[k].abs() }
+    }
+    normalize(mut water)
+    water
+}
+
+test "one linear projection reproduces the oriented boundary dot product including frame edges" {
+    for w in [8u64,10,16,32,68,128] {
+        let count=w*w/2
+        let target=[((161*i+7)%123).to_f32()/123.0 for i in 0u64..count]
+        let sample=[((39*i+29)%83).to_f32()/83.0 for i in 0u64..count]
+        let a=normals(target,w)
+        let b=normals(sample,w)
+        let kernel=boundary_filter(target,w,0.0)
+        let predicted=0.0f64
+        let dot=0.0f64
+        let sum=0.0f64
+        for i in 0u64..count {
+            predicted+=(kernel[i]*sample[i]).to_f64()
+            sum+=kernel[i].to_f64()
+            dot+=(a.horizontal[i]*b.horizontal[i]+a.vertical[i]*b.vertical[i]).to_f64()
+        }
+        assert (predicted-dot/a.energy).abs()<0.000002
+        assert sum.abs()<0.000002
+    }
+}

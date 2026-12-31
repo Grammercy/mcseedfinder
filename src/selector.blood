@@ -1,0 +1,156 @@
+namespace earthfinder;
+
+pub const FEATURES: u64 = 59;
+pub const OUTCOMES: u64 = 6;
+pub const SELECTOR: str = "data/selector.npz";
+
+pub struct Selector {
+    pub mean: Vec<f64>
+    pub deviation: Vec<f64>
+    pub beta: Vec<f64>
+    pub variance: Vec<f64>
+    pub plans: Vec<f64>
+}
+pub fn selector(path: str) -> Selector needs { std.sys.Fs } fails { Problem } {
+    let a=archive_read(path)?
+    let m=Selector { mean:array_doubles(a,"arr_0")?,deviation:array_doubles(a,"arr_1")?,beta:array_doubles(a,"arr_2")?,
+        variance:array_doubles(a,"arr_3")?,plans:array_doubles(a,"arr_4")? }
+    if m.mean.len()!=FEATURES || m.deviation.len()!=FEATURES || m.beta.len()!=FEATURES*OUTCOMES ||
+        m.variance.len()!=FEATURES*FEATURES || m.plans.len()!=20 {
+        fail Problem { message:"Unexpected shape of selection model $path" }
+    }
+    for s in m.deviation { if s<=0.0 { fail Problem { message:"Non-positive model scale" } } }
+    m
+}
+pub fn Selector.save(s: Selector,path: str) needs { std.sys.Fs } fails { Problem } {
+    let a=zip.Archive.new()
+    doubles_put(mut a,"arr_0","59,",s.mean)?
+    doubles_put(mut a,"arr_1","59,",s.deviation)?
+    doubles_put(mut a,"arr_2","59, 6",s.beta)?
+    doubles_put(mut a,"arr_3","59, 59",s.variance)?
+    doubles_put(mut a,"arr_4","20,",s.plans)?
+    std.sys.Fs.write_atomic(path,a.to_bytes()) catch { _ => fail Problem { message:"Cannot publish selection model $path" } }
+}
+
+priv fn wave(s: Signature,side: u64,i: u64) -> f64 {
+    s.strength(side,i+1)-0.55*s.strength(side,i)-0.45*s.strength(side,i+2)
+}
+pub fn predictors(s: Signature,gradient: [Vec<f64>],mut row: [f64]) {
+    for j in 0u64..26 {
+        // The third erosion octave has zero amplitude and contributes no information.
+        let k=if j<16 { j } else { j+2 }
+        let a=s.bands[k]
+        let b=s.bands[k+28]
+        row[j]=0.5*(a+b)
+        row[j+26]=(a-b).abs()
+    }
+    for j in 0u64..4 { row[52+j]=s.likelihood(gradient[j]) }
+    for j in 0u64..3 { row[56+j]=(wave(s,0,j)-wave(s,1,j)).abs() }
+}
+pub fn regressors(sigs: [Signature],gradient: [Vec<f64>],threads: u64) -> Vec<f64> needs { std.tasks.Tasks } {
+    let x=Vec.filled(FEATURES*sigs.len(),0.0f64)
+    let chunk=std.num.max(128u64,(sigs.len()+threads-1)/threads)
+    std.tasks.par_for_chunks_mut(mut x,chunk*FEATURES,|part: u64,mut rows: [f64]| -> () {
+        for j in 0u64..(rows.len()/FEATURES) {
+            predictors(sigs[part*chunk+j],gradient,mut rows[j*FEATURES..(j+1)*FEATURES])
+        }
+    })
+    x
+}
+
+pub fn Stream.unit(mut s: Stream) -> f64 { (s.next()>>11).to_f64()/9007199254740992.0 }
+pub fn Stream.gaussian(mut s: Stream) -> f64 {
+    let r=( -2.0*(1.0-s.unit()).ln()).sqrt()
+    r*(6.283185307179586*s.unit()).cos()
+}
+pub fn Selector.normalize(m: Selector,mut x: [f64]) {
+    for i in 0u64..x.len() { x[i]=(x[i]-m.mean[i%FEATURES])/m.deviation[i%FEATURES] }
+}
+// Each output is one column. This layout also makes normalization independent
+// of the ordering of work across threads.
+pub fn effects(x: [f64],weights: [f64],count: u64) -> Vec<Vec<f64>> {
+    let n=x.len()/FEATURES
+    let results: Vec<Vec<f64>> = []
+    for j in 0u64..count {
+        let v=[weights[k*count+j] for k in 0u64..FEATURES]
+        let out=Vec.filled(n,0.0f64)
+        for i in 0u64..n {
+            let sum=0.0f64
+            for k in 0u64..FEATURES { sum+=x[i*FEATURES+k]*v[k] }
+            out[i]=sum
+        }
+        results.push(move out)
+    }
+    results
+}
+
+priv fn jitter(m: Selector,x: [f64],start: u64) -> Vec<Vec<f64>> fails { Problem } {
+    let rng=generator(mix64(start+91347).cast_signed())
+    let L=m.variance.clone()
+    cholesky(mut L,FEATURES)?
+    let q=Vec.filled(8*FEATURES,0.0f64)
+    for col in 0u64..8 {
+        let z=[rng.gaussian() for _i in 0u64..FEATURES]
+        for i in 0u64..FEATURES {
+            let a=0.0f64
+            for j in 0u64..=i { a+=L[i*FEATURES+j]*z[j] }
+            q[8*i+col]=a
+        }
+    }
+    effects(x,q,8)
+}
+pub fn profile(sigs: [Signature],gradient: [Vec<f64>],m: Selector,start: u64,threads: u64)
+    -> Vec<Vec<f64>> needs { std.tasks.Tasks } fails { Problem } {
+    let x=regressors(sigs,gradient,threads)
+    m.normalize(mut x)
+    let h=effects(x,m.beta,OUTCOMES)
+    for i in 0u64..OUTCOMES { standard(mut h[i]) }
+    let n=sigs.len()
+    let vv=standardize([0.69*h[0][i]+0.31*h[1][i] for i in 0u64..n])
+    let tail=standardize([0.8*h[3][i]+0.2*h[4][i] for i in 0u64..n])
+    let sig: Vec<Vec<f64>> = []
+    for j in 0u64..4 { sig.push(standardize([x[i*FEATURES+52+j] for i in 0u64..n])) }
+    let y: Vec<Vec<f64>> = [
+        combine(h[0],h[3],0.54),combine(h[1],h[4],0.50),
+        [vv[i]+0.63*tail[i]+0.70*sig[0][i] for i in 0u64..n],
+        [0.60*vv[i]+0.8*tail[i]+0.36*sig[1][i] for i in 0u64..n],
+        [h[2][i]+0.51*h[5][i]+0.33*h[1][i] for i in 0u64..n],
+        [vv[i]+0.33*tail[i]+0.72*sig[3][i] for i in 0u64..n],
+        [0.55*(h[1][i]+h[2][i])+0.69*h[4][i]+0.27*sig[2][i] for i in 0u64..n],
+        [1.25*h[0][i]+0.16*h[2][i]+0.28*h[3][i]+0.24*sig[0][i] for i in 0u64..n],
+    ]
+    let q=jitter(m,x,start)?
+    for j in 0u64..8 {
+        standard(mut y[j])
+        standard(mut q[j])
+        for i in 0u64..n { y[j][i]+=0.095*q[j][i] }
+    }
+    y
+}
+
+pub fn shape_profile(sigs: [Signature],gradient: [Vec<f64>]) -> Vec<Vec<f64>> {
+    let axes: Vec<Vec<f64>> = []
+    for coeff in gradient { axes.push(standardize([s.likelihood(coeff) for s in sigs])) }
+    let score=average_columns(axes,sigs.len())
+    let valleys=standardize([s.valleys() for s in sigs])
+    let islands=standardize([s.islands() for s in sigs])
+    axes.push(combine(score,valleys,0.42))
+    axes.push(combine(score,islands,0.36))
+    axes
+}
+
+@derive(Copy,std.Json)
+pub struct Selection { pub seed: i64,pub index: u64,pub axis: u64,pub rank: u64,pub prior: f64 }
+pub fn selection(t: Target,start: u64,pool: u64,take: u64,path: str,threads: u64)
+    -> Vec<Selection> needs { std.sys.Fs,std.tasks.Tasks } fails { Problem } {
+    let sigs=bank(noise_basis(),start,pool,false,threads)
+    let gradient=signals(t)?
+    let axes=if is_earth(t) && path!="analytic" { profile(sigs,gradient,selector(path)?,start,threads)? }
+        else { shape_profile(sigs,gradient) }
+    let picks=across(axes,take,[])
+    let result: Vec<Selection> = []
+    for p in picks {
+        result.push(Selection { seed:sigs[p.index].seed,index:start+p.index,axis:p.axis,rank:p.rank,prior:p.score })
+    }
+    result
+}

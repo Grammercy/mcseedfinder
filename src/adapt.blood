@@ -1,0 +1,100 @@
+namespace earthfinder;
+
+// Each cycle owns a normal hunt directory. Only a completed cycle may
+// change the selector used to plan the next disjoint range of offsets.
+@derive(std.Json)
+pub struct Cycles { pub config: str, pub requested: u64, pub finished: u64 }
+
+pub fn cycle_state(dir: str) -> Cycles needs { std.sys.Fs } fails { Problem } {
+    let c=std.json.decode<Cycles>(read_text("$dir/cycles.json")?) catch { _ => fail Problem { message:"Damaged cycle state in $dir" } }
+    if c.finished>c.requested || c.requested==0 || c.requested>256 { fail Problem { message:"Invalid cycle counts in $dir" } }
+    c
+}
+pub fn adaptive_options(args: [str]) -> (BatchOptions,u64) fails { Problem } {
+    let rest: Vec<str> = []
+    let cycles=0u64
+    let i=0u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        if key=="--cycles" { cycles=arg_u64(next_arg(args,mut i)?)? }
+        else { rest.push(key.clone()) }
+    }
+    if !rest.contains("--take") && !rest.contains("--rounds") {
+        rest.push("--rounds")
+        rest.push("4")
+    }
+    let b=batch_options(rest)?
+    if b.single.out.is_empty() || !b.rapid || cycles<1 || cycles>256 {
+        fail Problem { message:"Use adapt --out DIR --cycles 1..256 with the calibrated Earth search" }
+    }
+    if b.start+b.rounds*b.pool*cycles>9007199254740991 {
+        fail Problem { message:"The last cycle exceeds the range of exact observation indices" }
+    }
+    (move b,cycles)
+}
+
+pub fn begin_cycles(b: BatchOptions,cycles: u64) -> Cycles needs { std.sys.Fs } fails { Problem } {
+    let dir=b.single.out
+    let layout="${b.rounds}/${b.explore}/${b.single.grid}/${std.json.encode(b.single.columns)}"
+    let config=manifest(b,layout)?
+    let path="$dir/cycles.json"
+    let finished=0u64
+    if std.sys.Fs.exists(path) ?? false {
+        if !b.resume { fail Problem { message:"Use --resume or choose another directory for adapt" } }
+        let prior=cycle_state(dir)?
+        if prior.config!=config || cycles<prior.requested {
+            fail Problem { message:"Keep the same model and search settings when resuming. You can increase --cycles." }
+        }
+        finished=prior.finished
+    } else {
+        if (std.sys.Fs.exists("$dir/config.json") ?? false) || (std.sys.Fs.exists("$dir/cycle-1") ?? false) {
+            fail Problem { message:"Choose a separate directory for adapt. $dir already contains a hunt." }
+        }
+        mkdir(dir)?
+    }
+    let state=Cycles { config,requested:cycles,finished }
+    atomic_text(path,std.json.encode(state))?
+    state
+}
+
+pub fn adapt(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
+    let (b,cycles)=adaptive_options(args)?
+    let state=begin_cycles(b,cycles)?
+    let root=b.single.out.clone()
+    let target=Target.earth()?
+    let board=progress(0,std.num.max(b.single.limit,b.probe),false)
+    let history: Vec<Observation> = []
+    let first=b.start
+    for cycle in 1u64..=cycles {
+        if std.sys.Fs.exists("$root/stop") ?? false {
+            fail Problem { message:"Stopped between cycles. Remove $root/stop and repeat with --resume." }
+        }
+        let dir="$root/cycle-$cycle"
+        b.start=first+(cycle-1)*b.rounds*b.pool
+        b.single.out=dir.clone()
+        say("Cycle $cycle of $cycles   offset ${b.start}")
+        let leaders=run_batch(b,target,root)?
+        for r in leaders { board.record(0,[r]) }
+        read_examples("$dir/observations.npz",mut history)?
+        // Keep the training allocation bounded even for a long run.
+        if history.len()>65536 {
+            history=[history[i] for i in (history.len()-65536)..history.len()]
+        }
+        if history.len()>=64 {
+            let fit=train(target,history)?
+            let path="$dir/selector.npz"
+            fit.save(path)?
+            let _=selector(path)?
+            b.model=path
+            say("Fitted the next selector from ${history.len()} observations")
+        }
+        if cycle>=state.finished {
+            summarize(root,board.leaders,b.single.limit)?
+            state.finished=cycle
+            atomic_text("$root/cycles.json",std.json.encode(state))?
+        }
+    }
+    b.single.out=root
+    finish_hunt(b,target,board.leaders)?
+}

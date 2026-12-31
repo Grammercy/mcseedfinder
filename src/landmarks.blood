@@ -1,0 +1,93 @@
+namespace earthfinder;
+
+// Fixed historical mask landmarks for reproducing the five published cohorts.
+@derive(Copy)
+pub struct Landmark { pub x: u64,pub z: u64,pub sx: u64,pub sz: u64 }
+pub struct Zone { pub water: bool,pub weight: f32,pub spots: Vec<Landmark> }
+pub fn zones() -> Vec<Zone> {
+    [
+        // North America
+        Zone { water:false,weight:1.0,spots:[
+            Landmark { x:180,z:100,sx:43,sz:26 },
+            Landmark { x:229,z:137,sx:34,sz:33 },
+            Landmark { x:253,z:181,sx:18,sz:19 },
+        ] },
+        // South America
+        Zone { water:false,weight:1.25,spots:[
+            Landmark { x:318,z:264,sx:25,sz:24 },
+            Landmark { x:348,z:298,sx:27,sz:26 },
+            Landmark { x:320,z:352,sx:12,sz:27 },
+        ] },
+        // Eurasia
+        Zone { water:false,weight:0.8,spots:[
+            Landmark { x:570,z:118,sx:36,sz:20 },
+            Landmark { x:679,z:89,sx:55,sz:24 },
+            Landmark { x:782,z:96,sx:62,sz:32 },
+            Landmark { x:807,z:153,sx:46,sz:33 },
+            Landmark { x:733,z:190,sx:23,sz:22 },
+        ] },
+        // Africa
+        Zone { water:false,weight:1.6,spots:[
+            Landmark { x:515,z:198,sx:29,sz:28 },
+            Landmark { x:560,z:224,sx:33,sz:30 },
+            Landmark { x:579,z:291,sx:22,sz:39 },
+            Landmark { x:579,z:321,sx:17,sz:17 },
+        ] },
+        // Australia
+        Zone { water:false,weight:1.44,spots:[
+            Landmark { x:862,z:335,sx:20,sz:15 },
+            Landmark { x:911,z:333,sx:27,sz:20 },
+        ] },
+        // Antarctica
+        Zone { water:false,weight:0.68,spots:[
+            Landmark { x:127,z:496,sx:83,sz:16 },
+            Landmark { x:511,z:490,sx:96,sz:20 },
+            Landmark { x:740,z:482,sx:97,sz:19 },
+            Landmark { x:917,z:484,sx:65,sz:21 },
+        ] },
+        // Greenland
+        Zone { water:false,weight:0.45,spots:[
+            Landmark { x:380,z:58,sx:30,sz:23 },
+        ] },
+        // East Pacific
+        Zone { water:true,weight:0.6,spots:[
+            Landmark { x:132,z:276,sx:76,sz:123 },
+            Landmark { x:196,z:340,sx:31,sz:50 },
+            Landmark { x:242,z:368,sx:30,sz:69 },
+        ] },
+        // Atlantic
+        Zone { water:true,weight:1.4,spots:[
+            Landmark { x:426,z:133,sx:28,sz:30 },
+            Landmark { x:427,z:208,sx:35,sz:31 },
+            Landmark { x:441,z:288,sx:21,sz:38 },
+            Landmark { x:460,z:358,sx:41,sz:42 },
+        ] },
+        // Southern
+        Zone { water:true,weight:1.25,spots:[
+            Landmark { x:562,z:402,sx:75,sz:28 },
+            Landmark { x:684,z:398,sx:61,sz:37 },
+            Landmark { x:780,z:394,sx:51,sz:35 },
+            Landmark { x:896,z:410,sx:48,sz:24 },
+        ] },
+        // Indian
+        Zone { water:true,weight:1.1,spots:[
+            Landmark { x:696,z:289,sx:32,sz:33 },
+            Landmark { x:739,z:338,sx:44,sz:51 },
+            Landmark { x:780,z:308,sx:29,sz:45 },
+        ] },
+        // West Pacific
+        Zone { water:true,weight:0.76,spots:[
+            Landmark { x:949,z:212,sx:58,sz:44 },
+            Landmark { x:984,z:339,sx:23,sz:65 },
+        ] },
+        // Arctic
+        Zone { water:true,weight:0.43,spots:[
+            Landmark { x:542,z:33,sx:58,sz:23 },
+            Landmark { x:729,z:19,sx:118,sz:18 },
+        ] },
+        // Drake Passage
+        Zone { water:true,weight:0.42,spots:[
+            Landmark { x:324,z:436,sx:50,sz:17 },
+        ] },
+    ]
+}

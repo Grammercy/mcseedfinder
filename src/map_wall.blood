@@ -1,0 +1,124 @@
+namespace earthfinder;
+
+// A fresh level-zero map is centered at a multiple of 128. Its first
+// pixel is 64 blocks west and 64 blocks north of that center.
+@derive(Copy,std.Json)
+pub struct MapGrid { pub west: i64,pub north: i64,pub columns: u64,pub rows: u64 }
+pub fn map_corner(x: i64) -> i64 { x-((x+64)%128+128)%128 }
+pub fn map_grid(f: Frame) -> MapGrid {
+    let west=map_corner(f.west())
+    let north=map_corner(f.north())
+    let columns=((f.west()-west).to_u64()+f.width+127)/128
+    let rows=((f.north()-north).to_u64()+f.height()+127)/128
+    MapGrid { west,north,columns,rows }
+}
+@derive(Copy,std.Json)
+pub struct Tile { pub id: u64,pub x: i64,pub z: i64 }
+@derive(std.Json)
+pub struct MapWall { pub version: str,pub scale: u64,pub frame: Place,pub grid: MapGrid,pub maps: Vec<Tile> }
+
+pub fn check_tile(g: MapGrid,t: Tile) -> u64 fails { Problem } {
+    let x=t.x-g.west-64
+    let z=t.z-g.north-64
+    if x<0 || z<0 || x%128!=0 || z%128!=0 || x.to_u64()>=128*g.columns || z.to_u64()>=128*g.rows {
+        fail Problem { message:"Map ${t.id} is outside this level-zero grid" }
+    }
+    z.to_u64()/128*g.columns+x.to_u64()/128
+}
+
+pub fn place_tile(mut img: image.Image,index: u64,map: [u8],palette: [u8]) fails { Problem } {
+    let w=img.w.to_u64()
+    let h=img.h.to_u64()
+    if w==0 || h==0 || w%128!=0 || h%128!=0 || map.len()!=16384 || palette.len()!=1024 ||
+        img.pixels.len()!=4*w*h || index>=w*h/16384 { fail Problem { message:"Bad map tile or wall dimensions" } }
+    let base=index/(w/128)*128*w+index%(w/128)*128
+    for j in 0u64..16384 {
+        let color=map[j].to_u64()
+        let argb=std.bytes.load_u32_be(palette,4*color)
+        if color<4 || argb>>24!=255 { fail Problem { message:"Unexplored or transparent map pixel" } }
+        paint(mut img.pixels,base+j/128*w+j%128,argb,255)
+    }
+}
+
+// A survey can begin partway through a map. Keep both the full wall and
+// the exact displayed region, without resampling even one source pixel.
+pub fn map_window(img: image.Image,f: Frame) -> image.Image fails { Problem } {
+    let g=map_grid(f)
+    let w=g.columns*128
+    let h=g.rows*128
+    if img.w.to_u64()!=w || img.h.to_u64()!=h || img.pixels.len()!=4*w*h {
+        fail Problem { message:"Image and filled map grid have different dimensions" }
+    }
+    let x=(f.west()-g.west).to_u64()
+    let z=(f.north()-g.north).to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(4*f.width*f.height())
+    for row in 0u64..f.height() {
+        let j=4*((z+row)*w+x)
+        pixels.push_bytes(img.pixels.view_range(j,j+4*f.width))
+    }
+    image.Image { w:f.width.to_u32(),h:f.height().to_u32(),pixels }
+}
+
+pub fn stitch_maps(f: Frame,src: str,out: str) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let grid=map_grid(f)
+    let w=grid.columns*128
+    let h=grid.rows*128
+    let palette=read_file("$src/palette.bin")?
+    let ids: Set<u64> = Set.new()
+    let placed: Set<u64> = Set.new()
+    let entries: Vec<Tile> = []
+    let picture=image.Image { w:w.to_u32(),h:h.to_u32(),pixels:Vec.filled(w*h*4,0u8) }
+    let archive=zip.Archive.new()
+    archive_put(mut archive,"palette.bin",palette)?
+    let index=read_text("$src/maps.txt")?
+    archive_put(mut archive,"maps.txt",[std.text.byte(index,k) for k in 0u64..index.len()])?
+    for line in std.text.lines(index.trim()) {
+        let v=std.text.split_whitespace(line)
+        if v.len()!=3 { fail Problem { message:"Expected map ID, center X and center Z in $src/maps.txt" } }
+        let t=Tile { id:arg_u64(v[0])?,x:arg_i64(v[1])?,z:arg_i64(v[2])? }
+        let p=check_tile(grid,t)?
+        if !ids.insert(t.id) || !placed.insert(p) { fail Problem { message:"Duplicate map or position in $src" } }
+        let file="map-${t.id}.bin"
+        let bytes=read_file("$src/$file")?
+        place_tile(mut picture,p,bytes,palette)?
+        archive_put(mut archive,file,bytes)?
+        entries.push(t)
+    }
+    if entries.len()!=grid.columns*grid.rows { fail Problem { message:"Incomplete wall of level-zero maps" } }
+    let wall=MapWall { version:GAME,scale:0,frame:place(f),grid,maps:entries }
+    let record=std.json.encode(wall)
+    archive_put(mut archive,"grid.json",[std.text.byte(record,k) for k in 0u64..record.len()])?
+    mkdir(out)?
+    save_png("$out/stitched.png",picture)?
+    if w!=f.width || h!=f.height() { save_png("$out/window.png",map_window(picture,f)?)? }
+    atomic_text("$out/grid.json",record)?
+    publish_archive(archive,"$out/tiles.zip")?
+    say("${f.seed}   ${grid.columns} × ${grid.rows} filled maps   $w × $h blocks   $out/stitched.png")
+}
+
+pub fn map_wall(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,std.sys.Clock } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]" } }
+    let rest: Vec<str> = []
+    let tiles=""
+    let i=1u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        if key=="--tiles" { tiles=next_arg(args,mut i)? }
+        else { rest.push(key.clone()) }
+    }
+    let o=options(rest)?
+    let f=get_frame(json_file("${args[0]}/metrics.json")?)?
+    let g=map_grid(f)
+    if o.out.is_empty() || !f.valid() || f.width>4096 || g.west< -BORDER || g.north< -BORDER ||
+        g.west+128*g.columns.to_i64()>BORDER || g.north+128*g.rows.to_i64()>BORDER {
+        fail Problem { message:"Supply --out and a frame up to 4096 blocks wide with complete maps inside the border" }
+    }
+    if !tiles.is_empty() { stitch_maps(f,tiles,o.out)?; return }
+    let tmp=scratch(o.out)?
+    defer discard(tmp)
+    say("Exploring ${g.columns*g.rows} level-zero maps for seed ${f.seed} in Minecraft Java $GAME")
+    let raw=minecraft(["filled-maps","${f.seed}","${f.x}","${f.z}","${f.width}",tmp.clone()],tmp,o.threads)?
+    stitch_maps(f,tmp,o.out)?
+    write_text("${o.out}/exploration.log",raw)?
+}

@@ -1,0 +1,55 @@
+namespace earthfinder;
+
+// Each value is the largest radius of water along a continuous path through
+// the corresponding corridor, measured in the 1024-wide reference image.
+@derive(Copy,std.Json)
+pub struct Passages { pub atlantic: f64,pub southern: f64,pub indian: f64 }
+
+@derive(Copy)
+priv struct Corridor { across: u64,along: u64,start: u64,finish: u64,low: u64,high: u64 }
+
+// The path can advance or turn sideways, but never reverse along its main
+// axis. At each cell keep the best bottleneck among all paths reaching it.
+// Two lateral sweeps consider a turn from either side of the same slice.
+priv fn bottleneck(distance: [u32],c: Corridor) -> u32 {
+    let count=c.high-c.low
+    let score=Vec.filled(count,4294967295u32)
+    for step in c.start..c.finish {
+        let p=step*c.along+c.low*c.across
+        let left=0u32
+        for j in 0u64..count {
+            left=std.num.min(distance[p+j*c.across],std.num.max(score[j],left))
+            score[j]=left
+        }
+        let right=0u32
+        for j in 0u64..count {
+            let i=count-1-j
+            right=std.num.min(distance[p+i*c.across],std.num.max(score[i],right))
+            score[i]=right
+        }
+    }
+    let best=0u32
+    for s in score { best=std.num.max(best,s) }
+    best
+}
+
+pub fn passages(land: [u8],width: u64) -> Passages {
+    let sea=[if pixel==255 { 0u8 } else { 1u8 } for pixel in land]
+    let distance=clearance(sea,width)
+    waterways(distance,width)
+}
+pub fn waterways(distance: [u32],width: u64) -> Passages {
+    let scale=CANVAS.to_f64()/width.to_f64()
+    let a=Corridor { across:1,along:width,start:116*width/CANVAS,finish:402*width/CANVAS,
+        low:350*width/CANVAS,high:518*width/CANVAS }
+    let s=Corridor { across:width,along:1,start:356*width/CANVAS,finish:960*width/CANVAS,
+        low:380*width/CANVAS,high:464*width/CANVAS }
+    let i=Corridor { across:1,along:width,start:254*width/CANVAS,finish:399*width/CANVAS,
+        low:622*width/CANVAS,high:835*width/CANVAS }
+    Passages { atlantic:bottleneck(distance,a).to_f64().sqrt()*scale,
+        southern:bottleneck(distance,s).to_f64().sqrt()*scale,indian:bottleneck(distance,i).to_f64().sqrt()*scale }
+}
+
+pub fn Passages.bonus(p: Passages) -> f64 {
+    0.013*(p.atlantic/32.0).min(1.0)+0.007*(p.southern/14.0).min(1.0)+0.004*(p.indian/30.0).min(1.0)
+}

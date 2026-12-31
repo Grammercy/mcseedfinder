@@ -1,0 +1,49 @@
+namespace earthfinder;
+test "batch mode respects arbitrary targets, optional polar preference and deterministic grid overrides" {
+    let b=batch_options(["data/heart.png","--pool","800","--take","6","--ice","0.10"])?
+    assert b.take==6 && !b.rapid && b.bonus==0.0 && b.model=="analytic"
+    let e=batch_options(["--grid","15","--columns","14","18","--take","2","--ice","0"])?
+    assert e.rapid && !e.explore && e.bonus==0.0 && e.single.columns.len()==2
+    assert (try batch_options(["--take","64","--pool","32"])).is_err()
+    assert (try batch_options(["--seed","42"])).is_err()
+}
+test "a checkpoint round trip validates the seed, index and mask before reuse" {
+    provide { std.sys.Host } {
+        let dir=scratch("build/checkpoints")?
+        defer discard(dir)
+        let job=Job { seed:"123",index:5,axis:1,rank:1,prior:1.2,grid:15,columns:[16],mode:0,knob:0 }
+        let f=Frame { seed:123,x: -390,z:40,width:2048 }
+        let r=Rated { frame:f,rank:0.538,quality:Quality { full:0.55,visible:0.57 } }
+        let file="$dir/5.json"
+        save_checkpoint(file,job,[r])?
+        let result=read_checkpoint(file,job)?
+        assert result[0].frame.x== -390 && result[0].quality.full==0.55
+        job.index=6
+        assert (try read_checkpoint(file,job)).is_err()
+        let b=batch_options(["--out",dir.clone()])?
+        let _=checkpoint_dir(b,"example")?
+        assert (try checkpoint_dir(b,"example")).is_err()
+        b.resume=true
+        let _=checkpoint_dir(b,"example")?
+        b.single.limit=12
+        let _=checkpoint_dir(b,"example")?
+        assert (try checkpoint_dir(b,"changed")).is_err()
+        b.bonus=0.0
+        assert (try checkpoint_dir(b,"example")).is_err()
+    }
+}
+
+test "only the full search depends on how many candidates each checkpoint retained" {
+    provide { std.sys.Host } {
+        let b=batch_options(["--thorough","--model","analytic"])?
+        let first=manifest(b,"example")?
+        b.single.device="cpu"
+        b.single.threads=2
+        assert manifest(b,"example")?==first
+        b.single.limit=12
+        assert manifest(b,"example")?!=first
+        b.single.mask="data/earth.png"
+        b.single.limit=5
+        assert manifest(b,"example")?!=first
+    }
+}

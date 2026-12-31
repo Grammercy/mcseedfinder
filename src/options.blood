@@ -1,0 +1,150 @@
+namespace earthfinder;
+
+pub struct Options {
+    pub seed: i64 = 42
+    pub device: str = "auto"
+    pub mask: str = ""
+    pub grid: u64 = 15
+    pub columns: Vec<u64> = []
+    pub limit: u64 = 5
+    pub verify: u64 = 0
+    pub world: bool = false
+    pub out: str = ""
+    pub threads: u64 = 6
+    pub fraction: f64 = 0.00053
+    pub beam: u64 = 700
+    pub frame: Option<Frame> = .None
+    pub help: bool = false
+}
+
+pub fn arg_i64(x: str) -> i64 fails { Problem } {
+    std.num.parse_i64(x) catch { _ => fail Problem { message: "Expected a signed 64-bit integer, got $x" } }
+}
+pub fn arg_u64(x: str) -> u64 fails { Problem } {
+    std.num.parse_u64(x) catch { _ => fail Problem { message: "Expected a nonnegative integer, got $x" } }
+}
+pub fn next_arg(args: [str],mut i: u64) -> str fails { Problem } {
+    if i>=args.len() { fail Problem { message: "Missing argument for ${args[i-1]}" } }
+    let value=args[i].clone()
+    i+=1
+    value
+}
+pub fn options(args: [str]) -> Options fails { Problem } {
+    let opt=Options {}
+    let i=0u64
+    while i<args.len() {
+        let key=args[i]
+        i+=1
+        match key {
+            "--seed" => { opt.seed=arg_i64(next_arg(args,mut i)?)? },
+            "--device" => { opt.device=next_arg(args,mut i)? },
+            "--threads" => { opt.threads=arg_u64(next_arg(args,mut i)?)? },
+            "--out" => { opt.out=next_arg(args,mut i)? },
+            "--grid" => { opt.grid=arg_u64(next_arg(args,mut i)?)? },
+            "--limit" => { opt.limit=arg_u64(next_arg(args,mut i)?)? },
+            "--verify" => { opt.verify=arg_u64(next_arg(args,mut i)?)? },
+            "--world" => { opt.world=true },
+            "--beam" => { opt.beam=arg_u64(next_arg(args,mut i)?)? },
+            "--fraction" => {
+                let p=next_arg(args,mut i)?
+                opt.fraction=std.num.parse_f64(p) catch { _ => fail Problem { message:"Invalid patch fraction $p" } }
+            },
+            "--frame" => {
+                let x=arg_i64(next_arg(args,mut i)?)?
+                let z=arg_i64(next_arg(args,mut i)?)?
+                let width=arg_u64(next_arg(args,mut i)?)?
+                let f=Frame { seed:opt.seed,x,z,width }
+                if !f.valid() || width>8192 { fail Problem { message: "Frame must stay within the world border with width 4–8192 divisible by four" } }
+                opt.frame=.Some(f)
+            },
+            "--columns" => {
+                let j=i
+                while i<args.len() && !args[i].starts_with("--") {
+                    let w=arg_u64(args[i])?
+                    if !opt.columns.contains(w) { opt.columns.push(w) }
+                    i+=1
+                }
+                if i==j { fail Problem { message: "--columns needs at least one width" } }
+            },
+            "--help" => { opt.help=true; return opt },
+            "-h" => { opt.help=true; return opt },
+            _ => {
+                if key.starts_with("-") || !opt.mask.is_empty() { fail Problem { message: "Unexpected argument $key" } }
+                opt.mask=key.clone()
+            },
+        }
+    }
+    if opt.columns.is_empty() { opt.columns=[14,18,22] }
+    for w in opt.columns {
+        let g=Grid { m:opt.grid,width:w }
+        if !g.valid() { fail Problem { message: "Choose grid 5–24 and even column widths 8–32" } }
+    }
+    if opt.device!="auto" && opt.device!="cuda" && opt.device!="cpu" { fail Problem { message: "Choose auto, cpu or cuda" } }
+    if opt.threads<1 || opt.threads>256 { fail Problem { message: "Choose 1–256 threads" } }
+    if opt.world && opt.frame.is_none() && opt.verify==0 { opt.verify=1 }
+    if opt.frame is .Some(f) {
+        if opt.world && f.width>4096 { fail Problem { message:"A FULL world survey can be at most 4096 blocks wide" } }
+        opt.frame=.Some(Frame { seed:opt.seed,x:f.x,z:f.z,width:f.width })
+        if !opt.world && opt.verify==0 { opt.verify=1 }
+        if opt.verify>1 { fail Problem { message: "A fixed frame allows just one verification" } }
+    }
+    if opt.limit<1 || opt.limit>24 || opt.verify>opt.limit { fail Problem { message: "Choose 1–24 results and verify at most that many" } }
+    if (opt.world || opt.verify>0) && opt.out.is_empty() { fail Problem { message: "Verification and world generation need --out DIR" } }
+    if opt.beam<1 || opt.beam>1800 || !(opt.fraction>=0.00001 && opt.fraction<=0.002) {
+        fail Problem { message: "Use a patch fraction 0.00001–0.002 and beam 1–1800" }
+    }
+    opt
+}
+
+pub fn usage() -> str {
+    r#"Earthfinder for Minecraft Java 26.4.1 · Default Overworld
+
+Search one signed 64-bit seed
+earthfinder [MASK] [--seed N] [--device auto|cpu|cuda] [--out DIR]
+            [--grid M] [--columns W ...] [--threads N] [--limit N]
+            [--verify N] [--world] [--fraction P] [--beam N]
+earthfinder [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
+
+Search selected offsets
+earthfinder plan [MASK] [--pool N --take N --start N --rounds N]
+earthfinder hunt [MASK] --out DIR [--resume] [--ice WEIGHT] [--thorough]
+            [--model MODEL.npz|analytic] [--pool N --take N --start N --rounds N]
+            [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|cuda]
+earthfinder adapt --out DIR --cycles N [--take N --rounds N --start N --resume]
+earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [--probe N]
+earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
+earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
+earthfinder coasts SURVEY ... [--out FILE.json]
+earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
+earthfinder wall-capture --seed N --frame X Z WIDTH --out DIR [--fit] [--pick N]
+earthfinder wall-save SURVEY [--threads N]
+earthfinder sketch RUN --out CACHE [--device auto|cpu|cuda]
+earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]
+    [--keep N] [--wall] [--detail] [--sheets N] [--probe N] [--stride N]
+earthfinder calibrate KERNEL_DIR --out FILTERS.npz
+
+Inspect and share
+earthfinder capture [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
+earthfinder maps|score|stamp SURVEY [MASK] [--out DIR]
+earthfinder fit BASE_SURVEY [MASK] --out DIR
+earthfinder regions SURVEY ...
+earthfinder atlas SURVEY [--label NAME] [--entry SUBDIR=TITLE] [--out FILE] [--local FILE]
+earthfinder atlas|worlds ROOT [--improved|--collection] [--out FILE]
+earthfinder pack [--out DIR]
+
+Build and check
+earthfinder gpu-build | gpu-check
+earthfinder noise-check [--seed N] [--device auto|cpu|cuda]
+earthfinder bench [MASK] [--device auto|cpu|cuda] [--count N] [--fast|--stages]
+earthfinder audit SURVEY [MASK|--improved|--collection|--transfer]
+earthfinder reproduce ROOT --out DIR [--transfer] [--only NAME] [--device auto|cpu|cuda]
+earthfinder islands --out DIR [--verify 1] [--world]
+earthfinder shapes DIR | baseline [SCREENSHOT] [--out DIR]
+earthfinder offsets [--show N] | shortlist
+
+Omit MASK for Earth. White marks land. Transparent and dark pixels mark ocean.
+The default seed is 42. Maps are north-up and twice as wide as they are high.
+--probe checks sparse samples. --verify fits full-resolution base terrain.
+--world generates FULL chunks and reopens the Creative save. --frame fixes the
+center and block width. See START.md for setup and METHOD.md for scoring."#
+}

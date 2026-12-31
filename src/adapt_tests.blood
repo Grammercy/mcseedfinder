@@ -1,0 +1,35 @@
+namespace earthfinder;
+
+test "calibrated cycles use disjoint safe ranges and preserve the full hunt for other masks" {
+    let (b,n)=adaptive_options(["--cycles","3","--out","run"])?
+    assert b.rapid && n==3 && b.take*b.rounds==64
+    assert (try adaptive_options(["--cycles","0","--out","run"])).is_err()
+    assert (try adaptive_options(["--cycles","257","--out","run"])).is_err()
+    assert (try adaptive_options(["--cycles","1","--out","run","--thorough"])).is_err()
+    assert (try adaptive_options(["--cycles","2","--out","run","data/heart.png"])).is_err()
+    assert (try adaptive_options(["--cycles","3","--start","9007199254478846","--out","run"])).is_err()
+}
+test "adaptive state allows more cycles and new verification budgets but protects the original experiment" {
+    provide { std.sys.Host } {
+        let root=scratch("build/cycles")?
+        defer discard(root)
+        let (b,n)=adaptive_options(["--out",root.clone(),"--cycles","2","--model","analytic"])?
+        let state=begin_cycles(b,n)?
+        assert state.finished==0 && cycle_state(root)?.requested==n
+        assert (try begin_cycles(b,n)).is_err()
+        b.resume=true
+        b.single.threads=1
+        b.probe=5
+        let _=begin_cycles(b,n+1)?
+        assert cycle_state(root)?.requested==3
+        assert (try begin_cycles(b,n)).is_err()
+        b.rounds+=1
+        assert (try begin_cycles(b,n+1)).is_err()
+        b.rounds-=1
+        b.single.grid+=1
+        assert (try begin_cycles(b,n+1)).is_err()
+        state.finished=3
+        atomic_text("$root/cycles.json",std.json.encode(state))?
+        assert (try cycle_state(root)).is_err()
+    }
+}

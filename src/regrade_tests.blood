@@ -1,0 +1,52 @@
+namespace earthfinder;
+
+test "the island check discounts a detached speck and identifies bridges to a larger mainland" {
+    let mask=Vec.filled(128,0u8)
+    let target=Vec.filled(128,0.0f32)
+    mask[0]=255
+    mask[1]=255
+    mask[2]=255
+    mask[3]=255
+    mask[4]=255
+    mask[39]=255
+    mask[40]=255
+    target[0]=0.1
+    target[39]=0.45
+    target[40]=0.45
+    let island=dominant(components(mask,16,true),target)
+    assert !island.touches_frame && island.share>0.89 && island.map_fraction==2.0/128.0
+    mask[21]=255
+    mask[22]=255
+    let bridge=dominant(components(mask,16,true),target)
+    assert bridge.touches_frame && bridge.share>0.99 && bridge.map_fraction==9.0/128.0
+}
+test "a new file can rank estimated ocean routes without changing raw overlap" {
+    let row=Rated { frame:Frame { seed:981,x:0,z:0,width:1216 },rank:0.6,
+        quality:Quality { full:0.55,visible:0.59,smooth:0.60,smooth_visible:0.62,mean:0.82,weakest:0.72 } }
+    let island=Landmass { share:0.74,map_fraction:0.011 }
+    let r=Rechecked { candidate:candidate(row),ocean:Passages { atlantic:22.0,southern:0.0,indian:37.0 },
+        australia:island,greenland:island,antarctica:Landmass { share:0.6,map_fraction:0.1,touches_frame:true } }
+    let board=portfolio(3)
+    r.submit(mut board)?
+    assert board.axes[12].leaders.is_empty() && board.axes[13].leaders.len()==1
+    r.ocean.southern=16.0
+    r.candidate.frame.seed="982"
+    let data=std.json.encode(r)
+    let copy=std.json.decode<Rechecked>(data)?
+    copy.submit(mut board)?
+    assert board.axes[10].leaders[0].rank==board.axes[10].leaders[1].rank
+    assert board.axes[12].leaders.len()==1 && board.axes[12].leaders[0].frame.seed==982
+    assert board.axes[15].leaders.len()==1 && board.axes.len()==goals().len()
+}
+test "leaderboard binary insertion preserves tied seeds and discards only the lower tail" {
+    let board=progress(0,7,false)
+    for j in 0u64..120 {
+        let seed=(119-j).to_i64()
+        let f=Frame { seed,x: -53,z:45,width:1320 }
+        board.record(0,[Rated { frame:f,rank:(j%4).to_f64(),quality:Quality {} }])
+    }
+    assert board.leaders.len()==7
+    for i in 0u64..7 {
+        assert board.leaders[i].rank==3.0 && board.leaders[i].frame.seed==(4*i).to_i64()
+    }
+}

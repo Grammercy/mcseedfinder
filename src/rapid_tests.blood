@@ -1,0 +1,21 @@
+namespace earthfinder;
+
+test "shallow polar water freezes preferentially while temperate and deep water stay open" {
+    assert freezing(-0.3,-0.7,0.0)>0.8
+    assert freezing(-0.3,-0.2,0.0)<0.005
+    assert freezing(-0.7,-0.7,0.0)<0.1
+    assert freezing(-0.3,-0.7,1.0)==0.0
+}
+test "trained Earth filters cover every width and ice strategy" {
+    provide { std.sys.Host } {
+        let a=archive_read(FILTERS)?
+        for w in [8u64,10,12,14,16,18,20] {
+            for mode in 0u64..4 {
+                let v=Calibration.read(a,w,mode)?
+                let sum=0.0f64
+                for x in v.inverse { sum+=x.abs().to_f64() }
+                assert (sum-1.0).abs()<0.000002 && v.offset>0.0 && v.offset<0.25
+            }
+        }
+    }
+}

@@ -1,0 +1,133 @@
+namespace earthfinder;
+
+@derive(Copy)
+priv struct AxisSample { cell: u32,sub: f32,weight: f32 }
+
+// The tile uses the same fractional lattice coordinate in every row of a
+// column and every column of a row. Each octave doubles the sample phase.
+priv fn axis_samples(cfg: [f32],offsets: [f32],axis: u64) -> Vec<AxisSample> {
+    let n=cfg[0].to_u64()
+    let first=cfg[1].to_u64()*9
+    let margin=cfg[2].to_u64()
+    let w=n+2*margin
+    let samples: Vec<AxisSample> = Vec.with_capacity(5*w)
+    for j in 0u64..5 {
+        let start=offsets[(first+j)*3+axis]
+        let scale=(1u64<<j).to_f32()
+        for i in 0u64..w {
+            let value=(((i+n-margin)%n).to_f32()*256.0/cfg[0])*scale+start
+            let local=value.floor()
+            let sub=value-local
+            samples.push(AxisSample { cell:local.to_i32().to_u32() & 255,sub,weight:fade32(sub) })
+        }
+    }
+    samples
+}
+
+@overflow(wrap)
+priv fn tile_layer(mut row: [f32],x: [AxisSample],z: AxisSample,layer: u64,p: [f32],first: bool) {
+    let top=layer*262144+z.cell.to_u64()*1024
+    let bottom=layer*262144+((z.cell.to_u64()+1)&255)*1024
+    let v=z.sub
+    for i in 0u64..row.len() {
+        let sample=x[i]
+        let u=sample.sub
+        let left=sample.cell.to_u64()*4
+        let right=(left+4)&1023
+        let lo=lerp32(dot_plane(p,top+left,u,v),dot_plane(p,top+right,u-1.0,v),sample.weight)
+        let hi=lerp32(dot_plane(p,bottom+left,u,v-1.0),dot_plane(p,bottom+right,u-1.0,v-1.0),sample.weight)
+        let value=lerp32(lo,hi,z.weight)
+        row[i]=if first { 0.0f32+value } else { row[i]+value }
+    }
+}
+
+@derive(Copy)
+priv struct Gradient8 {
+    x: simd<f32,8>
+    y: simd<f32,8>
+    bias: simd<f32,8>
+}
+
+@inline(always) @overflow(wrap)
+priv fn gradient8(p: [f32],base: u64,columns: [AxisSample],offset: u64,u: simd<f32,8>) -> Gradient8 {
+    let a=[0.0f32;8]
+    let b=[0.0f32;8]
+    let c=[0.0f32;8]
+    for i in 0u64..8 {
+        let at=base+((columns[i].cell.to_u64()*4+offset)&1023)
+        a[i]=p[at]
+        b[i]=p[at+1]
+        c[i]=p[at+2]
+    }
+    Gradient8 { x:std.simd.f32x8.from_array(a)*u,y:std.simd.f32x8.from_array(b),bias:std.simd.f32x8.from_array(c) }
+}
+@inline(always)
+priv fn Gradient8.dot(g: Gradient8,v: simd<f32,8>) -> simd<f32,8> { g.x+g.y*v+g.bias }
+
+@inline(always)
+priv fn mix8(a: simd<f32,8>,b: simd<f32,8>,t: simd<f32,8>) -> simd<f32,8> { a+t*(b-a) }
+
+// Vertically separated rows often use the same four gradient vectors. Bin
+// them by lattice row so a group of eight horizontal samples can reuse all
+// four corners. Fractional coordinates retain their original f32 rounding.
+@overflow(wrap)
+priv fn tile_rows(mut out: [f32],x: [AxisSample],z: [AxisSample],p: [f32],layer: u64,first: bool) {
+    let w=x.len()
+    let end=w-w%8
+    let stops=[0u64;257]
+    for sample in z { stops[sample.cell.to_u64()+1]+=1 }
+    for i in 1u64..257 { stops[i]+=stops[i-1] }
+    let cursor=stops
+    let ids=Vec.filled(z.len(),0u64)
+    for k in 0u64..z.len() {
+        let cell=z[k].cell.to_u64()
+        ids[cursor[cell]]=k
+        cursor[cell]+=1
+        if end<w { tile_layer(mut out[k*w+end..k*w+w],x[end..w],z[k],layer,p,first) }
+    }
+    let one=std.simd.f32x8.splat(1.0)
+    let zero=std.simd.f32x8.splat(0.0)
+    for cell in 0u64..256 {
+        if stops[cell]==stops[cell+1] { continue }
+        let top=layer*262144+cell*1024
+        let bottom=layer*262144+((cell+1)&255)*1024
+        for block in 0u64..(end/8) {
+            let pos=block*8
+            let cols=x[pos..pos+8]
+            let ax=[0.0f32;8]
+            let fx=[0.0f32;8]
+            for i in 0u64..8 { ax[i]=cols[i].sub; fx[i]=cols[i].weight }
+            let u=std.simd.f32x8.from_array(ax)
+            let weight=std.simd.f32x8.from_array(fx)
+            let nw=gradient8(p,top,cols,0,u)
+            let ne=gradient8(p,top,cols,4,u-one)
+            let sw=gradient8(p,bottom,cols,0,u)
+            let se=gradient8(p,bottom,cols,4,u-one)
+            for scan in stops[cell]..stops[cell+1] {
+                let r=ids[scan]
+                let v=std.simd.f32x8.splat(z[r].sub)
+                let blend=std.simd.f32x8.splat(z[r].weight)
+                let lo=mix8(nw.dot(v),ne.dot(v),weight)
+                let hi=mix8(sw.dot(v-one),se.dot(v-one),weight)
+                let at=r*w+pos
+                let prev=if first { zero } else { std.simd.f32x8.load_slice(out,at) }
+                std.simd.f32x8.store_slice(prev+mix8(lo,hi,blend),mut out,at)
+            }
+        }
+    }
+}
+
+pub fn tile_cpu(threads: u64,mut output: [f32],cfg: [f32],planes: [f32],offsets: [f32]) needs { std.tasks.Tasks } {
+    let w=cfg[0].to_u64()+2*cfg[2].to_u64()
+    let first=cfg[1].to_u64()*9
+    let horizontal=axis_samples(cfg,offsets,0)
+    let vertical=axis_samples(cfg,offsets,1)
+    let rows=(w+threads-1)/threads
+    std.tasks.par_for_chunks_mut(mut output,rows*w,|chunk: u64,mut out: [f32]| -> () {
+        for j in 0u64..5 {
+            let axis=horizontal[j*w..j*w+w]
+            let start=j*w+chunk*rows
+            tile_rows(mut out,axis,vertical[start..start+out.len()/w],planes,first+j,j==0)
+        }
+    })
+}

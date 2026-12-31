@@ -1,0 +1,92 @@
+namespace earthfinder;
+
+priv fn pilots() -> Vec<i64> {
+    [42,40075017,6371000,314159265,20261230,8675309,-1,520,19690720,149597870700,12742000,510072000]
+}
+priv fn linear_estimates(d: Design,f: Factors,bank: [Signature],spans: [u64],noise: f64,gain: f64) -> Vec<Vec<f64>> fails { Problem } {
+    let result: Vec<Vec<f64>> = []
+    for w in spans {
+        let basis=covariance(f,16,w.to_f64()/16.0)
+        let grad=d.response(basis,0.47,0.154,noise,gain)?
+        result.push([s.likelihood(grad) for s in bank])
+    }
+    result
+}
+priv fn add_cohort(mut out: str,mut used: [bool],name: str,bank: [Signature],picks: [Pick]) {
+    let k=0u64
+    for p in picks {
+        let i=p.index
+        if used[i] { continue }
+        used[i]=true
+        k+=1
+        out.push("$name\t$k\t${p.axis}\t${bank[i].seed}\n")
+    }
+}
+priv fn four_way(d: Design,f: Factors,sigs: [Signature],used: [bool]) -> Vec<Pick> fails { Problem } {
+    let ids: Vec<u64> = []
+    for i in 0u64..sigs.len() { if !used[i] { ids.push(i) } }
+    let scores=linear_estimates(d,f,sigs,[1490,1750,2090,2480],0.14,0.38)?
+    let broad=average_columns(scores,sigs.len())
+    let model=standardize([broad[i] for i in ids])
+    let islands=standardize([sigs[i].islands() for i in ids])
+    let valleys=standardize([sigs[i].valleys() for i in ids])
+    let coast=standardize([0.5*(sigs[i].power(0)+sigs[i].power(1))-0.8*sigs[i].power(4) for i in ids])
+    let variance=standardize([0.5*(sigs[i].power(6)+sigs[i].power(7)) for i in ids])
+    let objectives: Vec<Vec<f64>> = [
+        combine(model,valleys,0.68),combine(islands,valleys,0.83),combine(coast,valleys,0.53),
+        [0.5*variance[i]+0.5*islands[i]+valleys[i] for i in 0u64..ids.len()],
+    ]
+    let list=across(objectives,240,[])
+    for i in 0u64..list.len() { list[i].index=ids[list[i].index] }
+    list
+}
+priv fn eight_way(mask: [f32],f: Factors,sigs: [Signature],used: [bool]) -> Vec<Pick> fails { Problem } {
+    let d=design(mask,landmark_weights(mask),20)
+    let mean=Vec.filled(20,0.0f64)
+    for s in sigs { for k in 0u64..20 { mean[k]+=s.design(k)/sigs.len().to_f64() } }
+    let model: Vec<Vec<f64>> = []
+    for m in [14u64,17,20,24] {
+        let grid=Grid { m,width:20 }
+        let response=logistic_fit(d,covariance(f,20,grid.pitch()),mean)?
+        model.push(standardize([s.likelihood(response) for s in sigs]))
+    }
+    let base=average_columns(model,sigs.len())
+    let l: Vec<Vec<f64>> = []
+    for j in 0u64..14 { l.push(standardize([s.power(j) for s in sigs])) }
+    let n=sigs.len()
+    let valleys=standardize([l[11][i]+l[12][i]-0.4*l[13][i] for i in 0u64..n])
+    let contour=standardize([l[1][i]+1.5*l[2][i]-l[0][i]-0.65*l[4][i] for i in 0u64..n])
+    let micro=standardize([l[3][i]+l[4][i]-l[1][i] for i in 0u64..n])
+    let cuts=standardize([l[7][i]+l[9][i]-l[10][i] for i in 0u64..n])
+    let objectives: Vec<Vec<f64>> = [
+        base.clone(),combine(model[0],valleys,0.34),combine(model[3],valleys,0.33),combine(base,valleys,-0.65),
+        combine(combine(contour,valleys,0.6),cuts,0.4),combine(contour,valleys,-0.75),
+        combine(base,micro,0.8),combine(base,cuts,-0.68),
+    ]
+    across(objectives,352,used)
+}
+pub fn historical_selection() -> str needs { std.sys.Fs,std.tasks.Tasks } fails { Problem } {
+    let mask=read_mask("data/earth.png")?
+    let sigs=bank(noise_basis(),0,8192,true,4)
+    let seeds=pilots()
+    let used=[seeds.contains(s.seed) for s in sigs]
+    let out="batch\tposition\tobjective\tseed\n"
+    for i in 0u64..seeds.len() { out.push("pilots\t${i+1}\t0\t${seeds[i]}\n") }
+    let d=historical_design(mask)
+    let f=factors()
+    let times=linear_estimates(d,f,sigs,[1650,2050,2450],0.18,0.4)?
+    for n in [512u64,2048] {
+        let response: Vec<Vec<f64>> = []
+        for v in times { response.push(standardize([v[i] for i in 0u64..n])) }
+        let model=average_columns(response,n)
+        let valleys=standardize([sigs[i].power(11)+sigs[i].power(12) for i in 0u64..n])
+        let count=if n==512 { 48u64 } else { 176u64 }
+        let picks=across([combine(model,valleys,0.49)],count,[])
+        add_cohort(mut out,mut used,"pool-$n",sigs,picks)
+    }
+    let four=four_way(d,f,sigs,used)?
+    add_cohort(mut out,mut used,"four",sigs,four)
+    let eight=eight_way(mask,f,sigs,used)?
+    add_cohort(mut out,mut used,"eight",sigs,eight)
+    out
+}

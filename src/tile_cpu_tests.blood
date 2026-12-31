@@ -1,0 +1,24 @@
+namespace earthfinder;
+test "axis lookup tiles equal the scalar kernel bit for bit on both stacks and ragged chunks" {
+    provide { std.tasks.PoolTasks } {
+        let b=noise_basis()
+        let world=b.world(-3484577399)
+        let p=[v.to_f32() for v in world.permutation]
+        let planes=Vec.filled(14*262144,0.0f32)
+        run_cpu(.Expand,2,mut planes,p,world.gradients,world.offsets,[],[],[])
+        for n in [33u64,256,337,389] {
+            for side in 0u64..2 {
+                let margin=if side==0 { 0u64 } else { 16u64 }
+                let cfg=[n.to_f32(),side.to_f32(),margin.to_f32()]
+                let w=n+2*margin
+                let tiled=Vec.filled(w*w,9.0f32)
+                let scalar=Vec.filled(1,0.0f32)
+                run_cpu(.Tile,3,mut tiled,cfg,planes,world.offsets,[],[],[])
+                for i in 0u64..w*w {
+                    k_tile(i,i,mut scalar,cfg,planes,world.offsets)
+                    assert scalar[0].to_bits()==tiled[i].to_bits()
+                }
+            }
+        }
+    }
+}

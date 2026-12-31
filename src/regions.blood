@@ -1,0 +1,52 @@
+/// Authored landmarks on the 1024 × 512 reference. Each spot contributes equal mass within its region.
+namespace earthfinder;
+
+@derive(Copy)
+pub struct Spot { pub x: u64, pub z: u64, pub sigma: u64 }
+pub struct Region { pub name: str, pub weight: f32, pub minimum: f32, pub water: u64, pub spots: Vec<Spot> }
+
+priv fn spot(x: u64, z: u64, sigma: u64) -> Spot { Spot { x, z, sigma } }
+pub fn earth_regions() -> Vec<Region> {
+    [
+        Region { name: "North America", weight: 1.0, minimum: 0.73, water: 2, spots: [
+            spot(163,81,28), spot(208,107,34), spot(245,147,28), spot(243,177,20),
+            spot(158,172,22), spot(320,160,23),
+        ] },
+        Region { name: "South America", weight: 1.35, minimum: 0.72, water: 2, spots: [
+            spot(320,253,20), spot(344,285,23), spot(318,335,17), spot(310,384,14),
+            spot(251,305,26), spot(358,363,19),
+        ] },
+        Region { name: "Africa", weight: 1.38, minimum: 0.72, water: 2, spots: [
+            spot(521,206,27), spot(552,220,29), spot(590,243,24), spot(567,301,22),
+            spot(581,328,17), spot(504,299,26), spot(642,311,16),
+        ] },
+        Region { name: "Eurasia", weight: 1.0, minimum: 0.76, water: 2, spots: [
+            spot(579,119,28), spot(651,120,34), spot(726,91,40), spot(809,119,40),
+            spot(809,166,27), spot(731,189,22), spot(696,253,26), spot(932,208,32),
+        ] },
+        Region { name: "Australia", weight: 1.56, minimum: 0.72, water: 3, spots: [
+            spot(862,337,18), spot(899,327,21), spot(922,345,18), spot(795,341,26),
+            spot(981,312,18), spot(895,399,18),
+        ] },
+        Region { name: "Antarctica", weight: 0.51, minimum: 0.56, water: 0, spots: [
+            spot(60,493,38), spot(189,493,38), spot(318,493,38), spot(447,493,38),
+            spot(576,493,38), spot(705,478,38), spot(834,478,38), spot(963,478,38),
+        ] },
+        Region { name: "Atlantic", weight: 1.0, minimum: 0.85, water: 5, spots: [
+            spot(421,138,26), spot(421,217,36), spot(451,283,20), spot(455,341,37),
+            spot(435,399,32),
+        ] },
+        Region { name: "Southern Ocean", weight: 0.84, minimum: 0.84, water: 9, spots: [
+            spot(359,414,18), spot(441,414,18), spot(523,414,18), spot(605,414,18),
+            spot(687,414,18), spot(769,414,18), spot(851,414,18), spot(933,414,18),
+            spot(1015,414,18),
+        ] },
+        Region { name: "Indian and Pacific", weight: 0.84, minimum: 0.84, water: 5, spots: [
+            spot(679,334,36), spot(746,320,30), spot(773,361,35), spot(106,310,70),
+            spot(365,166,31),
+        ] },
+        Region { name: "Arctic", weight: 0.53, minimum: 0.5, water: 3, spots: [
+            spot(400,58,21), spot(321,73,16), spot(489,62,29), spot(816,10,29),
+        ] },
+    ]
+}

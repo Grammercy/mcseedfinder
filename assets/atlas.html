@@ -1,0 +1,683 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>__TITLE__</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+    }
+    #worlds {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px 16px;
+      border-bottom: 1px solid var(--border, #aabac2);
+      margin: 0 0 10px;
+    }
+    #worlds button {
+      border: 0;
+      border-bottom: 2px solid transparent;
+      line-height: 1.25;
+      border-radius: 0;
+      padding: 6px 1px;
+      font-weight: 540;
+      background: none;
+      color: color-mix(in srgb, var(--foreground, currentColor) 72%, transparent);
+    }
+    #worlds button[aria-pressed="true"] {
+      color: var(--foreground, currentColor);
+      border-color: currentColor;
+    }
+    #worlds button:hover {
+      color: var(--foreground, currentColor);
+    }
+    @media (max-width: 685px) {
+      #worlds {
+        font-size: 13px;
+        gap: 3px 12px;
+      }
+    }
+
+    @media (max-width: 560px) {
+      #worlds {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        font-size: clamp(11px, 3.25vw, 13px);
+        gap: 3px 5px;
+      }
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--foreground, light-dark(#243646, #ddeaf0));
+      font: 14px/1.45 var(--font-sans, system-ui, sans-serif);
+      font-variant-numeric: tabular-nums;
+    }
+    main {
+      max-width: 1380px;
+      margin-inline: auto;
+      container-type: inline-size;
+    }
+    button,
+    label {
+      font: inherit;
+      cursor: pointer;
+    }
+    button {
+      color: inherit;
+      border: 1px solid var(--border, #c8d4da);
+      border-radius: var(--radius, 7px);
+      background: transparent;
+      padding: 5px 10px;
+      white-space: nowrap;
+      min-height: 32px;
+      line-height: 1.3;
+    }
+    button:hover {
+      background: var(--secondary, #e9f0f4);
+    }
+    button:focus-visible,
+    input:focus-visible,
+    .stage:focus-visible {
+      outline: 2px solid var(--ring, #237eb0);
+      outline-offset: 2px;
+    }
+    button[aria-pressed="true"] {
+      background: var(--foreground, #243646);
+      color: var(--background, #fff);
+      border-color: transparent;
+    }
+    button:disabled {
+      opacity: 0.4;
+      cursor: default;
+    }
+    button.icon {
+      font-size: 17px;
+      line-height: 1;
+      min-width: 32px;
+      padding: 4px;
+    }
+    button.copy {
+      font-size: 12px;
+      min-height: 27px;
+      padding: 3px 8px;
+    }
+    small,
+    .muted {
+      color: color-mix(in srgb, var(--foreground, #243646) 79%, transparent);
+      font-size: 12px;
+    }
+    code,
+    .number {
+      font: 13px/1.4 var(--font-mono, ui-monospace, monospace);
+      font-variant-numeric: tabular-nums;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px 12px;
+      align-items: center;
+    }
+    .controls,
+    .readout,
+    .facts {
+      justify-content: space-between;
+    }
+    .controls,
+    .facts {
+      margin-bottom: 9px;
+    }
+    .controls {
+      font-size: 13px;
+    }
+    .options {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .options label {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      white-space: nowrap;
+      padding: 4px 0;
+    }
+    input {
+      accent-color: var(--primary, #185666);
+      width: 16px;
+      height: 16px;
+      margin: 0;
+    }
+    .stage {
+      position: relative;
+      aspect-ratio: 2;
+      overflow: hidden;
+      background: #143951;
+      cursor: crosshair;
+      isolation: isolate;
+      touch-action: pan-y;
+      user-select: none;
+      border-radius: var(--radius, 7px);
+    }
+    .stage.magnified {
+      touch-action: none;
+      cursor: grab;
+    }
+    .stage.panning {
+      cursor: grabbing;
+    }
+    .art {
+      position: absolute;
+      inset: 0;
+      transform-origin: 0 0;
+    }
+    .art img {
+      position: absolute;
+      display: block;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .art img[hidden],
+    [hidden] {
+      display: none !important;
+    }
+    .scale {
+      position: absolute;
+      bottom: 8px;
+      left: 12px;
+      white-space: nowrap;
+      color: #fff;
+      pointer-events: none;
+      text-shadow:
+        0 1px 3px #000,
+        0 0 4px #142735;
+      text-align: center;
+      font-size: 11px;
+      line-height: 1.7;
+    }
+    .scale:after {
+      content: "";
+      display: block;
+      height: 4px;
+      border: solid #fff;
+      border-width: 0 1px 1px;
+      filter: drop-shadow(0 1px 2px #0b263b);
+    }
+    .north {
+      position: absolute;
+      right: 12px;
+      top: 9px;
+      font: 600 11px/1 var(--font-sans, sans-serif);
+      text-align: center;
+      color: white;
+      text-shadow: 0 1px 4px #042c3b;
+      pointer-events: none;
+    }
+    .north svg {
+      display: block;
+      filter: drop-shadow(0 1px 2px #042c3b);
+    }
+    .pin {
+      position: absolute;
+      pointer-events: none;
+      transform: translate(-50%, -50%);
+      color: white;
+      filter: drop-shadow(0 1px 2px #071724);
+    }
+    .readout {
+      min-height: 35px;
+      margin: 6px 0 0;
+      gap: 6px 10px;
+    }
+    #block {
+      text-transform: capitalize;
+    }
+    #pick {
+      user-select: all;
+    }
+    #action {
+      min-height: 22px;
+    }
+    .legend {
+      font-size: 12px;
+      padding-top: 8px;
+      gap: 6px 16px;
+    }
+    .legend i {
+      width: 11px;
+      height: 11px;
+      border-radius: 2px;
+      display: inline-block;
+      vertical-align: -1px;
+      margin-right: 6px;
+    }
+    .rule {
+      border-top: 1px solid var(--border, #cbd6dc);
+      margin-top: 11px;
+      padding-top: 11px;
+    }
+    .chart {
+      display: grid;
+      gap: 6px 12px;
+      grid-template-columns: minmax(100px, max-content) 1fr auto;
+      align-items: center;
+      font-size: 13px;
+      margin: 7px 0;
+    }
+    .track {
+      height: 10px;
+      background: var(--secondary, #e7edf1);
+      border-radius: 2px;
+      overflow: hidden;
+    }
+    .bar {
+      height: 10px;
+      background: var(--chart-2, #207e6d);
+      border-radius: 2px;
+    }
+    #old {
+      background: var(--muted-foreground, #798996);
+    }
+    #seed {
+      font-weight: 600;
+      user-select: all;
+    }
+    #where {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+      user-select: all;
+    }
+    #feedback {
+      font-size: 12px;
+      color: color-mix(in srgb, var(--foreground, #243646) 79%, transparent);
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        color: var(--foreground, #ddeaf0);
+      }
+      small,
+      .muted,
+      #feedback {
+        color: color-mix(in srgb, var(--foreground, #ddeaf0) 79%, transparent);
+      }
+      button {
+        border-color: var(--border, #46606b);
+      }
+      button:hover {
+        background: var(--secondary, #294654);
+      }
+      button[aria-pressed="true"] {
+        background: var(--foreground, #e2ebf3);
+        color: var(--background, #1b2834);
+      }
+      .track {
+        background: var(--secondary, #354b59);
+      }
+      .bar {
+        background: var(--chart-2, #68c6a0);
+      }
+    }
+    @container (max-width:560px) {
+      .controls {
+        gap: 7px 10px;
+      }
+      .options button {
+        padding-inline: 8px;
+      }
+      .options:first-child {
+        width: 100%;
+      }
+      .options:first-child button {
+        flex: auto;
+      }
+      .number,
+      code {
+        font-size: 12px;
+      }
+      .row {
+        gap: 6px 9px;
+      }
+      .readout {
+        min-height: 29px;
+      }
+      .scale {
+        bottom: 6px;
+        left: 8px;
+        font-size: 10px;
+      }
+      .north {
+        top: 6px;
+        right: 9px;
+      }
+      .legend {
+        gap: 5px 10px;
+      }
+      .facts {
+        font-size: 13px;
+      }
+      .chart {
+        gap: 5px 9px;
+      }
+    }
+
+    .options.toggles {
+      gap: 13px;
+    }
+    #swipe {
+      --split: 50%;
+      position: absolute;
+      inset: 0;
+    }
+    #leftMap {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      clip-path: inset(0 calc(100% - var(--split)) 0 0);
+    }
+    #original {
+      width: 100%;
+      height: 100%;
+      display: block;
+      transform-origin: 0 0;
+    }
+    #divider {
+      width: 100%;
+      height: 100%;
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: ew-resize;
+      touch-action: pan-y;
+    }
+    #swipe:focus-within {
+      outline: 2px solid white;
+      outline-offset: -4px;
+    }
+    #swipe::before,
+    #swipe::after {
+      content: "";
+      position: absolute;
+      left: var(--split);
+      z-index: 2;
+      pointer-events: none;
+      background: white;
+      filter: drop-shadow(0 1px 2px #152736);
+    }
+    #swipe::before {
+      width: 2px;
+      top: 0;
+      bottom: 0;
+      transform: translateX(-50%);
+    }
+    #swipe::after {
+      content: "‹   ›";
+      white-space: pre;
+      text-align: center;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      border-radius: 50%;
+      color: #153147;
+      font-weight: 700;
+      font-size: 16px;
+      line-height: 31px;
+      width: 31px;
+    }
+    .tag {
+      position: absolute;
+      top: 9px;
+      padding: 2px 7px;
+      background: #0b243edf;
+      color: white;
+      line-height: 1.65;
+      border-radius: 4px;
+      font-size: 12px;
+    }
+    #before {
+      left: 9px;
+    }
+    #after {
+      right: 9px;
+    }
+    #help {
+      margin: 10px 0;
+      font-size: 13px;
+    }
+    .comparing .scale,
+    .comparing .north,
+    .comparing .pin {
+      display: none;
+    }
+    @container (max-width:370px) {
+      .options.toggles {
+        gap: 8px;
+      }
+      .toggles label {
+        gap: 4px;
+      }
+      .controls .icon {
+        min-width: 26px;
+      }
+      .controls #reset {
+        padding: 4px 6px;
+      }
+      .controls .options {
+        font-size: 12px;
+      }
+    }
+  </style>
+  <main>
+    <div id="worlds" role="group" aria-label="Compare locations" hidden>__WORLDS__</div>
+    <div class="row facts">
+      <div class="row">
+        <span>Seed</span><span class="number" id="seed"></span
+        ><button class="copy" id="copySeed">Copy</button>
+      </div>
+      <small id="meta"></small>
+    </div>
+    <div class="row controls">
+      <div class="options" role="group" aria-label="Map layers">
+        <button id="show-terrain" data-layer="terrain" aria-pressed="true">Terrain</button>
+        <button id="show-coasts" data-layer="coasts" aria-pressed="false">Land</button>
+        <button id="show-materials" data-layer="materials" aria-pressed="false">Blocks</button>
+        <button id="show-comparison" data-layer="comparison" aria-pressed="false">Differences</button>
+      </div>
+      <div class="options toggles">
+        <label><input type="checkbox" id="gold" checked /> <span id="target"></span></label>
+        <label id="compareLabel"><input type="checkbox" id="compare" /> Compare</label>
+      </div>
+      <div class="options" role="group" aria-label="Zoom">
+        <button class="icon" id="less" aria-label="Zoom out">−</button>
+        <button id="reset" title="Show the whole area">1×</button>
+        <button class="icon" id="more" aria-label="Zoom in">+</button>
+      </div>
+    </div>
+    <div
+      class="stage"
+      id="stage"
+      tabindex="0"
+      role="region"
+      aria-label="North-up Minecraft map. Select a block to pin its location. Use arrows to move, plus and minus to zoom, Escape to reset."
+    >
+      <div class="art" id="art"></div>
+      <div id="swipe" hidden>
+        <div id="leftMap"><img alt="Land and water in the reference mask" id="original" draggable="false" /></div>
+        <span class="tag" id="before">Reference mask</span><span class="tag" id="after">This seed</span>
+        <input
+          id="divider"
+          type="range"
+          min="0"
+          max="100"
+          value="50"
+          aria-label="Amount of the reference shown"
+        />
+      </div>
+      <span class="north"
+        >N<svg viewBox="0 0 14 17" width="14" height="17" aria-hidden="true">
+          <path fill="currentColor" d="M7 2L13 16 7 13 1 16Z" /></svg
+      ></span>
+      <div class="scale" id="scale"></div>
+      <svg class="pin" id="pin" hidden width="23" height="23" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="7" stroke="#183a51" stroke-width="4" fill="none" />
+        <circle cx="12" cy="12" r="7" stroke="currentColor" stroke-width="2" fill="none" />
+        <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+      </svg>
+    </div>
+    <div class="row legend" id="key" hidden>
+      <span><i style="background: #95ccab"></i>Shared land</span
+      ><span><i style="background: #133951"></i>Shared water</span>
+      <span><i style="background: #ffd27d"></i>Missing land</span
+      ><span><i style="background: #dc7c64"></i>Extra land</span>
+    </div>
+    <div id="help" hidden>
+      Drag across the map or use the arrow keys to compare. Turn off Compare to pick a block.
+    </div>
+    <div class="row readout" id="readout">
+      <div class="row"><code id="where"></code><span class="muted" id="block"></span></div>
+      <button class="copy" id="home"></button>
+    </div>
+    <div class="row" id="action">
+      <code id="pick"></code><button class="copy" id="copyTp">Copy command</button
+      ><span id="feedback" role="status"></span>
+    </div>
+    <div class="rule">
+      <div class="row" style="justify-content: space-between">
+        <strong>Land overlap</strong><small id="area"></small>
+      </div>
+      <div class="chart" id="bars"></div>
+      <small id="note"></small>
+    </div>
+    <small id="loadStatus" role="status">Loading map layers…</small>
+    <noscript>The interactive map needs WebAssembly and JavaScript. The terrain and overlay images can be opened directly.</noscript>
+  </main>
+  <script>
+    "use strict"
+    // Browser adapters for the Blood module. Images arrive as independent
+    // data blocks so the first map can open while the rest are still loading.
+    const models = __MODEL__, get = id => document.getElementById(id)
+    const stage = get("stage"), art = get("art"), tabs = [...get("worlds").children]
+    const sources = new Map(), pending = new Map()
+    function payload(key) {
+      const node = document.currentScript.previousElementSibling
+      sources.set(key, node)
+      if (pending.has(key)) pending.get(key).src = node.textContent
+      pending.delete(key)
+    }
+    function bind(key, img) {
+      if (sources.has(key)) img.src = sources.get(key).textContent
+      else pending.set(key, img)
+    }
+    const binary = Uint8Array.from(atob("__WASM__"), c => c.charCodeAt(0))
+    const wasm = new WebAssembly.Instance(new WebAssembly.Module(binary), {}).exports
+    wasm.__wasm_call_ctors?.()
+    const ptr = wasm.blood_alloc(8704, 16) >>> 0, encoder = new TextEncoder(), decoder = new TextDecoder()
+    const values = () => new Float64Array(wasm.memory.buffer, ptr, 48)
+    const bytes = (offset, length) => new Uint8Array(wasm.memory.buffer, ptr + offset, length)
+    let probe, active, generation = 0
+    function apply({id, key, value}) {
+      const node = get(id), flag = value === "true"
+      if (key[0] === ".") node.style.setProperty(key.slice(1), value)
+      else if (key[0] === "+") node.classList.toggle(key.slice(1), flag)
+      else if (key === "text") { if (node.textContent !== value) node.textContent = value }
+      else if (key === "hidden") node.toggleAttribute("hidden", flag)
+      else if (key === "checked" || key === "disabled") node[key] = flag
+      else if (key === "focus") node.focus()
+      else if (node.getAttribute(key) !== value) node.setAttribute(key, value)
+    }
+    function dispatch(name, x = 0, y = 0) {
+      const buffer = encoder.encode(name), box = stage.getBoundingClientRect()
+      if (buffer.length > 48) return false
+      values().set([box.width, box.height], 8)
+      bytes(384, 48).set(buffer)
+      if (!wasm.atlas_event(ptr, 48, ptr+384, buffer.length, x, y)) return false
+      const k = values()[25]
+      const n = wasm.atlas_bindings(ptr, 48, probe ? probe[k] : -1, probe ? probe[k+1] : 0, ptr+512, 8192)
+      if (!n) throw new Error("Invalid viewer state")
+      JSON.parse(decoder.decode(bytes(512, n))).forEach(apply)
+      get("block").textContent = probe ? active.names[probe[k+2]] : ""
+      return true
+    }
+    function display(index) {
+      const token = ++generation, model = active = models[index], status = get("loadStatus")
+      pending.clear()
+      delete document.documentElement.dataset.ready
+      probe = null
+      status.hidden = false
+      status.textContent = "Loading map layers…"
+      for (const b of tabs) b.setAttribute("aria-pressed", Number(b.dataset.world) === index)
+      for (const [id, text] of Object.entries(model.labels)) get(id).textContent = text
+      get("bars").innerHTML = model.bars
+      if (model.baseline) bind("reference", get("original"))
+      values().set(model.frame)
+      values()[36] = Number(model.landing)
+      values()[40] = Number(model.baseline)
+      art.replaceChildren()
+      let loaded = 0
+      const layers = ["terrain", "coasts", "materials", "comparison", "outline", "probe"]
+      for (const layer of layers) {
+        const img = new Image()
+        img.draggable = false
+        img.alt = ""
+        img.id = "img-" + layer
+        if (layer !== "probe") art.append(img)
+        img.onload = () => {
+          if (token !== generation) return
+          if (layer === "probe") {
+            const canvas = document.createElement("canvas")
+            canvas.width = img.naturalWidth
+            canvas.height = img.naturalHeight
+            const ctx = canvas.getContext("2d", {willReadFrequently:true})
+            ctx.drawImage(img, 0, 0)
+            probe = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+            dispatch("probe")
+          }
+          if (++loaded === layers.length) {
+            status.hidden = true
+            document.documentElement.dataset.ready = "yes"
+          }
+        }
+        img.onerror = () => {
+          if (token === generation) status.textContent = "Cannot read the " + layer + " layer."
+        }
+        bind(model.key + "-" + layer, img)
+      }
+      dispatch("map")
+    }
+    get("worlds").hidden = !tabs.length
+    for (const b of tabs) b.onclick = () => display(Number(b.dataset.world))
+    for (const b of document.querySelectorAll(".controls button, #home")) b.onclick = () => dispatch(b.dataset.layer || b.id)
+    for (const b of document.querySelectorAll("input[type=checkbox]")) b.onchange = () => dispatch(b.id, Number(b.checked))
+    get("divider").oninput = e => dispatch(e.target.id, e.target.valueAsNumber)
+    for (const type of ["pointerdown","pointermove","pointerup","pointercancel","pointerleave"]) {
+      stage.addEventListener(type, e => {
+        if (!e.isPrimary || (type === "pointerdown" && e.button !== 0)) return
+        const b = stage.getBoundingClientRect()
+        const used = dispatch(type, e.clientX-b.left, e.clientY-b.top)
+        if (used && type === "pointerdown") stage.setPointerCapture(e.pointerId)
+      })
+    }
+    stage.onkeydown = e => { if (dispatch(e.key, Number(e.shiftKey))) e.preventDefault() }
+    window.onresize = () => dispatch("resize")
+    async function copy(id) {
+      const el = get(id)
+      try {
+        await navigator.clipboard.writeText(el.textContent)
+        get("feedback").textContent = "Copied"
+      } catch {
+        const range = document.createRange(), sel = getSelection()
+        range.selectNodeContents(el)
+        sel.removeAllRanges()
+        sel.addRange(range)
+        get("feedback").textContent = "Selection ready to copy"
+      }
+    }
+    get("copySeed").onclick = () => copy("seed")
+    get("copyTp").onclick = () => copy("pick")
+    display(0)
+    window.addEventListener("load", () => {
+      if (pending.size) get("loadStatus").textContent = "Some map layers are missing. Check that this file downloaded completely."
+    })
+  </script>

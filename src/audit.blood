@@ -1,0 +1,86 @@
+namespace earthfinder;
+
+pub fn Frame.same(f: Frame,g: Frame) -> bool { f.seed==g.seed && f.x==g.x && f.z==g.z && f.width==g.width }
+
+priv fn validate_overlap(stats: std.json.Value,name: str,measured: Overlap) fails { Problem } {
+    let .Some(row)=stats.get_view(name) else { fail Problem { message:"Missing $name overlap" } }
+    if get_int(row,"pixels")?!=measured.pixels.to_i64() || get_int(row,"intersection")?!=measured.intersection.to_i64() ||
+       get_int(row,"union")?!=measured.union.to_i64() || (get_float(row,"iou")?-measured.iou).abs()>1.0e-12 ||
+       (get_float(row,"accuracy")?-measured.accuracy).abs()>1.0e-12 {
+        fail Problem { message:"Stored $name overlap disagrees with the survey" }
+    }
+}
+pub fn validate_score(meta: std.json.Value,field: str,f: Frame,score: Scores) fails { Problem } {
+    if !get_frame(meta)?.same(f) || get_int(meta,"columns")?!=(f.width*f.height()).to_i64() {
+        fail Problem { message:"Frame or column count differs from ${std.json.encode(place(f))}" }
+    }
+    let .Some(stats)=meta.get_view(field) else { fail Problem { message:"Missing $field" } }
+    validate_overlap(stats,"full",score.full)?
+    if score.visible is .Some(v) { validate_overlap(stats,"visible",v)? }
+    else if stats.get_view("visible").is_some() { fail Problem { message:"Expected a visible mask for this survey" } }
+    if score.low is .Some(v) { validate_overlap(stats,"including_low_dry_ground",v)? }
+}
+
+pub fn audit_surface(dir: str,t: Target) -> Scores needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let s=load_surface(dir)?
+    let f=s.frame
+    let meta=json_file("$dir/metrics.json")?
+    if get_text(meta,"version")?!=GAME || get_text(meta,"preset")?!="default" {
+        fail Problem { message:"Unexpected Minecraft version or world preset for $dir" }
+    }
+    let counted=s.mask()
+    let stats=scores(counted,f.width,t,false)
+    validate_score(meta,"scores",f,stats)?
+    let lo=320i64
+    let hi= -65i64
+    let land=0i64
+    for i in 0u64..counted.len() {
+        let y=s.height(i)
+        lo=std.num.min(lo,y)
+        hi=std.num.max(hi,y)
+        if counted[i]>0 { land+=1 }
+    }
+    if lo!=get_int(meta,"height_min")? || hi!=get_int(meta,"height_max")? || land!=get_int(meta,"non_water")? {
+        fail Problem { message:"Block totals or surface heights differ in $dir" }
+    }
+    if std.sys.Fs.exists("$dir/probe.png") ?? false {
+        let probe=decode_image("$dir/probe.png")?
+        if probe.w!=f.width || probe.h!=f.height() || !probe.pixels.eq(probe_map(s)?.pixels) {
+            fail Problem { message:"Map probe heights or materials changed in $dir" }
+        }
+    }
+    if std.sys.Fs.exists("$dir/spawn.json") ?? false {
+        let stamp=spawn_record(dir,f)?
+        let x=stamp.spawn[0]
+        let z=stamp.spawn[2]
+        let k=(z-f.north()).to_u64()*f.width+(x-f.west()).to_u64()
+        if s.water(k) || s.height(k)+1!=stamp.spawn[1] || !stamp.reopened.contains("Seed ${f.seed} at $x ${stamp.spawn[1]} $z,") {
+            fail Problem { message:"Invalid recorded landing for $dir" }
+        }
+        if std.sys.Fs.exists("$dir/Earth.zip") ?? false {
+            let files=archive_read("$dir/Earth.zip")?
+            if files.entries().len()!=settings().len() { fail Problem { message:"Unexpected save contents in $dir" } }
+            for path in settings() { let _=entry(files,"Earth-${f.seed}/$path")? }
+        } else { say("$dir has a recorded landing only. No save archive to inspect.") }
+    }
+    say("$dir   ${s.chunks} FULL chunks   ${stats.display()}")
+    stats
+}
+pub fn audit(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.is_empty() { fail Problem { message:"Use audit DIR [MASK | --collection | --improved | --transfer]" } }
+    if args.len()==2 && (args[1]=="--collection" || args[1]=="--improved" || args[1]=="--transfer") {
+        let which=if args[1]=="--transfer" { transfer_maps() } else { locations(args[1]=="--improved") }
+        for item in which {
+            let folder="${args[0]}/${item.key}"
+            let _=audit_surface(folder,load_target(case_mask(folder,item)?)?)?
+        }
+    } else {
+        if args.len()>2 { fail Problem { message:"Use a single target mask" } }
+        let path=if args.len()==2 { args[1].clone() } else { "" }
+        let _=audit_surface(args[0],load_target(path)?)?
+    }
+}
+test "audits reject inconsistent overlap figures" {
+    let stats=std.json.Value.parse(r#"{"full":{"iou":0.7,"pixels":20,"intersection":4,"union":8,"accuracy":0.8}}"#)?
+    assert (try validate_overlap(stats,"full",Overlap { pixels:20,intersection:4,union:8,iou:0.5,accuracy:0.8 })).is_err()
+}
