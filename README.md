@@ -44,6 +44,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 | [85822729842536](results/improved/85822729842536/maps/window.png) | A pointed North America and a broad Atlantic. Australia is missing. | `/tp @s -19218348 64 18667825` | [12 × 7](results/improved/85822729842536/client/wall.png) | [Download](results/improved/85822729842536/maps/Map-wall.zip) |
 | [37179115896491](results/improved/37179115896491/maps/stitched.png) | A narrow isthmus and an island in Australia's position | `/tp @s -15927064 76 27561293` | [12 × 6](results/improved/37179115896491/client/wall.png) | [Download](results/improved/37179115896491/maps/Map-wall.zip) |
 | [69802030074288](results/improved/69802030074288/maps/stitched.png) | Wide Atlantic and a distinct southern tip of Africa | `/tp @s 18174135 69 -14099056` | [16 × 8](results/improved/69802030074288/client/wall.png) | [Download](results/improved/69802030074288/maps/Map-wall.zip) |
+| [95597816940325](results/improved/95597816940325/maps/stitched.png) | A clear Southern Ocean, a forested Antarctica and a chain of islands in place of Australia | `/tp @s -14048370 64 4783924` | [16 × 8](results/improved/95597816940325/client/wall.png) | [Download](results/improved/95597816940325/maps/Map-wall.zip) |
 
 The [wider view of 37179115896491](results/windows/37179115896491/maps/stitched.png) shows more ocean above Eurasia and more of the southern coast. Its [14 × 8 wall](results/windows/37179115896491/client/wall.png) has a [separate save](results/windows/37179115896491/maps/Map-wall.zip).
 
@@ -75,6 +76,7 @@ For another wall, replace the seed and the two sets of coordinates in those comm
 | 37179115896491 | `-15927104 27561408 2048` | `-15927104 27561408 1536` |
 | 37179115896491, wider view | `-15927104 27561408 2048` | `-15927099 27561390 1696` |
 | 69802030074288 | `18174144 -14099008 2048` | `18174144 -14099008 2048` |
+| 95597816940325 | `-14048448 4783936 2048` | `-14048448 4783936 2048` |
 
 You can also generate just the maps around a view with `wall-capture --seed 34046926861239 --window 14937368 -24422866 1456 --out run/small`. On this seed, the smaller survey changed 494 of the 1,059,968 pixels in the view. Both runs gave the same land overlap.
 
