@@ -54,6 +54,23 @@ On the shared RTX 2070, the [eight paired hunts](results/blood/measurements/gpu-
 
 Each pair used the same start offset, a pool of 8,192 signatures, 24 selected seeds and two CPU threads. The first build alternated each round. Times cover the search after seed selection. Another [216 paired trials](results/blood/measurements/gpu-widths.tsv) checked eight filter widths. Every trial returned the same center, width and predicted overlap. Some widths, particularly eight columns, ran slower in this test. The default Earth plans use 12 through 20 columns.
 
+## Packing the GPU selection mask
+
+The [previous build](https://github.com/Grammercy/mcseedfinder/commit/c07968b22f6b63bb2732383b4e92ce12b1a8b80a) stored a score for every position. The new CUDA pass scores a sample, picks a cutoff and packs the full set of decisions as bits. It also stores one value per patch cell in the calibrated search.
+
+For seed 42 at grid 16 and width 16, the left tile has 5,392 cells on each side. Its 110.91 MiB score array is gone. The sample takes 0.77 MiB and the selection mask takes 3.47 MiB. Storing the 14,908 left and 15,255 right patches now takes 14.73 MiB in total, down from 58.91 MiB. These sizes cover the named buffers.
+
+I paused the other GPU search and alternated the two builds on the RTX 2070. All times exclude startup and Minecraft verification.
+
+| Workload | Before | After | Time saved | Identical results |
+|---|---:|---:|---:|---:|
+| [12 hunts](results/blood/measurements/gpu-packed-hunts.tsv) | 20.26 s | 19.41 s | 4.2% | 288 of 288 checkpoints |
+| [36 combinations of grid, width and seed](results/blood/measurements/gpu-packed-widths.tsv) | 26.17 s | 24.81 s | 5.2% | 432 of 432 frames and overlap estimates |
+
+Each hunt selected 24 seeds from 8,192 signatures and used two CPU threads. The jobs and shortlists matched byte for byte. The new build won 11 of 12 pairs. For the second test, I used `bench --fast --count 12 --threads 2` with the parameters in each row. The table gives the sum over all repetitions. The new build won 35 of 36 combinations.
+
+In `bench --stages`, correlation now includes the cutoff and mask generation. The peaks stage measures the transfer, unpacking and grouping of positions. Compare the sum of those two stages across versions.
+
 ## Changes I left out
 
 A GPU memory pool increased the median time of a complete calibrated search from 84.84 to 85.36 ms across 40 runs per build. The ranges were 55.31 to 181.18 ms and 53.79 to 187.44 ms. I kept the simpler allocator. Two variants that processed more filter taps per loop also failed to show a repeatable reduction in the total time.

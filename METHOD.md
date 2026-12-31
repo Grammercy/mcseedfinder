@@ -2,6 +2,14 @@
 
 Earthfinder searches for a north-up rectangle in one vanilla Java Edition world. Its inputs are a signed seed and a land mask. Its output is a center X, center Z, and width in blocks. The height is half the width. The search can also choose seeds by examining their noise offsets.
 
+## Locate the 66-map coastline
+
+```bash
+build/earthfinder --seed 21523034031740 --grid 20 --columns 16 --fraction 0.00089 --beam 320 --out run/strait-search
+```
+
+With the seed fixed, the first estimate on both CPU and CUDA was X 6526094, Z −17895046 at a width of 1,244 blocks. The [map wall](README.md#recreate-the-map-walls) uses a slightly wider view to keep the northern shores in frame. Use the capture commands in the README to generate the wall.
+
 ## Recover a coordinate from two patches
 
 Minecraft Java 26.4.1 uses two stacks of Perlin noise for continentalness. Each stack repeats in the unshifted model. The longest wavelengths share a convenient ratio. If `m` is the grid resolution, both stacks have the same sample spacing.
@@ -49,6 +57,10 @@ This identity holds for the two sampled fields. Minecraft shifts its lookups, in
 A covariance-weighted filter reduces the influence of broad, smooth slopes. The search correlates the filter with each tile. It penalizes high variance and a mean far from the estimated coast. The standard cutoff retains roughly 0.053% of each tile.
 
 A stratified sample sets the cutoff. A second, smaller sample helps choose a pivot for the quantile calculation. The solver examines every value in the first sample and falls back to a full partition if the pivot misses the requested tail. This shortcut preserves the quantile, including ties.
+
+On CUDA the first pass evaluates only the points in the stratified sample. Once the cutoff is known, each thread scores four adjacent positions and tests them against the cutoff. Groups of eight threads pack the 32 results into one word. The final group leaves unused bits at zero. The CPU reads these words in order, so tied positions retain their original order. [The tests](src/mask_tests.blood) compare the sample and every bit of the mask with a dense score map.
+
+The calibrated search needs only continentalness when it pairs two patches. It stores one number per cell. The full search also needs erosion and ridges, so it keeps the four-channel layout.
 
 The solver pairs compatible peaks and reads Minecraft's Overworld offset spline from the cached server JAR. It estimates the combined effect of continentalness, erosion, and ridges. [Refinement](src/search.blood) tries small moves and scale changes at increasing resolution. The final rank also considers continent coverage, so the first result can have a lower raw overlap than a later result.
 

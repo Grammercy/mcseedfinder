@@ -1,0 +1,97 @@
+namespace earthfinder;
+
+// Binary fractions leave enough precision to compare ties bit for bit
+// on the scalar, SIMD and CUDA paths.
+priv fn check_words(h: Engine,n: u64,w: u64,stride: u64,constant: bool)
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let field=h.upload([if constant { 0.0f32 } else { ((k*147+71)%127).to_f32()/256.0-0.25 }
+        for k in 0u64..((n+32)*(n+32))])?
+    defer h.release(field)
+    let filter=h.upload([((j*3)%11).to_f32()/256.0-0.015625 for j in 0u64..(w*w/2)])?
+    defer h.release(filter)
+    let cfg=h.upload([n.to_f32(),w.to_f32(),0.5,0.75,0.125,stride.to_f32()])?
+    defer h.release(cfg)
+    let none=Buffer {}
+    let dense=h.calculate(.Score,n*n,cfg,field,filter,none,none,none)?
+    defer h.release(dense)
+    let scores=h.download(dense)?
+    let cols=(n+stride-1)/stride
+    let sample=h.calculate(.Probe,cols*cols,cfg,field,filter,none,none,none)?
+    defer h.release(sample)
+    let got=h.download(sample)?
+    for i in 0u64..got.len() {
+        let p=(i/cols*stride)*n+i%cols*stride
+        assert got[i]==scores[p]
+    }
+    for cut in [scores[n*n-1],scores[n-1],1.0f32,-1.0f32] {
+        let params=h.upload([n.to_f32(),w.to_f32(),0.5,0.75,0.125,cut])?
+        defer h.release(params)
+        let bits=h.calculate(.Mark,(n*n+31)/32,params,field,filter,none,none,none)?
+        defer h.release(bits)
+        let words=h.download(bits)?
+        for i in 0u64..words.len() {
+            let expected=0u32
+            for lane in 0u64..32 {
+                let k=i*32+lane
+                if k<n*n && scores[k]>=cut { expected|=1u32<<lane.to_u32() }
+            }
+            assert words[i].to_bits()==expected
+        }
+    }
+}
+
+priv fn verify_masks() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let cpu=engine("cpu",2)?
+    for n in [19u64,20,33,34,127] {
+        check_words(cpu,n,8,7,false)?
+    }
+    check_words(cpu,41,32,12,true)?
+    if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {
+        let gpu=engine("cuda",2)?
+        defer gpu.close()
+        for n in [31u64,32,33,34,67,97] {
+            for w in [8u64,12,14,16,18,20,22,32] {
+                check_words(gpu,n,w,7,false)?
+                check_words(gpu,n,w,12,true)?
+            }
+        }
+    }
+}
+test "sparse scores and packed GPU selections match dense scores across rows, words and partial warps" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Unsafe } { provide { CudaApi } { verify_masks()? } }
+    }
+}
+
+priv fn verify_patches(device: str) needs { CudaApi,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let h=engine(device,2)?
+    defer h.close()
+    let m=h.model(noise_basis(),42)?
+    defer m.close(h)
+    for side in 0u64..2 {
+        let n=if side==0 { 337u64*5 } else { 331u64*5 }
+        let tile=m.tile(h,n,side)?
+        defer h.release(tile)
+        let points=[0u64,1,n-1,n,n*3+2,n*n/2,n*n-n,n*n-1]
+        for width in [8u64,14,18,32] {
+            let f=Filter { grid:Grid { m:5,width },inverse:Buffer {},contrast:Buffer {} }
+            let full=gather_at(h,m,tile,side,f,groups(points,n,5))?
+            defer h.release(full.data)
+            f.tuning.sigma=0.04
+            let compact=gather_at(h,m,tile,side,f,groups(points,n,5))?
+            defer h.release(compact.data)
+            let a=h.download(full.data)?
+            let b=h.download(compact.data)?
+            assert a.len()==b.len()*4
+            for i in 0u64..b.len() { assert a[i*4].to_bits()==b[i].to_bits() }
+        }
+    }
+}
+test "single-channel patches agree with wrapped gathers on all four tile edges" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.Unsafe } { provide { CudaApi } {
+            verify_patches("cpu")?
+            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_patches("cuda")? }
+        } }
+    }
+}

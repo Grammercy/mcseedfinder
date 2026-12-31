@@ -148,42 +148,75 @@ pub fn groups(positions: [u64], n: u64, m: u64) -> Index {
     Index { starts,positions: move out }
 }
 
+@inline(always)
+priv fn occupied(bits: [f32],i: u64) -> u32 {
+    // A packed word can encode a NaN or negative zero. Only its raw bits count.
+    let a=std.simd.f32x8.load_slice(bits,i).to_array()
+    let x=std.simd.u32x8.from_array([
+        a[0].to_bits(),a[1].to_bits(),a[2].to_bits(),a[3].to_bits(),
+        a[4].to_bits(),a[5].to_bits(),a[6].to_bits(),a[7].to_bits()
+    ])
+    (x!=std.simd.u32x8.splat(0)).bitmask()
+}
+
+@overflow(wrap)
 pub fn unpack_bits(bits: [f32], count: u64, cap: u64) -> Vec<u64> fails { Problem } {
-    let points: Vec<u64> = []
-    for i in 0u64..bits.len() {
-        let word=bits[i].to_bits()
-        while word!=0 {
-            let p=i*32+word.trailing_zeros().to_u64()
-            if p<count { points.push(p) }
-            if points.len()>cap { fail Problem { message: "Ambiguous mask. Increase the main landmass or change the grid." } }
-            word=word & (word-1)
+    let points: Vec<u64> = Vec.with_capacity(std.num.min(cap/4,262144u64))
+    let base=0u64
+    while base<bits.len() {
+        let remaining=bits.len()-base
+        let active=if remaining>=8 { occupied(bits,base) } else { (1u32<<remaining.to_u32())-1 }
+        while active!=0 {
+            let i=base+active.trailing_zeros().to_u64()
+            let word=bits[i].to_bits()
+            while word!=0 {
+                let p=i*32+word.trailing_zeros().to_u64()
+                if p<count { points.push(p) }
+                if points.len()>cap { fail Problem { message: "Ambiguous mask. Increase the main landmass or change the grid." } }
+                word=word & (word-1)
+            }
+            active=active & (active-1)
         }
+        base+=8
     }
     points
 }
 
-pub fn score_windows(h: Engine,field: Buffer,n: u64,f: Filter) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+// The CPU reuses its vectorized score map. On CUDA a sparse pass sets
+// the threshold, then eight threads each contribute four bits to a word.
+// Both paths return one bit per position in row-major order.
+pub fn score_mask(h: Engine,field: Buffer,n: u64,f: Filter,fraction: f64)
+    -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let opt=f.tuning
+    let cols=(n+opt.stride-1)/opt.stride
+    let words=(n*n+31)/32
+    let none=Buffer {}
+    if h.has_gpu() {
+        let cfg=h.upload([n.to_f32(),f.grid.width.to_f32(),opt.reg,opt.penalty,opt.bias,opt.stride.to_f32()])?
+        defer h.release(cfg)
+        let sample=h.calculate(.Probe,cols*cols,cfg,field,f.inverse,none,none,none)?
+        defer h.release(sample)
+        let small=h.download(sample)?
+        let cut=threshold(mut small,fraction)
+        let params=h.upload([n.to_f32(),f.grid.width.to_f32(),opt.reg,opt.penalty,opt.bias,cut])?
+        defer h.release(params)
+        return h.calculate(.Mark,words,params,field,f.inverse,none,none,none)?
+    }
     let cfg=h.upload([n.to_f32(),f.grid.width.to_f32(),opt.reg,opt.penalty,opt.bias])?
     defer h.release(cfg)
-    let none=Buffer {}
-    h.calculate(.Score,n*n,cfg,field,f.inverse,none,none,none)?
-}
-pub fn select_peaks(h: Engine,scores: Buffer,n: u64,f: Filter,fraction: f64) -> Vec<u64> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
-    let opt=f.tuning
-    let cfg=h.upload([n.to_f32()])?
-    defer h.release(cfg)
-    let none=Buffer {}
+    let scores=h.calculate(.Score,n*n,cfg,field,f.inverse,none,none,none)?
+    defer h.release(scores)
     let step=h.upload([opt.stride.to_f32()])?
     defer h.release(step)
-    let cols=(n+opt.stride-1)/opt.stride
     let sample=h.calculate(.Sparse,cols*cols,cfg,scores,step,none,none,none)?
     defer h.release(sample)
     let small=h.download(sample)?
     let cut=h.upload([threshold(mut small,fraction)])?
     defer h.release(cut)
-    let bits=h.calculate(.Bits,(n*n+31)/32,cfg,scores,cut,none,none,none)?
-    defer h.release(bits)
+    h.calculate(.Bits,words,cfg,scores,cut,none,none,none)?
+}
+
+pub fn select_peaks(h: Engine,bits: Buffer,n: u64,fraction: f64) -> Vec<u64> needs { CudaApi } fails { Problem } {
     let limit=(4.0*fraction*(n*n).to_f64()).to_u64()
     let locations=unpack_bits(h.download(bits)?,n*n,limit)?
     if locations.is_empty() { fail Problem { message: "No land proposals at this grid scale" } }
@@ -194,23 +227,29 @@ pub struct Patches { pub index: Index, pub data: Buffer }
 pub fn patches(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,fraction: f64) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let g=f.grid
     let n=if side==0 { 337*g.m } else { 331*g.m }
-    let map=score_windows(h,field,n,f)?
-    defer h.release(map)
-    let index=groups(select_peaks(h,map,n,f,fraction)?,n,g.m)
+    let bits=score_mask(h,field,n,f,fraction)?
+    defer h.release(bits)
+    let index=groups(select_peaks(h,bits,n,fraction)?,n,g.m)
     gather_at(h,model,field,side,f,move index)?
 }
 pub fn gather_at(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,move index: Index) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let g=f.grid
     let n=if side==0 { 337*g.m } else { 331*g.m }
-    let packed: Vec<f32> = [std.f32.from_bits(p.to_u32()) for p in index.positions]
+    let compact=f.tuning.sigma>0.0
+    let packed: Vec<f32> = Vec.with_capacity(index.positions.len())
+    for p in index.positions {
+        let at=if compact { (p/n+16-g.width/4)*(n+32)+p%n+16-g.width/2 } else { p }
+        packed.push(std.f32.from_bits(at.to_u32()))
+    }
     let pos=h.upload(move packed)?
     defer h.release(pos)
     let params: Vec<f32>=[n.to_f32(),g.width.to_f32(),side.to_f32()]
-    if f.tuning.sigma>0.0 { params.push(1.0) }
     let cfg=h.upload(move params)?
     defer h.release(cfg)
     let total=g.width*g.rows()*pos.length
-    let data=h.calculate(.Gather,total,cfg,field,pos,model.planes,model.offsets,Buffer {})?
+    let data=if compact {
+        h.calculate(.Patch,total,cfg,field,pos,Buffer {},Buffer {},Buffer {})?
+    } else { h.calculate(.Gather,total,cfg,field,pos,model.planes,model.offsets,Buffer {})? }
     Patches { index,data }
 }
 

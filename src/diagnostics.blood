@@ -1,5 +1,35 @@
 namespace earthfinder;
 
+// Compare on the same device. A small rounding difference at the cutoff
+// can flip a bit even when a floating-point tolerance check would pass.
+priv fn check_compaction(h: Engine,n: u64,field: Buffer,mask: Buffer,score: Buffer,sparse: Buffer)
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let cfg=h.upload([n.to_f32(),14.0,0.43,0.5,0.105,7.0])?
+    defer h.release(cfg)
+    let none=Buffer {}
+    let sampled=h.calculate(.Probe,sparse.length,cfg,field,mask,none,none,none)?
+    defer h.release(sampled)
+    let expected=h.download(sparse)?
+    if !expected.eq(h.download(sampled)?) {
+        fail Problem { message:"CUDA cutoff sample differs from the dense score map" }
+    }
+    let limit=threshold(mut expected,0.025)
+    let p=h.upload([n.to_f32(),14.0,0.43,0.5,0.105,limit])?
+    defer h.release(p)
+    let cut=h.upload([limit])?
+    defer h.release(cut)
+    let len=(n*n+31)/32
+    let direct=h.calculate(.Mark,len,p,field,mask,none,none,none)?
+    defer h.release(direct)
+    let original=h.calculate(.Bits,len,cfg,score,cut,none,none,none)?
+    defer h.release(original)
+    let a=h.download(original)?
+    let b=h.download(direct)?
+    for i in 0u64..len {
+        if a[i].to_bits()!=b[i].to_bits() { fail Problem { message:"CUDA packed score mismatch at word $i" } }
+    }
+}
+
 priv fn diagnostics(h: Engine, table: [f32]) -> Vec<Vec<f32>> needs { std.tasks.Tasks, CudaApi } fails { Problem } {
     let b = noise_basis()
     let m = h.model(b,42)?
@@ -38,6 +68,7 @@ priv fn diagnostics(h: Engine, table: [f32]) -> Vec<Vec<f32>> needs { std.tasks.
     let cols=(n+6)/7
     let sparse=h.calculate(.Sparse,cols*cols,cfg,score,step,none,none,none)?
     defer h.release(sparse)
+    if h.has_gpu() { check_compaction(h,n,field,mask,score,sparse)? }
     // Integer-valued inputs exercise exact threshold ties and the final partial word.
     let tests=h.upload([((k*131)%597).to_f32() for k in 0u64..(n*n)])?
     defer h.release(tests)
@@ -65,6 +96,7 @@ pub fn check_gpu() needs { CudaApi, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.
     let table = depth_table()?
     let a = diagnostics(cpu,table)?
     let b = diagnostics(gpu,table)?
+    say("CUDA cutoff sample and selection words match the dense score map")
     let names: Vec<str> = ["tile","correlation","gather","pair scores","terrain","sparse","selection bits","products","reduction"]
     for i in 0u64..a.len() {
         let peak = 0.0f32

@@ -1,5 +1,5 @@
 /// Compile the same scalar Blood functions as NVIDIA work items. The adapter contains
-/// only the launch ABI, thread numbering and device trap handling. The numerical code
+/// the launch ABI, thread numbering, bit packing and device trap handling. The numerical code
 /// and its bounds checks come directly from the pinned Blood compiler.
 namespace earthfinder;
 
@@ -7,20 +7,25 @@ pub fn Kernel.name(op: Kernel) -> str {
     match op {
         .Expand => "k_expand", .Tile => "k_tile", .Score => "k_strip",
         .Gather => "k_gather", .Pairs => "k_pairs", .Sample => "k_sample",
-        .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_product", .Reduce => "k_reduce", .Sketch => "k_sketch",
+        .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_product",
+        .Reduce => "k_reduce", .Sketch => "k_sketch", .Mark => "k_mark",
+        .Probe => "k_probe", .Patch => "k_patch",
     }
 }
 pub fn Kernel.inputs(op: Kernel) -> u64 {
     match op {
         .Expand => 3, .Tile => 3, .Score => 3, .Gather => 5, .Pairs => 6, .Sample => 4,
-        .Sparse=>3, .Bits=>3, .Product=>3, .Reduce=>3, .Sketch=>5,
+        .Sparse=>3, .Bits=>3, .Product=>3, .Reduce=>3, .Sketch=>5, .Mark=>3, .Probe=>3, .Patch=>3,
     }
 }
-pub fn kernels() -> Vec<Kernel> { [.Expand,.Tile,.Score,.Gather,.Pairs,.Sample,.Sparse,.Bits,.Product,.Reduce,.Sketch] }
+pub fn kernels() -> Vec<Kernel> {
+    [.Expand,.Tile,.Score,.Gather,.Pairs,.Sample,.Sparse,.Bits,.Product,.Reduce,.Sketch,.Mark,.Probe,.Patch]
+}
 
 priv fn device_header() -> str {
     r#"target triple = "nvptx64-nvidia-cuda"
 declare void @llvm.trap()
+declare i32 @llvm.nvvm.shfl.sync.down.i32(i32, i32, i32, i32)
 declare void @llvm.assume(i1)
 declare float @llvm.sqrt.f32(float)
 declare float @llvm.floor.f32(float)
@@ -49,7 +54,9 @@ entry:
   %base = mul i32 %block, %width
   %tid = add i32 %base, %thread
   %i = zext i32 %tid to i64
-  %ok = icmp ult i64 %i, %count
+"#)
+    if op==.Mark { append_packed_entry(mut ir,symbol,args); return }
+    ir.push(r#"  %ok = icmp ult i64 %i, %count
   br i1 %ok, label %run, label %done
 run:
   %dest = alloca { ptr, i64 }, align 8
@@ -60,6 +67,42 @@ run:
     ir.push("  %result = call fastcc i8 $symbol(i64 %i, i64 0, ptr %dest$args)\n")
     ir.push("  br label %done\ndone:\n  ret void\n}\n")
 }
+
+priv fn append_packed_entry(mut ir: str,symbol: str,args: str) {
+    // Eight adjacent lanes form one 32-bit mask. Only the first
+    // lane of each group stores the result of the three shuffles.
+    ir.push(r#"  %box = alloca { ptr, i64 }, align 8
+  %tmp = alloca i32, align 4
+  store ptr %tmp, ptr %box, align 8
+  %end = getelementptr inbounds { ptr, i64 }, ptr %box, i64 0, i32 1
+  store i64 1, ptr %end, align 8
+"#)
+    ir.push("  %result = call fastcc i8 $symbol(i64 %i, i64 %i, ptr %box$args)\n")
+    ir.push(r#"  %nibble = load i32, ptr %tmp, align 4
+  %lane = and i32 %tid, 7
+  %place = mul i32 %lane, 4
+  %own = shl i32 %nibble, %place
+  %other = call i32 @llvm.nvvm.shfl.sync.down.i32(i32 -1, i32 %own, i32 1, i32 31)
+  %pair = or i32 %other, %own
+  %other2 = call i32 @llvm.nvvm.shfl.sync.down.i32(i32 -1, i32 %pair, i32 2, i32 31)
+  %quad = or i32 %other2, %pair
+  %other4 = call i32 @llvm.nvvm.shfl.sync.down.i32(i32 -1, i32 %quad, i32 4, i32 31)
+  %mask = or i32 %other4, %quad
+  %word = lshr i64 %i, 3
+  %ok = icmp ult i64 %word, %size
+  %lead = icmp eq i32 %lane, 0
+  %save = and i1 %ok, %lead
+  br i1 %save, label %emit, label %done
+emit:
+  %dst = getelementptr i32, ptr %output, i64 %word
+  store i32 %mask, ptr %dst, align 4
+  br label %done
+done:
+  ret void
+}
+"#)
+}
+
 pub fn device_ir(shards: [str]) -> str fails { Problem } {
     let ir = device_header()
     let symbols: Map<str,str> = Map.new()
@@ -88,7 +131,8 @@ pub fn device_ir(shards: [str]) -> str fails { Problem } {
             if line.contains("call void @__blood_trap_") {
                 ir.push("  call void @llvm.trap()\n")
             } else {
-                ir.push(line.replace(" #0 {"," {").replace(", !prof !0",""))
+                // The device module has no branch weight metadata from the host.
+                ir.push(line.split(", !prof !")[0].replace(" #0 {"," {"))
                 ir.push("\n")
             }
             if line=="}" { active=false }

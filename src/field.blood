@@ -186,6 +186,17 @@ pub fn k_score(i: u64, start: u64, mut out: [f32], cfg: [f32], field: [f32], fil
     out[i-start] = window_score(dot,sum,sq,cfg)
 }
 
+// The calibrated pass reads only continentalness. Store one value per
+// cell and use the same periodic margin as the correlation kernel.
+@inline(always) @overflow(wrap)
+pub fn k_patch(i: u64,start: u64,mut out: [f32],cfg: [f32],tiles: [f32],positions: [f32]) {
+    let row=cfg[0].to_u64()+32
+    let w=cfg[1].to_u64()
+    let p=positions[i%positions.len()].to_bits().to_u64()
+    let k=i/positions.len()
+    out[i-start]=tiles[p+k/w*row+k%w]
+}
+
 @inline(always) @overflow(wrap)
 pub fn k_gather(i: u64, start: u64, mut out: [f32], cfg: [f32], tiles: [f32], positions: [f32], planes: [f32], offsets: [f32]) {
     let n = cfg[0].to_u64()
@@ -197,7 +208,6 @@ pub fn k_gather(i: u64, start: u64, mut out: [f32], cfg: [f32], tiles: [f32], po
     let z = (p/n + n + k/w - w/4)%n
     let dest = (i-start)*4
     out[dest] = tiles[(z+16)*(n+32)+x+16]
-    if cfg.len()>3 { return }
     let xx = x.to_f32()*256.0/cfg[0]
     let zz = z.to_f32()*256.0/cfg[0]
     let e = 0.0f32
@@ -252,7 +262,7 @@ pub fn k_pairs(i: u64, start: u64, mut out: [f32], cfg: [f32], ids: [f32], a: [f
     let total = 0.0f32
     if cfg.len()>3 {
         for j in 0u64..filter.len() {
-            let x=a[(na*j+left)*4]+b[(nb*j+right)*4]+cfg[2]
+            let x=a[na*j+left]+b[nb*j+right]+cfg[2]
             total+=filter[j]*softsign(x,cfg[3])
         }
         out[i-start]=total
@@ -333,7 +343,38 @@ pub fn World.phases(w: World, basis: Basis, x: f64, z: f64, width: f32, mut out:
     out.push(width)
 }
 
-// Only a stratified sample and one selection bit per grid point cross the PCIe bus.
+// Evaluate just the points that supply the cutoff. Keep the order of
+// k_sparse on a dense map, including a short last row or column.
+@inline(always) @overflow(wrap)
+pub fn k_probe(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],filter: [f32]) {
+    let n=cfg[0].to_u64()
+    let stride=cfg[5].to_u64()
+    let cols=(n+stride-1)/stride
+    let pos=(i/cols*stride)*n+i%cols*stride
+    let temp=[0.0f32;1]
+    k_score(pos,pos,mut temp,cfg,field,filter)
+    out[i-start]=temp[0]
+}
+
+// All lanes must reach the shuffle, including the padding at the end.
+// Unused lanes and bits past the last grid point contribute zero.
+@inline(always) @overflow(wrap)
+pub fn k_mark(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],filter: [f32]) {
+    let n=cfg[0].to_u64()
+    let count=n*n
+    let word=0u32
+    let p=4*i
+    if p<count {
+        let v=[0.0f32;4]
+        k_strip(i,p,mut v,cfg,field,filter)
+        let cut=cfg[5]
+        if v[0]>=cut { word|=1 }
+        if p+1<count && v[1]>=cut { word|=2 }
+        if p+2<count && v[2]>=cut { word|=4 }
+        if p+3<count && v[3]>=cut { word|=8 }
+    }
+    out[i-start]=std.f32.from_bits(word)
+}
 @inline(always) @overflow(wrap)
 pub fn k_sparse(i: u64, start: u64, mut out: [f32], cfg: [f32], scores: [f32], step: [f32]) {
     let n = cfg[0].to_u64()

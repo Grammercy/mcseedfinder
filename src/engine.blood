@@ -30,6 +30,7 @@ pub fn engine(device: str, threads: u64) -> Engine needs { std.sys.Fs, CudaApi, 
 pub fn Engine.close(h: Engine) needs { CudaApi } {
     if h.gpu is .Some(d) { d.close() }
 }
+pub fn Engine.has_gpu(h: Engine) -> bool { h.gpu.is_some() }
 pub fn Engine.name(h: Engine) -> str {
     if h.gpu.is_some() { "cuda" } else { "cpu" }
 }

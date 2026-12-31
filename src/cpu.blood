@@ -1,7 +1,7 @@
 namespace earthfinder;
 
 @derive(Copy,Eq)
-pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch }
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch }
 pub fn Kernel.stride(k: Kernel) -> u64 {
     if k==.Expand || k==.Gather { 4 } else { 1 }
 }
@@ -80,6 +80,19 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Expand => { for i in base..stop { k_expand(i,base,mut dst,a,b,c) } },
             .Tile => { for i in base..stop { k_tile(i,base,mut dst,a,b,c) } },
             .Score => score_strip(base,mut dst,a,b,c),
+            .Patch => { for i in base..stop { k_patch(i,base,mut dst,a,b,c) } },
+            .Probe => { for i in base..stop { k_probe(i,base,mut dst,a,b,c) } },
+            .Mark => {
+                for i in base..stop {
+                    let flags=0u32
+                    let work=[0.0f32;1]
+                    for j in 0u64..8 {
+                        k_mark(8*i+j,8*i+j,mut work,a,b,c)
+                        flags|=work[0].to_bits()<<(j*4).to_u32()
+                    }
+                    dst[i-base]=std.f32.from_bits(flags)
+                }
+            },
             .Gather => { for i in base..stop { k_gather(i,base,mut dst,a,b,c,d,e) } },
             .Pairs => { for i in base..stop { k_pairs(i,base,mut dst,a,b,c,d,e,f) } },
             .Sample => { for i in base..stop { k_sample(i,base,mut dst,a,b,c,d) } },

@@ -31,13 +31,13 @@ priv fn profile_once(r: Rapid,h: Engine,o: Options,f: Filter) -> Breakdown
     let rmap=m.tile(h,b,1)?
     defer h.release(rmap)
     let tiled=h.timestamp()?
-    let one=score_windows(h,l,a,f)?
+    let one=score_mask(h,l,a,f,cut)?
     defer h.release(one)
-    let two=score_windows(h,rmap,b,f)?
+    let two=score_mask(h,rmap,b,f,cut)?
     defer h.release(two)
     let scored=h.timestamp()?
-    let i=groups(select_peaks(h,one,a,f,cut)?,a,g.m)
-    let j=groups(select_peaks(h,two,b,f,cut)?,b,g.m)
+    let i=groups(select_peaks(h,one,a,cut)?,a,g.m)
+    let j=groups(select_peaks(h,two,b,cut)?,b,g.m)
     let selected=h.timestamp()?
     let left=gather_at(h,m,l,0,f,move i)?
     defer h.release(left.data)

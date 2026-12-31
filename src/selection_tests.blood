@@ -53,3 +53,22 @@ test "tail quantile is exact for ties, flat fields, ragged samples and misleadin
         }
     }
 }
+test "sparse word scans retain the sign bit, NaNs, partial groups and the proposal limit" {
+    let bits=Vec.filled(123,0.0f32)
+    bits[2]=std.f32.from_bits(0x80000000)
+    bits[8]=std.f32.from_bits(0x7fc00000)
+    bits[15]=std.f32.from_bits(0xffffffff)
+    bits[111]=std.f32.from_bits(0x80000001)
+    bits[120]=std.f32.from_bits(0xf0f0f0f0)
+    bits[122]=std.f32.from_bits(0x80000003)
+    for n in 0u64..124 {
+        let size=if n==0 { 0u64 } else { 32*n-5 }
+        let want: Vec<u64> = []
+        for i in 0u64..size {
+            if (bits[i/32].to_bits()&(1u32<<(i%32).to_u32()))!=0 { want.push(i) }
+        }
+        let got=unpack_bits(bits[0..n],size,want.len())?
+        assert got.eq(want)
+        if !want.is_empty() { assert (try unpack_bits(bits[0..n],size,want.len()-1)).is_err() }
+    }
+}

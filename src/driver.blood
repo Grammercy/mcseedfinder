@@ -50,11 +50,16 @@ priv fn fn_name(k: Kernel) -> std.ffi.CStr {
     match k {
         .Expand => c"k_expand", .Tile => c"k_tile", .Score => c"k_strip",
         .Gather => c"k_gather", .Pairs => c"k_pairs", .Sample => c"k_sample",
-        .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_product", .Reduce => c"k_reduce", .Sketch => c"k_sketch",
+        .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_product",
+        .Reduce => c"k_reduce", .Sketch => c"k_sketch", .Mark => c"k_mark",
+        .Probe => c"k_probe", .Patch => c"k_patch",
     }
 }
 priv fn kernel_index(k: Kernel) -> u64 {
-    match k { .Expand=>0, .Tile=>1, .Score=>2, .Gather=>3, .Pairs=>4, .Sample=>5, .Sparse=>6, .Bits=>7, .Product=>8, .Reduce=>9, .Sketch=>10 }
+    match k {
+        .Expand=>0, .Tile=>1, .Score=>2, .Gather=>3, .Pairs=>4, .Sample=>5, .Sparse=>6, .Bits=>7,
+        .Product=>8, .Reduce=>9, .Sketch=>10, .Mark=>11, .Probe=>12, .Patch=>13,
+    }
 }
 
 pub fn load_driver(path: str) -> Driver needs { std.sys.Fs, CudaApi } fails { Problem } {
@@ -123,9 +128,11 @@ pub fn Driver.submit(d: Driver, op: Kernel, args: [u64]) needs { CudaApi } fails
         fail Problem { message: "Invalid device argument count or output extent" }
     }
     if args[0]==0 { return }
+    if op==.Mark && args[0]>536870911 { fail Problem { message:"Too many words for a CUDA launch" } }
     let packet=[0u64;16]
     for i in 0u64..args.len() { packet[i]=args[i] }
     if op==.Score { packet[0]=(args[0]+3)/4 }
+    if op==.Mark { packet[0]=args[0]*8 }
     let _ = CudaApi.fill(d.params,packet,args.len()*8)
     let ptrs: [u64;16] = [0u64;16]
     for i in 0u64..args.len() { ptrs[i] = d.params+i*8 }
