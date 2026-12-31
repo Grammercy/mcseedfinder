@@ -36,6 +36,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 |---|---|---|---|---|
 | [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
 | [29231098129361](results/improved/29231098129361/maps/window.png) | A narrow Central America and a wide Atlantic. Australia is missing. | `/tp @s 15832385 71 -16095735` | [10 × 6](results/improved/29231098129361/client/wall.png) | [Download](results/improved/29231098129361/maps/Map-wall.zip) |
+| [410357471375](results/improved/410357471375/maps/window.png) | Highest measured overlap. The Atlantic narrows to a strait, and Australia is missing. | `/tp @s -8524967 75 78037` | [10 × 5](results/improved/410357471375/client/wall.png) | [Download](results/improved/410357471375/maps/Map-wall.zip) |
 | [3386486978868](results/improved/3386486978868/maps/window.png) | A sandy Greenland, a separate Australia and a short South America | `/tp @s 22814360 76 27028614` | [10 × 5](results/improved/3386486978868/client/wall.png) | [Download](results/improved/3386486978868/maps/Map-wall.zip) |
 | [34046926861239](results/improved/34046926861239/maps/window.png) | Green Americas, orange Africa and Australia | `/tp @s 14937406 95 -24422930` | [12 × 6](results/improved/34046926861239/client/wall.png) | [Download](results/improved/34046926861239/maps/Map-wall.zip) |
 | [46805830794963](results/improved/46805830794963/maps/window.png) | A desert coast with clear water between South America and Antarctica | `/tp @s 20812676 65 19919712` | [14 × 7](results/improved/46805830794963/client/wall.png) | [Download](results/improved/46805830794963/maps/Map-wall.zip) |
@@ -67,6 +68,7 @@ For another wall, replace the seed and the two sets of coordinates in those comm
 | Seed | Survey after the seed | View after `--window` |
 |---|---|---|
 | 29231098129361 | `15832384 -16095552 1536` | `15832354 -16095545 1204` |
+| 410357471375 | `-8525120 78144 1536` | `-8525078 78091 1156` |
 | 3386486978868 | `22814400 27028672 1536` | `22814360 27028628 1200` |
 | 34046926861239 | `14937408 -24422912 1792` | `14937368 -24422866 1456` |
 | 46805830794963 | `20812608 19919808 2048` | `20812636 19919753 1596` |
@@ -84,6 +86,8 @@ You can also generate just the maps around a view with `wall-capture --seed 3404
 
 Divide the land shared by the target and the Minecraft surface by the land on either map. Ice and tree canopies count as land. The central view of 21523034031740 scores 50.01% against the full Earth target. The central view of 34046926861239 scores 52.03%, or 45.87% with every tile on its wall included.
 
-The [central view of 29231098129361](results/improved/29231098129361/maps/window.png) scored **57.63%**, the highest full overlap I've verified. Of the 237,336 pixels with land on either map, 136,785 have land on both. The [saved survey](results/improved/29231098129361/surface.npz) lets you check the count with `build/earthfinder score results/improved/29231098129361`.
+The [central view of 410357471375](results/improved/410357471375/maps/window.png) scored **57.65%**, the highest full overlap I've verified. Of the 217,634 pixels with land on either map, 125,476 have land on both. The [whole wall](results/improved/410357471375/maps/stitched.png) scores 45.33%. Run `build/earthfinder score results/improved/410357471375` to check the central view against the [saved survey](results/improved/410357471375/surface.npz).
+
+For a wider Atlantic, try [29231098129361](results/improved/29231098129361/maps/window.png). Its [survey](results/improved/29231098129361/surface.npz) scored 57.63%.
 
 A higher overlap can hide a missing continent. Seed 25700892991913 scores 55.87% even though South America is underwater. The search also checks the direction of each coastline and the width of the seas between continents.
