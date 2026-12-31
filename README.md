@@ -1,2 +1,31 @@
-# mcseedfinder
-Find shapes in Minecraft Java terrain and verify them with in-game maps.
+<img src="assets/icon.svg" width="52" height="52" alt="">
+
+# Earthfinder
+
+Find a coastline in Minecraft Java. Start with one of these seeds or give the finder a black and white image of the shape you want.
+
+## Try a seed
+
+Use **Java Edition 26.4.1** with the default Overworld and structures enabled. Turn on commands for the teleports below. Each location is far from spawn.
+
+| Seed | What to look for | Teleport | Map wall |
+|---|---|---|---|
+| [25700892991913](results/improved/25700892991913/maps/window.png) | Africa and the long coast of Eurasia. South America is missing. | `/tp @s 22543310 83 -21199646` | [9 × 5](results/improved/25700892991913/client/wall.png) |
+| [37179115896491](results/improved/37179115896491/maps/stitched.png) | Two Americas, a narrow isthmus and an island in Australia's position. | `/tp @s -15927064 76 27561293` | [12 × 6](results/improved/37179115896491/client/wall.png) |
+| [69802030074288](results/improved/69802030074288/maps/stitched.png) | A wide Atlantic and a distinct southern tip of Africa. The northern land reaches the edge. | `/tp @s 18174135 69 -14099056` | [16 × 8](results/improved/69802030074288/client/wall.png) |
+
+![Seed 37179115896491 shown on 72 adjacent Minecraft maps](results/improved/37179115896491/maps/stitched.png)
+
+Each picture uses normal level 0 maps. One pixel covers one block. The finder reads the map colors that Minecraft saved and places the tiles in coordinate order, with north at the top. The [full grid for 25700892991913](results/improved/25700892991913/maps/stitched.png) extends past the 988 × 494 block search area.
+
+## Open a map wall
+
+Download a save and extract its `Earth-wall-…` folder into your Minecraft `saves` directory. Open the world in Singleplayer. You start on a viewing platform beside the maps. The platform and item frames are additions to the save. Generating the seed yourself gives you the natural terrain.
+
+[25700892991913](results/improved/25700892991913/maps/Map-wall.zip) · [37179115896491](results/improved/37179115896491/maps/Map-wall.zip) · [69802030074288](results/improved/69802030074288/maps/Map-wall.zip)
+
+## How close is it?
+
+A high overlap can hide a missing continent. The search also checks the direction of each coastline and the width of the seas between continents. None of these seeds reproduces Earth exactly.
+
+To measure overlap, divide the land shared by the target and the Minecraft surface by the total land on either map. On the full Earth target, the three locations above score 55.87%, 48.61% and 45.64% in table order. The surface test counts ice and tree canopies as land. The map pictures use Minecraft's own colors.

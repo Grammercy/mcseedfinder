@@ -1,0 +1,38 @@
+{
+  "version": "26.4.1",
+  "preset": "default",
+  "frame": {
+    "seed": "25700892991913",
+    "x": 22543240,
+    "z": -21199697,
+    "width": 988
+  },
+  "bounds_inclusive": {
+    "west": 22542746,
+    "north": -21199944,
+    "east": 22543733,
+    "south": -21199451
+  },
+  "chunks": 2016,
+  "columns": 488072,
+  "non_water": 139978,
+  "height_min": 0,
+  "height_max": 166,
+  "rule": "Highest non-air block in a FULL chunk has no water fluid. Ice and tree canopies count as surface.",
+  "scores": {
+    "full": {
+      "pixels": 524288,
+      "intersection": 116854,
+      "union": 209155,
+      "iou": 0.5586957041428605,
+      "accuracy": 0.8239498138427734
+    },
+    "visible": {
+      "pixels": 478302,
+      "intersection": 105340,
+      "union": 174586,
+      "iou": 0.6033702587836367,
+      "accuracy": 0.855225359709974
+    }
+  }
+}
