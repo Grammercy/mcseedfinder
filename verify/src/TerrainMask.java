@@ -347,13 +347,16 @@ public final class TerrainMask {
   }
 
   static HolderLookup.Provider registries;
-  static final Map<String, Terrain> terrains = new HashMap<>();
+  // Consecutive windows can share the generator. Each other seed needs its
+  // own registry-backed noise graph, so let the previous one be collected.
+  record Recent(long seed, Preset preset, Terrain value) {}
+  static Recent recent;
 
   static Terrain terrain(long seed, Preset preset) throws ReflectiveOperationException {
-    String key = seed + "/" + preset.id;
-    Terrain t = terrains.get(key);
-    if (t == null) terrains.put(key, t = new Terrain(registries, seed, preset));
-    return t;
+    if (recent == null || recent.seed() != seed || recent.preset() != preset) {
+      recent = new Recent(seed, preset, new Terrain(registries, seed, preset));
+    }
+    return recent.value();
   }
 
   static Map<String, Object> runMask(List<String> args, int threads) throws Exception {
@@ -545,6 +548,23 @@ public final class TerrainMask {
         preset.id, seed, blocks, diffs));
   }
 
+  static void checkBatchTerrain(int threads) throws Exception {
+    long a = 12345L, b = -4530634556500121041L;
+    Window first = new Window(a, Preset.DEFAULT, -140, 76, 128, 8);
+    Window same = new Window(a, Preset.DEFAULT, 0, 76, 128, 8);
+    Window seed = new Window(b, Preset.DEFAULT, -140, 76, 128, 8);
+    Window preset = new Window(b, Preset.LARGE_BIOMES, -140, 76, 128, 8);
+    for (Window w : List.of(first, same, seed, preset, seed, first)) {
+      Raster actual = sample(terrain(w.seed(), w.preset()), w, true, true, threads);
+      Terrain fresh = new Terrain(registries, w.seed(), w.preset());
+      Raster expected = sample(fresh, w, true, true, threads);
+      check(Arrays.equals(actual.kind, expected.kind)
+          && Arrays.equals(actual.heights, expected.heights)
+          && Arrays.equals(actual.biomes, expected.biomes),
+          "batch columns match a fresh generator at " + w);
+    }
+  }
+
   static void runSelftest(List<String> args, int threads) throws Exception {
     int outside = 0, layouts = 0;
     for (int stride = 1; stride <= 24; stride++)
@@ -561,6 +581,7 @@ public final class TerrainMask {
     checkDatapack(Registries.NOISE_SETTINGS, NoiseGeneratorSettings.DIRECT_CODEC, "noise_settings");
     checkDatapack(Registries.DENSITY_FUNCTION, DensityFunction.CODEC, "density_function");
     checkDatapack(Registries.NOISE, NormalNoise.DIRECT_CODEC, "noise");
+    checkBatchTerrain(threads);
 
     for (Preset preset : Preset.values()) {
       for (long seed : seeds) {

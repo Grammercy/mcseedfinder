@@ -17,6 +17,8 @@ blood test --release --timeout 600
 
 The sparse sampler asks Minecraft for up to eight rows of eight columns per call. For strides 3 through 24 it uses the horizontal spacing of the requested samples and checks every Y level as before. Beyond 24 it requests one column at a time. At strides 1 and 2 it still reads entire chunks. The self-test checks partial groups against `getBaseColumn` on both the default and Large Biomes presets.
 
+For a list of candidates, Earthfinder sends up to 128 windows at a time. Java reuses the last terrain generator if the next request has the same seed and preset. The self-test switches both settings and compares each result with a fresh generator.
+
 For an NVIDIA machine, build and check the device module first.
 
 ```bash

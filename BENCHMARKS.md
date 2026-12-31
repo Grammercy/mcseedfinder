@@ -247,6 +247,19 @@ These are [four runs of the Java worker](results/blood/measurements/map-storage.
 
 Every pixel agreed with the saved map item in its own run. Across fresh generations the eight-map walls matched exactly. In the larger pair 36 of 294,912 colors differed. All 36 pixels kept the same land or water classification.
 
+## How many windows should one Java process check?
+
+Earthfinder used to start a new JVM every 64 windows and keep every terrain generator alive until the process exited. It now handles up to 128 windows per process and keeps one generator. Consecutive windows from the same seed and preset reuse it.
+
+I checked two lists of 128 worlds with each version. The lists used different seeds and ran in opposite order. Both versions sampled every 16 blocks, with two Java workers and a 5 GiB heap limit. The masks matched byte for byte across 1,231,368 columns. All metadata except timing matched too.
+
+| List | Two calls of 64 | One call of 128 | Peak memory before | Peak memory after |
+|---|---:|---:|---:|---:|
+| A | 1,046.63 s | 964.13 s | 716 MiB | 592 MiB |
+| B | 1,057.87 s | 854.00 s | 745 MiB | 503 MiB |
+
+Both builds ran under the same CPU quota of 13% of one core. These [process timings](results/blood/measurements/java-batches.tsv) include startup. For two calls, the table uses their total elapsed time and the larger peak resident set. Each row in the [input lists](results/blood/measurements/java-windows.tsv) gives a window in processing order.
+
 ## Grouped Minecraft samples
 
 At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.

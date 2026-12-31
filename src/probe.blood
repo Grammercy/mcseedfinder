@@ -82,7 +82,7 @@ pub fn sample_probes(frames: [Frame],t: Target,out: str,threads: u64,step: u64,f
     }
     let first=0u64
     while first<frames.len() {
-        let end=std.num.min(first+64,frames.len())
+        let end=std.num.min(first+128,frames.len())
         let jobs=""
         for i in first..end {
             let f=windows[i]
