@@ -36,6 +36,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 |---|---|---|---|---|
 | [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
 | [34046926861239](results/improved/34046926861239/maps/window.png) | Green Americas, orange Africa and Australia | `/tp @s 14937406 95 -24422930` | [12 × 6](results/improved/34046926861239/client/wall.png) | [Download](results/improved/34046926861239/maps/Map-wall.zip) |
+| [46805830794963](results/improved/46805830794963/maps/window.png) | A desert coast with clear water between South America and Antarctica | `/tp @s 20812676 65 19919712` | [14 × 7](results/improved/46805830794963/client/wall.png) | [Download](results/improved/46805830794963/maps/Map-wall.zip) |
 | [25700892991913](results/improved/25700892991913/maps/window.png) | Africa and the long coast of Eurasia. South America is missing. | `/tp @s 22543310 83 -21199646` | [9 × 5](results/improved/25700892991913/client/wall.png) | [Download](results/improved/25700892991913/maps/Map-wall.zip) |
 | [85822729842536](results/improved/85822729842536/maps/window.png) | A pointed North America and a broad Atlantic. Australia is missing. | `/tp @s -19218348 64 18667825` | [12 × 7](results/improved/85822729842536/client/wall.png) | [Download](results/improved/85822729842536/maps/Map-wall.zip) |
 | [37179115896491](results/improved/37179115896491/maps/stitched.png) | A narrow isthmus and an island in Australia's position | `/tp @s -15927064 76 27561293` | [12 × 6](results/improved/37179115896491/client/wall.png) | [Download](results/improved/37179115896491/maps/Map-wall.zip) |
@@ -57,7 +58,7 @@ build/earthfinder wall-capture --from run/survey --window 6526120 -17895066 1284
 build/earthfinder wall-save run/strait
 ```
 
-For **34046926861239**, use the same steps with a wider survey.
+The orange and green wall for **34046926861239** starts with a wider survey.
 
 ```bash
 JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 34046926861239 14937408 -24422912 1792 run/wide
@@ -66,6 +67,14 @@ build/earthfinder wall-save run/cape
 ```
 
 You can also generate just the maps around a view with `wall-capture --seed 34046926861239 --window 14937368 -24422866 1456 --out run/small`. On this seed, the smaller survey changed 494 of the 1,059,968 pixels in the view. Both runs gave the same land overlap.
+
+For the desert wall on **46805830794963**, generate a 2,048-block survey and keep 98 maps.
+
+```bash
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 46805830794963 20812608 19919808 2048 run/desert-survey
+build/earthfinder wall-capture --from run/desert-survey --window 20812636 19919753 1596 --out run/desert
+build/earthfinder wall-save run/desert
+```
 
 ## How close is it?
 
