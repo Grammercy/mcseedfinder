@@ -409,10 +409,39 @@ public final class SurfaceSurvey {
     OUT.printf(Locale.ROOT, "%d maps in glow item frames at %s%n", seen.length, spawn);
   }
 
-  // Each view is one north-up 4 by 3 rectangle. No map is moved between views.
-  static void film(GameTestServer test, Path list, Path root) throws Exception {
+  static void captureWall(GameTestServer test, Path root, String shot, int x, int z) throws Exception {
     var level = test.overworld();
     var chunks = level.getChunkSource();
+    if (Math.floorMod(x, 128) != 64 || Math.floorMod(z, 128) != 0 ||
+        Math.abs((long) x) + 256 > 29999984 || Math.abs((long) z) + 192 > 29999984)
+      throw new IllegalArgumentException("Misaligned map wall at " + x + " " + z);
+    var dest = Files.createDirectory(root.resolve(shot));
+    filledMaps(test, x, z, 512, dest);
+    var positions = Files.readAllLines(dest.resolve("maps.txt"));
+    if (positions.size() != 12) throw new IllegalStateException("Incomplete wall");
+    for (int i = 0; i < 12; i++) {
+      String[] row = positions.get(i).split(" ");
+      if (Integer.parseInt(row[1]) != x - 192 + (i % 4) * 128 ||
+          Integer.parseInt(row[2]) != z - 128 + (i / 4) * 128)
+        throw new IllegalStateException("Wrong map center in " + dest);
+    }
+    Files.writeString(dest.resolve("center.txt"), level.getSeed() + " " + x + " " + z + "\n");
+    // This disposable world only exports map colors. Mark the generated
+    // chunks clean so the ticket expiry can unload them without writing
+    // region files. Turning off saving would also disable unloading.
+    for (int cz = (z >> 4) - 32; cz <= (z >> 4) + 32; cz++) {
+      for (int cx = (x >> 4) - 32; cx <= (x >> 4) + 32; cx++) {
+        var holder = chunks.chunkMap.getUpdatingChunkIfPresent(ChunkPos.pack(cx, cz));
+        if (holder == null) continue;
+        var chunk = holder.getLatestChunk();
+        if (chunk != null) chunk.tryMarkSaved();
+      }
+    }
+    for (int step = 0; step < 4; step++) chunks.tick(() -> true, false);
+  }
+
+  // A single-seed batch reuses its Overworld. Every view still has to cover exactly twelve adjacent maps.
+  static void film(GameTestServer test, Path list, Path root) throws Exception {
     long begin = System.nanoTime();
     int count = 0;
     for (String line : Files.readAllLines(list)) {
@@ -420,50 +449,81 @@ public final class SurfaceSurvey {
       String[] fields = line.strip().split("\\s+");
       if (fields.length != 3 || !fields[0].matches("[0-9]+"))
         throw new IllegalArgumentException("Expected a shot number and a wall center");
-      int x = Integer.parseInt(fields[1]), z = Integer.parseInt(fields[2]);
-      if (Math.floorMod(x, 128) != 64 || Math.floorMod(z, 128) != 0 ||
-          Math.abs((long) x) + 256 > 29999984 || Math.abs((long) z) + 192 > 29999984)
-        throw new IllegalArgumentException("Misaligned map wall at " + x + " " + z);
-      var dest = Files.createDirectory(root.resolve(fields[0]));
-      filledMaps(test, x, z, 512, dest);
-      var positions = Files.readAllLines(dest.resolve("maps.txt"));
-      if (positions.size() != 12) throw new IllegalStateException("Incomplete wall");
-      for (int i = 0; i < 12; i++) {
-        String[] row = positions.get(i).split(" ");
-        if (Integer.parseInt(row[1]) != x - 192 + (i % 4) * 128 ||
-            Integer.parseInt(row[2]) != z - 128 + (i / 4) * 128)
-          throw new IllegalStateException("Wrong map center in " + dest);
-      }
-      Files.writeString(dest.resolve("center.txt"), level.getSeed() + " " + x + " " + z + "\n");
-      // This disposable world only exports map colors. Mark the generated
-      // chunks clean so the ticket expiry can unload them without writing
-      // region files. Turning off saving would also disable unloading.
-      for (int cz = (z >> 4) - 32; cz <= (z >> 4) + 32; cz++) {
-        for (int cx = (x >> 4) - 32; cx <= (x >> 4) + 32; cx++) {
-          var holder = chunks.chunkMap.getUpdatingChunkIfPresent(ChunkPos.pack(cx, cz));
-          if (holder == null) continue;
-          var chunk = holder.getLatestChunk();
-          if (chunk != null) chunk.tryMarkSaved();
+      captureWall(test, root, fields[0], Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
+      OUT.printf(Locale.ROOT, "Wall %s finished, %d views, %d loaded chunks, %.2f s%n",
+          fields[0], ++count, test.overworld().getChunkSource().getLoadedChunksCount(), (System.nanoTime() - begin) * 1e-9);
+    }
+  }
+
+  record Shot(String id, long seed, int x, int z) {}
+
+  static void distinctFilm(Path list, Path root) throws Exception {
+    var jobs = new ArrayList<Shot>();
+    var used = new HashSet<Long>();
+    var names = new HashSet<String>();
+    for (String line : Files.readAllLines(list)) {
+      if (line.isBlank()) continue;
+      String[] parts = line.strip().split("\\s+");
+      if (parts.length != 4 || !parts[0].matches("[0-9]+"))
+        throw new IllegalArgumentException("Expected frame, seed, X and Z");
+      var job = new Shot(parts[0], Long.parseLong(parts[1]), Integer.parseInt(parts[2]), Integer.parseInt(parts[3]));
+      if (!names.add(job.id()) || !used.add(job.seed()))
+        throw new IllegalArgumentException("Duplicate frame or seed at " + line);
+      if (Files.exists(root.resolve(job.id())))
+        throw new IllegalArgumentException("Output already exists for frame " + job.id());
+      jobs.add(job);
+    }
+    if (jobs.isEmpty()) throw new IllegalArgumentException("Empty capture list");
+    Files.createDirectories(root);
+    int count = 0;
+    for (Shot job : jobs) {
+      long begin = System.nanoTime();
+      // Use a fresh save and a fresh server per seed. Only the Java runtime and its compiled code survive the cut.
+      Path scratch = Files.createTempDirectory(root, ".terrain-");
+      try {
+        var loader = LevelStorageSource.createDefault(scratch);
+        try (var access = loader.validateAndCreateAccess("world");
+             var test = testWorld(access, job.seed(), false, false, true)) {
+          if (test.overworld().getSeed() != job.seed() || test.isPublished())
+            throw new IllegalStateException("Unexpected test world for frame " + job.id());
+          captureWall(test, scratch, job.id(), job.x(), job.z());
+        }
+        Files.move(scratch.resolve(job.id()), root.resolve(job.id()), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      } finally {
+        try (var paths = Files.walk(scratch)) {
+          for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(path);
         }
       }
-      for (int step = 0; step < 4; step++) chunks.tick(() -> true, false);
-      OUT.printf(Locale.ROOT, "Wall %s finished, %d views, %d loaded chunks, %.2f s%n",
-          fields[0], ++count, chunks.getLoadedChunksCount(), (System.nanoTime() - begin) * 1e-9);
+      OUT.printf(Locale.ROOT, "Frame %s seed %d done, %d/%d, %.2f s%n",
+          job.id(), job.seed(), ++count, jobs.size(), (System.nanoTime() - begin) * 1e-9);
     }
   }
 
   public static void main(String[] args) throws Exception {
+    boolean distinct = args.length > 0 && args[0].equals("film-seeds");
     boolean film = args.length > 0 && args[0].equals("film-maps");
     boolean tilesOnly = args.length == 7 && args[5].equals("--skip-chunk-save")
         && (args[0].equals("filled-maps") || args[0].equals("surface-maps"));
-    if (film ? args.length != 4 : args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
+    if (distinct ? args.length != 3 : film ? args.length != 4 : args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
         : (args[0].equals("surface") || args[0].equals("filled-maps") || args[0].equals("surface-maps")) ? args.length == 6 || tilesOnly
         : (args[0].equals("save") || args[0].equals("reopen")) && args.length == 5))
       throw new IllegalArgumentException(
-          "film-maps SEED LIST OUT | surface SEED X Z WIDTH OUT | filled-maps|surface-maps SEED X Z WIDTH [--skip-chunk-save] OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
+          "film-seeds LIST OUT | film-maps SEED LIST OUT | surface SEED X Z WIDTH OUT | filled-maps|surface-maps SEED X Z WIDTH [--skip-chunk-save] OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
     Thread.currentThread().setUncaughtExceptionHandler((thread, failure) -> failure.printStackTrace(ERRORS));
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
+    if (distinct) {
+      if (!VERSION.equals(SharedConstants.getCurrentVersion().id()))
+        throw new IllegalStateException("Map captures require " + VERSION);
+      guard();
+      try {
+        distinctFilm(Path.of(args[1]), Path.of(args[2]));
+        Runtime.getRuntime().halt(0);
+      } catch (Throwable failure) {
+        fail(failure);
+      }
+      return;
+    }
     String action = args[0];
     long seed = Long.parseLong(args[1]);
     int x = film ? 0 : Integer.parseInt(args[2]), z = film ? 0 : Integer.parseInt(args[3]);

@@ -1,0 +1,158 @@
+namespace earthfinder;
+
+// Compare one block of poses to the same landscape samples, then match
+// poses to seeds globally. A seed contributes at most one complete shot.
+pub fn cast_pool(h: Engine,b: Basis,table: Buffer,seed: i64,regions: u64,targets: [PanelCode],
+    bounds: [Vec<u16>],initial: [Vec<u64>],keep: u64) -> Vec<Vec<PanelHit>>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let best: Vec<Vec<PanelHit>> = []
+    for _ in targets { best.push(Vec.filled(keep,PanelHit { x:0,z:0,error:999 })) }
+    let words=Vec.filled(8192,0u64)
+    let keys=Vec.filled(8192,0u64)
+    let bins: Vec<Vec<u64>> = []
+    let k=0u64
+    while k<regions {
+        let n=std.num.min(16u64,regions-k)
+        let frames=[panel_frame(seed,k+i) for i in 0u64..n]
+        let all=sea_levels(h,b,table,frames,512)?
+        for j in 0u64..n {
+            let at=131072*j
+            if k==0 {
+                survey_panels(targets,all[at..at+131072],frames[j],mut best,mut words,mut keys,initial)
+            } else {
+                survey_panels(targets,all[at..at+131072],frames[j],mut best,mut words,mut keys,bins)
+            }
+        }
+        k+=n
+        if k<regions && (k==16 || k==128 || k==1024) { bins=panel_buckets(bounds,best) }
+    }
+    best
+}
+
+@derive(Copy)
+pub struct CastSlot {
+    pub shot: u64,pub cell: u64,pub frame: Frame
+}
+
+pub fn cast_shortlist(pools: [Vec<Vec<PanelHit>>],count: u64,first: i64,choices: u64) -> Vec<CastSlot> fails { Problem } {
+    let seeds=pools.len()
+    let cost: Vec<f32> = Vec.with_capacity(seeds*count)
+    for i in 0u64..count {
+        for s in 0u64..seeds {
+            let row=pools[s][i]
+            cost.push(row[0].error.to_f32()+0.25*row[row.len()/2].error.to_f32())
+        }
+    }
+    // Keep a complete matching as a fallback if two poses both have
+    // their most promising coordinates in exactly the same worlds.
+    let safe=cast_assignment(cost,count,seeds)?
+    let chosen=Vec.filled(seeds*count,false)
+    for i in 0u64..count {
+        let index=[j for j in 0u64..seeds]
+        index.sort_by(|a: u64,b: u64| -> std.Ordering { descending(cost[i*seeds+b],cost[i*seeds+a]) })
+        for k in 0u64..std.num.min(seeds,choices) { chosen[i*seeds+index[k]]=true }
+        chosen[i*seeds+safe[i]]=true
+    }
+    let slots: Vec<CastSlot> = []
+    for s in 0u64..seeds {
+        for i in 0u64..count {
+            let cell=i*seeds+s
+            if !chosen[cell] { continue }
+            for v in pools[s][i] {
+                if v.error==999 { continue }
+                let f=Frame { seed:first+s.to_i64(),x:v.x,z:v.z,width:768 }
+                slots.push(CastSlot { shot:i,cell,frame:f })
+            }
+        }
+    }
+    slots
+}
+
+pub fn cast_score(h: Engine,b: Basis,table: Buffer,slots: [CastSlot],guides: [FilmMask],mut cost: [f32],mut wins: [u64])
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    if slots.is_empty() { fail Problem { message:"No usable locations in these regions" } }
+    let k=0u64
+    let climate=panel_climate(b,slots[0].frame.seed)
+    while k<slots.len() {
+        let end=std.num.min(k+128,slots.len())
+        let frames=[slots[j].frame for j in k..end]
+        let data=sea_levels(h,b,table,frames,96)?
+        for j in k..end {
+            let at=4608*(j-k)
+            let s=slots[j]
+            if climate.world.seed!=s.frame.seed { climate=panel_climate(b,s.frame.seed) }
+            let (lo,hi)=climate.range(b,s.frame)
+            let mask=probe_mask(data[at..at+4608])
+            let grade=panel_grade(guides[s.shot],mask)
+            let d=1.0f32-grade.score+panel_contrast(lo,hi)
+            if d<cost[s.cell] { cost[s.cell]=d; wins[s.cell]=j }
+        }
+        k=end
+    }
+}
+
+pub fn cast_ids(text: str,n: u64) -> Vec<u64> fails { Problem } {
+    let ids: Vec<u64> = []
+    let used: Set<u64> = Set.new()
+    for value in std.text.split_whitespace(text) {
+        let i=arg_u64(value)?
+        if i>=n || !used.insert(i) { fail Problem { message:"Repeated or out-of-range guide frame $i" } }
+        ids.push(i)
+    }
+    if ids.is_empty() || ids.len()>256 { fail Problem { message:"Use 1 through 256 different guide frame numbers per batch" } }
+    ids
+}
+
+pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std.sys.Env,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=6 { fail Problem { message:"Use film-cast GUIDE.gray FRAMES.txt FIRST_SEED SEEDS REGIONS SHOTS.tsv" } }
+    let data=read_file(args[0])?
+    let ids=cast_ids(read_text(args[1])?,guide_count(data)?)?
+    let n=ids.len()
+    let base=arg_i64(args[2])?
+    let seeds=arg_u64(args[3])?
+    let regions=arg_u64(args[4])?
+    if seeds<n || seeds>512 || regions<1 || regions>65536 || base>9223372036854775807-(seeds-1).to_i64() {
+        fail Problem { message:"Provide an in-range batch with at least one seed per frame, up to 512 seeds and 65,536 regions" }
+    }
+    let targets=[panel_target(data.view_range(i*3072,(i+1)*3072)) for i in ids]
+    let guides=[film_target(data.view_range(i*3072,(i+1)*3072)) for i in ids]
+    let bounds=[panel_limits(t) for t in targets]
+    let initial: Vec<Vec<u64>> = []
+    for _ in 0u64..4096 { initial.push([i for i in 0u64..n]) }
+    let b=noise_basis()
+    let h=engine("cuda",2)?
+    defer h.close()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let start=std.sys.Clock.now()
+    let pools: Vec<Vec<Vec<PanelHit>>> = []
+    for s in 0u64..seeds {
+        let v=cast_pool(h,b,table,base+s.to_i64(),regions,targets,bounds,initial,12)?
+        pools.push(move v)
+    }
+    let elapsed=(std.sys.Clock.now()-start)/1000000
+    let walls=regions*7750*seeds
+    say("$walls aligned walls for $n frames in $elapsed ms")
+    let slots=cast_shortlist(pools,n,base,18)?
+    let wins=Vec.filled(n*seeds,slots.len())
+    let cost=Vec.filled(n*seeds,100.0f32)
+    cast_score(h,b,table,slots,guides,mut cost,mut wins)?
+    let chosen=cast_assignment(cost,n,seeds)?
+    let out=""
+    let sum=0.0f32
+    for i in 0u64..n {
+        let cell=i*seeds+chosen[i]
+        if wins[cell]>=slots.len() { fail Problem { message:"Too few distinct worlds. Increase the batch size or region count." } }
+        let f=slots[wins[cell]].frame
+        sum+=1.0f32-cost[cell]
+        out.push("${ids[i]}\t${f.seed}\t${f.x}\t${f.z}\n")
+    }
+    atomic_text(args[5],out)?
+    say("${slots.len()} probes, $n distinct seeds, mean estimated score ${sum/n.to_f32()}, ${(std.sys.Clock.now()-start)/1000000} ms overall")
+}
+
+test "a cast cannot ask for two copies of the same frame" {
+    assert cast_ids("7\n0\n3",8)?.eq([7u64,0,3])
+    assert (try cast_ids("0 1 0",6)).is_err()
+    assert (try cast_ids("1 2 3",3)).is_err()
+}

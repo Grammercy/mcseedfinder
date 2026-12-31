@@ -1,0 +1,59 @@
+namespace earthfinder;
+
+pub fn film_block(key: str,value: str) needs { std.sys.Stdio } fails { Problem } {
+    let escaped=value.replace("<",r"\u003c")
+    film_output("<script id=\"$key\" type=\"application/octet-stream\">$escaped</script>\n")?
+}
+
+priv fn film_deflate(key: str,data: [u8]) needs { std.sys.Stdio } fails { Problem } {
+    let compressed=std.compress.deflate.deflate_zlib_level(data,3)
+    film_block(key,std.enc.base64_str(compressed,.Standard))?
+}
+
+priv fn read_ink(mut block: std.bytes.Bytes,size: u64) needs { std.sys.Stdio } fails { Problem } {
+    block.clear()
+    while block.len()<size {
+        let n=std.sys.Stdio.read_in_max(mut block,size-block.len()) catch { _ => fail Problem { message:"Could not read the outline source" } }
+        if n==0 { fail Problem { message:"Outline source ended before the last map frame" } }
+    }
+}
+
+// Each map appears once. Groups of 32 bit-packed guide frames share a
+// deflate stream, so seeking never requires decoding the whole film.
+pub fn film_player(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=3 { fail Problem { message:"Use film-player DIR TITLE POSTER_FRAME < guide.mono > film.html" } }
+    let dir=args[0]
+    let tape=read_tape(dir)?
+    let poster=arg_u64(args[2])?
+    if poster<1 || poster>tape.frames.len() { fail Problem { message:"Poster frame is outside the film" } }
+    let template=read_text("assets/film.html")?
+    let pieces=template.split("<!-- DATA -->")
+    if pieces.len()!=2 { fail Problem { message:"Malformed player template" } }
+    film_output(pieces[0])?
+    film_block("name",std.json.encode(args[1]))?
+    film_block("poster","$poster")?
+    film_block("tape",std.json.encode(tape))?
+    let palette: Vec<u8> = []
+    let id=0u64
+    for folder in std.text.lines(read_text("$dir/walls.txt")?.trim()) {
+        if id>=tape.walls.len() { fail Problem { message:"Too many walls for this film" } }
+        let w=checked_wall(folder,tape.walls[id],mut palette)?
+        if id==0 { film_block("palette",std.enc.base64_str(palette,.Standard))? }
+        film_deflate("wall-$id",w.colors)?
+        id+=1
+    }
+    if id!=tape.walls.len() { fail Problem { message:"Incomplete list of walls" } }
+    let block=std.bytes.Bytes.with_capacity(32*24576)
+    let i=0u64
+    while i<tape.frames.len() {
+        let n=std.num.min(32u64,tape.frames.len()-i)
+        read_ink(mut block,n*24576)?
+        let part=i/32
+        film_deflate("ink-$part",block.view_of())?
+        i+=n
+    }
+    block.clear()
+    let extra=std.sys.Stdio.read_in_max(mut block,1) catch { _ => fail Problem { message:"Could not check the length of the outline source" } }
+    if extra>0 { fail Problem { message:"Outline source has more frames than the film" } }
+    film_output(pieces[1])?
+}

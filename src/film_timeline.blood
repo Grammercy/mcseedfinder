@@ -2,7 +2,7 @@ namespace earthfinder;
 
 @derive(std.Json)
 pub struct FilmTape {
-    pub version: str,pub fps: u64,pub walls: Vec<WallOrigin>,pub frames: Vec<u64>
+    pub version: str,pub fps: u64,pub distinct: bool,pub walls: Vec<WallOrigin>,pub frames: Vec<u64>
 }
 
 pub fn guide_count(data: [u8]) -> u64 fails { Problem } {
@@ -74,7 +74,7 @@ pub fn film_labels(tape: FilmTape) -> str {
     lines
 }
 
-pub fn film_compose(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+pub fn film_compose(args: [str],distinct: bool) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
     if args.len()!=4 { fail Problem { message:"Use film-compose GUIDE.gray WALLS.txt FPS OUT_DIR" } }
     let fps=arg_u64(args[2])?
     if fps<1 || fps>60 { fail Problem { message:"Choose a frame rate from 1 through 60" } }
@@ -91,7 +91,7 @@ pub fn film_compose(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Prob
         folders.push(folder.trim())
         origins.push(w.origin)
     }
-    let order=film_order(guide,masks,0.028)?
+    let order=if distinct { distinct_order(origins,count)? } else { film_order(guide,masks,0.028)? }
     let remap=Vec.filled(origins.len(),origins.len())
     let walls: Vec<WallOrigin> = []
     let paths=""
@@ -112,7 +112,7 @@ pub fn film_compose(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Prob
         table.push("${i+1},${order[i]},${w.seed},${w.x},${w.z},${m.land},${m.water},${m.edge},${m.detail},${m.accuracy}\n")
     }
     let out=args[3]
-    let tape=FilmTape { version:GAME,fps,walls,frames:order }
+    let tape=FilmTape { version:GAME,fps,distinct,walls,frames:order }
     mkdir(out)?
     atomic_text("$out/frames.csv",table)?
     atomic_text("$out/labels.ass",film_labels(tape))?
@@ -125,25 +125,38 @@ pub fn film_output(data: [u8]) needs { std.sys.Stdio } fails { Problem } {
     std.sys.Stdio.write_out(data) catch { _ => fail Problem { message:"Cannot write the film to standard output" } }
 }
 
-pub fn film_play(args: [str],archive: bool) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
-    if args.len()!=1 { fail Problem { message:"Supply the film-compose output directory" } }
-    let dir=args[0]
+pub fn read_tape(dir: str) -> FilmTape needs { std.sys.Fs } fails { Problem } {
     let tape=std.json.decode<FilmTape>(read_text("$dir/timeline.json")?) catch { _ => fail Problem { message:"Invalid film timeline" } }
     if tape.version!=GAME || tape.fps==0 || tape.fps>60 || tape.frames.is_empty() {
         fail Problem { message:"Unsupported version, frame rate or empty film" }
     }
+    if tape.distinct {
+        let order=distinct_order(tape.walls,tape.frames.len())?
+        if !order.eq(tape.frames) { fail Problem { message:"The sequence reorders or repeats its assigned worlds" } }
+    }
     for id in tape.frames {
         if id>=tape.walls.len() { fail Problem { message:"Unknown wall on timeline" } }
     }
+    tape
+}
+
+pub fn checked_wall(folder: str,expected: WallOrigin,mut palette: Vec<u8>) -> FilmWall needs { std.sys.Fs } fails { Problem } {
+    let w=film_wall(folder,mut palette)?
+    if w.origin.seed!=expected.seed || w.origin.x!=expected.x || w.origin.z!=expected.z {
+        fail Problem { message:"Seed or center changed since this film was scored" }
+    }
+    w
+}
+
+pub fn film_play(args: [str],archive: bool) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=1 { fail Problem { message:"Supply the film-compose output directory" } }
+    let dir=args[0]
+    let tape=read_tape(dir)?
     let palette: Vec<u8> = []
     let colors: Vec<Vec<u8>> = []
     for folder in std.text.lines(read_text("$dir/walls.txt")?.trim()) {
         if colors.len()>=tape.walls.len() { fail Problem { message:"Too many walls for this film" } }
-        let w=film_wall(folder,mut palette)?
-        let check=tape.walls[colors.len()]
-        if w.origin.seed!=check.seed || w.origin.x!=check.x || w.origin.z!=check.z {
-            fail Problem { message:"Seed or center changed since this film was scored" }
-        }
+        let w=checked_wall(folder,tape.walls[colors.len()],mut palette)?
         colors.push(w.colors)
     }
     if colors.len()!=tape.walls.len() { fail Problem { message:"Incomplete list of walls" } }

@@ -49,7 +49,7 @@ d=run/film
 
 The first two searches estimate terrain. Only Java captures the final colors. Try a few poses before increasing the count. Generating the actual chunks takes most of the time.
 
-## Capture and render
+## Hold a location across similar frames
 
 ```bash
 mkdir run/film/captures
@@ -71,3 +71,44 @@ The timeline compares the full guide with the maps that actually came back from 
 The output directory contains `frames.csv` with one-based frame numbers and scores on the 64 × 48 grid, `labels.ass` with caption times, `timeline.json` with zero-based wall indices, and `walls.txt` with the paths used for playback. Seed values in the JSON are strings to preserve all 64 bits.
 
 For lossless access, `film-play DIR` writes uncaptioned RGB24 frames to standard output at 512 × 384. `film-pixels DIR` writes the 1,024-byte ARGB palette followed by one 512 × 384 array of color indices per distinct wall in timeline order. Both commands recheck the seed, center and map grid.
+
+## Use a different seed on every frame
+
+Choose this route when even a completely still scene must change worlds. Each frame gets its own seed, with no repeats anywhere in the film. Start with a short piece of the guide from the previous section.
+
+```bash
+d=run/film
+bin=build/earthfinder
+head -c $((3072 * 8)) "$d/guide.gray" > "$d/short.gray"
+seq 0 7 > "$d/frames.txt"
+"$bin" film-cast "$d/short.gray" "$d/frames.txt" 49001 12 128 "$d/jobs.tsv"
+mkdir "$d/worlds"
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" \
+  bash verify/run.sh film-seeds "$d/jobs.tsv" "$d/worlds"
+while read -r frame; do printf '%s/worlds/%s\n' "$d" "$frame"; done \
+  < "$d/frames.txt" > "$d/ordered.txt"
+"$bin" film-sequence "$d/short.gray" "$d/ordered.txt" 30 "$d/unique"
+bash verify/film-video.sh "$d/unique" "$d/unique.mp4"
+```
+
+`film-cast` compares all selected poses against the same landscape samples. The three numbers after the frame list are the first seed, seed count and regions per seed. In the example, seeds 49001 through 49012 compete for eight frames. The solver minimizes the total cost of the assignment. If two frames prefer the same world, it considers the alternatives for both before giving the seed to one.
+
+Each job contains the zero-based frame index, seed, center X and center Z. Java starts a fresh world for each row, checks the seed and all twelve map centers and releases the temporary world after capture. The map files stay in the output folder.
+
+For longer films, use groups of up to 256 frames. Give each group a separate range of seeds. A group can include frames from different scenes. Assemble the list of wall folders in playback order, one per source frame. `film-sequence` rejects missing or extra walls and repeated seeds across groups. It keeps the given order. Use `film-compose` only when holding shots or repeating seeds is acceptable.
+
+## Inspect the maps offline
+
+The player contains the native palette and every map pixel. Switch between terrain, outline and both views with the 1, 2 and 3 keys. Use the arrow keys to advance one frame and press G to select a map and read its individual center. The coordinates printed on the film always refer to the full wall.
+
+This example uses the first eight source frames from the previous section. For a full film, remove `-frames:v 8` and use the matching timeline directory. The last argument to `film-player` is the one-based poster frame.
+
+```bash
+set -o pipefail
+ffmpeg -v error -i input.mp4 -an -frames:v 8 \
+  -vf "fps=30,scale=512:384:flags=area,format=gray,lut=y='if(gte(val,128),255,0)',format=monob" \
+  -pix_fmt monob -f rawvideo - | \
+  build/earthfinder film-player run/film/unique "Map film" 1 > run/film/player.html
+```
+
+The player reads one bit per guide pixel, most significant bit first. It checks the byte count against the timeline. Each raw wall download is a 512 × 384 PNG without the outline or caption.

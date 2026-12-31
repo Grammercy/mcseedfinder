@@ -1,0 +1,77 @@
+namespace earthfinder;
+
+// Minimum-cost assignment for a rectangular matrix. The first dimension
+// is the pose, the second is the seed. A cheap local match can displace
+// another pose only if an augmenting path lowers the total cost.
+pub fn cast_assignment(cost: [f32],rows: u64,columns: u64) -> Vec<u64> fails { Problem } {
+    if rows<1 || rows>columns || columns>8192 || cost.len()!=rows*columns {
+        fail Problem { message:"Supply a cost for each frame and seed, with at least one world per frame" }
+    }
+    let u=Vec.filled(rows+1,0.0f64)
+    let v=Vec.filled(columns+1,0.0f64)
+    let p=Vec.filled(columns+1,0u64)
+    let prev=Vec.filled(columns+1,0u64)
+    for id in 1u64..=rows {
+        p[0]=id
+        let j=0u64
+        let mins=Vec.filled(columns+1,1.0e20f64)
+        let visited=Vec.filled(columns+1,false)
+        while p[j]!=0 {
+            visited[j]=true
+            let i=p[j]
+            let delta=1.0e20f64
+            let next=0u64
+            for b in 1u64..=columns {
+                if visited[b] { continue }
+                let w=cost[(i-1)*columns+b-1].to_f64()-u[i]-v[b]
+                if w<mins[b] { mins[b]=w; prev[b]=j }
+                if mins[b]<delta { delta=mins[b]; next=b }
+            }
+            if next==0 { fail Problem { message:"Unreachable or invalid seed assignment" } }
+            for b in 0u64..=columns {
+                if visited[b] {
+                    u[p[b]]+=delta
+                    v[b]-=delta
+                } else { mins[b]-=delta }
+            }
+            j=next
+        }
+        while j!=0 {
+            let key=prev[j]
+            p[j]=p[key]
+            j=key
+        }
+    }
+    let choice=Vec.filled(rows,columns)
+    for j in 1u64..=columns {
+        if p[j]!=0 { choice[p[j]-1]=j-1 }
+    }
+    choice
+}
+
+pub fn distinct_order(origins: [WallOrigin],n: u64) -> Vec<u64> fails { Problem } {
+    if origins.len()!=n || n==0 { fail Problem { message:"Each guide frame needs its own complete wall" } }
+    let seen: Set<i64> = Set.new()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0u64..n {
+        let seed=arg_i64(origins[i].seed)?
+        if !seen.insert(seed) { fail Problem { message:"Frame ${i+1} reuses seed $seed" } }
+        order.push(i)
+    }
+    order
+}
+
+test "frame costs choose a global match with a different seed per row" {
+    let c=[0.1f32,0.11,0.5,0.01,0.8,0.51]
+    assert cast_assignment(c,2,3)?.eq([1u64,0])
+    assert (try cast_assignment(c,3,2)).is_err()
+    assert cast_assignment([0.0f32,0.0,0.0,0.0],2,2)?.eq([0u64,1])
+}
+test "a repeated world cannot fill two frames even at distant coordinates" {
+    let a=wall_origin("-13",64,0)?
+    let b=wall_origin("-13", -64,4096)?
+    let c=wall_origin("13",64,0)?
+    assert distinct_order([a.clone(),c],2)?.eq([0u64,1])
+    assert (try distinct_order([b.clone()],2)).is_err()
+    assert (try distinct_order([a,b],2)).is_err()
+}

@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Map film</title>
+<style>
+:root{--ink:#101110;--surface:#1b1c19;--line:#34362e;--cream:#f6f3e9;--gold:#ffca79;--muted:#abaea4;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;--serif:Charter,"Iowan Old Style","Palatino Linotype",Georgia,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--cream);font-family:"Avenir Next","Segoe UI",Helvetica,sans-serif;font-size:14px}
+main{margin:0 auto;width:min(1240px,97vw);padding:0 24px 20px;min-height:100svh;display:flex;flex-direction:column;justify-content:center}
+header,nav,.between,.tools,.transport,.frames,.actions,footer,.branding{display:flex;align-items:center}
+header,.between,footer{justify-content:space-between}
+header{gap:16px;padding:17px 0 16px}
+.branding{gap:12px;min-width:0}
+.logo{width:32px;height:32px;color:var(--gold);flex:none}
+h1{font:italic 700 clamp(23px,3vw,34px)/1.06 var(--serif);letter-spacing:-.04em;margin:0;overflow-wrap:anywhere}
+nav{gap:4px;border:1px solid var(--line);padding:3px;border-radius:9px}
+button,input,select{font:inherit;color:inherit;border:none;border-radius:6px;margin:0}
+button,select{background:transparent;cursor:pointer;height:35px;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;padding:0 10px}
+button{transition:color .14s,background .14s}
+button:hover,select:hover{background:#292a24;color:var(--cream)}
+button:active{background:#393b32}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+nav button{color:var(--muted);height:30px;font-size:13px;padding:0 12px;font-weight:500}
+nav button[aria-pressed=true]{background:#373832;color:#fff}
+nav svg{width:15px}
+nav [data-view=outline] svg{color:var(--gold)}
+#screen{width:100%;display:flex;gap:12px;justify-content:center;align-items:center;position:relative}
+figure{margin:0;position:relative;isolation:isolate;flex:1;aspect-ratio:4/3;min-width:0;background:#151a18;overflow:hidden;max-width:max(290px,calc((100svh - 230px)*4/3));container-type:inline-size}
+[hidden]{display:none!important}
+canvas{display:block;position:absolute;inset:0;width:100%;height:100%;image-rendering:pixelated}
+figcaption,.tag{position:absolute;font:500 clamp(10px,2.05cqw,16px)/1.42 var(--mono);color:#fff;pointer-events:none}
+figcaption{bottom:2.5%;left:1.8%;padding:.25em .57em;border-radius:3px;background:#0a0d19cf;white-space:pre}
+.tag{top:2.5%;left:1.8%;background:#0b0e179e;text-transform:uppercase;letter-spacing:.1em;padding:.4em .75em;font-size:clamp(9px,1.8cqw,13px);border-radius:3px}
+#outlined .tag{color:var(--gold)}
+body:not([data-view=compare]) .tag{display:none}
+.tiles{position:absolute;inset:0;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(3,1fr)}
+.tiles button{height:100%;width:100%;padding:0;border-radius:0;box-shadow:inset 0 0 0 .5px #fffc;font:600 clamp(11px,2.2cqw,17px) var(--mono);color:#fff;text-shadow:0 1px 4px #000}
+.tiles button:hover,.tiles button.active{outline:2px solid var(--gold);outline-offset:-2px;background:#ffda7620;color:var(--gold)}
+.tiles span{border-radius:2px;background:#151611ba;padding:.28em .5em}
+#failure{max-width:36em;position:absolute;padding:16px 22px;background:var(--surface);color:var(--cream);line-height:1.5;box-shadow:0 0 0 1px #ffca7944;border-radius:6px}
+.scrub{margin:9px 0 4px;position:relative;width:100%;height:22px;display:flex;align-items:center}
+input[type=range]{appearance:none;cursor:pointer;width:100%;background:transparent;height:20px;color:var(--gold);accent-color:var(--gold)}
+input[type=range]::-webkit-slider-runnable-track{height:4px;background:linear-gradient(to right,var(--gold) 0 var(--position),#404139 var(--position) 100%);border-radius:1px}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:13px;height:13px;background:var(--gold);border:1px solid #0f110d;border-radius:100%;margin-top:-4.5px}
+input[type=range]::-moz-range-track{height:4px;background:#404139}
+input[type=range]::-moz-range-progress{height:4px;background:var(--gold)}
+input[type=range]::-moz-range-thumb{background:var(--gold);width:12px;height:12px;border:1px solid #111}
+.between{gap:10px;padding:0 0 14px}
+.transport,.frames,.actions{gap:5px}
+#play{width:42px;height:38px;padding:0;background:var(--cream);color:var(--ink)}
+#play:hover{background:var(--gold)}
+#play svg{fill:currentColor;stroke:none}
+#time,.frames,select,#spot,footer,#status{font-family:var(--mono);font-variant-numeric:tabular-nums}
+#time{font-size:13px;margin-left:7px}
+#total,.soft{color:var(--muted)}
+.frames{font-size:13px}
+#number{height:30px;text-align:right;width:5em;background:var(--surface);border:1px solid var(--line);padding:0 5px;appearance:textfield}
+#number::-webkit-inner-spin-button,#number::-webkit-outer-spin-button{appearance:none}
+#prev,#next,#fs{padding:0 7px}
+#prev svg,#next svg{stroke-width:2}
+.actions{font-size:13px}
+#tiles[aria-pressed=true]{color:var(--gold);background:#372e20}
+select{font-size:13px;padding:0 5px;color:var(--cream)}
+select option{background:var(--surface);color:var(--cream)}
+footer{gap:10px;border-top:1px solid var(--line);padding:16px 0 0;font-size:12px;color:var(--muted)}
+footer a,footer button{font:inherit;display:inline-flex;align-items:center;gap:6px;color:var(--cream);text-decoration:none;background:none;padding:0;height:auto}
+footer button:hover{color:var(--gold);background:transparent}
+#foot{display:flex;gap:12px}
+#inspector{display:flex;gap:16px;align-items:center;padding:10px 0 16px;border-top:1px solid var(--line)}
+#detail{width:102px;height:102px;position:static}
+#spot{font-size:13px;white-space:pre-wrap;margin:0 0 7px}
+#tip{color:var(--muted);font-size:13px;line-height:1.45;margin:0}
+#inspector button{margin-left:auto;color:var(--gold);font-size:13px}
+#status{font-size:11px;color:var(--gold);min-height:16px;margin:8px 0 0}
+main:fullscreen{background:var(--ink);width:100vw;max-width:none;padding:12px 20px;margin:0;overflow:auto}
+main:fullscreen header,main:fullscreen footer,main:fullscreen #status{display:none}
+main:fullscreen figure{max-width:max(290px,calc((100svh - 116px)*4/3))}
+@media(min-width:920px){body:not([data-view=compare]) main:not(:fullscreen){max-width:max(800px,min(1196px,calc((100svh - 230px)*4/3 + 48px)))}}
+@media(max-width:820px){main{padding:0 12px 8px;min-height:0}header{padding:16px 0}#time,.frames{font-size:12px}.transport,.frames,.actions{gap:2px}.branding{gap:8px}.logo{width:25px;height:25px}nav button{padding:0 8px}.actions span,.frames label{display:none}footer{font-size:11px;flex-wrap:wrap}#screen{gap:6px}}
+@media(max-width:600px){main{width:100%;padding:0 10px}header{flex-wrap:wrap;justify-content:center;gap:12px;padding:15px 0 12px}nav{width:100%}nav button{flex:1}.between{flex-wrap:wrap;padding-bottom:10px;gap:8px 0}.transport{order:1}.actions{order:2}.frames{order:3;justify-content:space-between;width:100%}.frames label{display:inline-block}.frames button{width:50px}.frames input{flex:1}.actions span{display:none}#screen{flex-direction:column}figure{width:100%;flex:none;max-width:100%}body[data-view=compare] figure{max-width:min(100%,max(276px,calc((100svh - 240px)*2/3)))}footer{padding-top:12px;line-height:1.5}#detail{width:76px;height:76px}#inspector{gap:9px;flex-wrap:wrap}#inspector div{flex:1}#inspector button{margin-left:0}#foot{gap:8px}#time{margin-left:5px}#total{display:none}#play{width:38px}}
+</style>
+</head>
+<body data-view="compare">
+<main id="player">
+<header>
+<div class="branding">
+<svg class="logo" viewBox="0 0 20 20" aria-hidden="true" style="fill:currentColor;stroke:none" shape-rendering="crispEdges"><path d="M11 1h5v2h-2v2h-4V3h1zM5 5h3v1h4V5h3v1h2v2h1v5h-1v2h-1v2h-2v1h-3v-1H9v1H6v-1H4v-2H3v-2H2V8h1V6h2z"/><path fill="#101110" d="M6 8h2v1H7v2H5V9h1z"/></svg>
+<h1 id="title"></h1>
+</div>
+<nav aria-label="View">
+<button data-view="terrain" aria-pressed="false" title="Maps only (1)"><svg viewBox="0 0 20 20"><path d="M2 4l5-2 6 2 5-2v14l-5 2-6-2-5 2zM7 2v14m6-12v14"/></svg>Terrain</button>
+<button data-view="outline" aria-pressed="false" title="Add the source outline (2)"><svg viewBox="0 0 20 20"><path d="M3 7c4 1 2-5 6-5q3 1 4 4c7-1 6 7 2 7 1 6-6 6-8 3-6 2-7-6-4-9Z"/></svg>Outline</button>
+<button data-view="compare" aria-pressed="true" title="Compare both views (3)"><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="1"/><path d="M10 3v14"/></svg>Compare</button>
+</nav>
+</header>
+<div id="screen">
+<figure id="terrain"><canvas id="rgb" width="512" height="384" aria-label="Twelve adjacent maps"></canvas><span class="tag">Terrain</span><div class="tiles" hidden></div><figcaption></figcaption></figure>
+<figure id="outlined"><canvas id="traced" width="512" height="384" aria-label="Same maps with the source outline"></canvas><span class="tag">Source outline</span><div class="tiles" hidden></div><figcaption></figcaption></figure>
+<p id="failure" role="alert" hidden></p>
+</div>
+<div class="scrub"><input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Frame timeline"></div>
+<div class="between">
+<div class="transport">
+<button id="play" title="Play or pause (space)" aria-label="Play">
+<svg viewBox="0 0 20 20" id="startIcon"><path d="M4 2L18 10 4 18Z"/></svg>
+<svg viewBox="0 0 20 20" id="stopIcon" hidden><path d="M4 2h4v16H4zM12 2h4v16h-4z"/></svg>
+</button>
+<span id="time"><span id="now"></span><span id="total"></span></span>
+</div>
+<div class="frames">
+<button id="prev" aria-label="Previous frame" title="Previous frame (left arrow)"><svg viewBox="0 0 20 20"><path d="M13 5l-5 5 5 5M4 5v10"/></svg></button>
+<label for="number" class="soft">Frame</label><input id="number" type="number" min="1" value="1" step="1" aria-label="Go to frame">
+<span id="count" class="soft"></span>
+<button id="next" aria-label="Next frame" title="Next frame (right arrow)"><svg viewBox="0 0 20 20"><path d="M7 5l5 5-5 5M16 5v10"/></svg></button>
+</div>
+<div class="actions">
+<select id="speed" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+<button id="tiles" aria-pressed="false" aria-label="Inspect maps" title="Inspect each map (G)"><svg viewBox="0 0 20 20"><rect x="2" y="4" width="16" height="12" rx=".7"/><path d="M6 4v12M10 4v12M14 4v12M2 8h16M2 12h16"/></svg><span>Maps</span></button>
+<button id="fs" aria-label="Toggle full screen" title="Full screen (F)"><svg viewBox="0 0 20 20"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg></button>
+</div>
+</div>
+<div id="inspector" hidden><canvas id="detail" width="128" height="128"></canvas><div><p id="spot"></p><p id="tip">Select a map on the grid to see its center.</p></div><button id="saveMap">Save this map</button></div>
+<footer><span id="meta"></span><div id="foot"><button id="save"><svg viewBox="0 0 20 20"><path d="M10 2v11m-4-4l4 4 4-4M3 13v4h14v-4"/></svg>Save raw wall</button><button id="csv">Coordinates ↓</button></div></footer>
+<p id="status" role="status"></p>
+</main>
+
+<!-- DATA -->
+<script>
+'use strict'
+const byId=id=>document.getElementById(id)
+const parts=selector=>Array.from(document.querySelectorAll(selector))
+const film=JSON.parse(byId("tape").textContent)
+const fps=film.fps, frames=film.frames, total=frames.length
+const W=512,H=384,S=W*H, chunk=32
+const palette=decode('palette')
+const rgb=byId('rgb'),ctx=rgb.getContext('2d',{alpha:false,willReadFrequently:true})
+const trace=byId('traced').getContext('2d',{alpha:false})
+const detail=byId('detail').getContext('2d',{alpha:false})
+let target=0,shown=-1,shownWall=-1,slot=0,play=false,speed=1,start=0,active=0,change=0
+let showGrid=false,poster=true,view='compare'
+const wallCache=new Map(),guideCache=new Map()
+const line=trace.createImageData(W,H)
+const clock=n=>[Math.floor(n/60/fps),Math.floor(n/fps)%60].map(x=>String(x).padStart(2,'0')).join(':')+'.'+String(Math.floor(n%fps*1000/fps)).padStart(3,'0')
+const seedAt=i=>film.walls[frames[i]]
+const label=i=>'Seed '+seedAt(i).seed+'\nX '+seedAt(i).x+'   Z '+seedAt(i).z
+function decode(id){
+ const s=atob(byId(id).textContent.trim())
+ const bytes=new Uint8Array(s.length)
+ for(let i=0;i<s.length;i++)bytes[i]=s.charCodeAt(i)
+ return bytes
+}
+async function unpack(id,expected){
+ const raw=decode(id)
+ const stream=new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate'))
+ const data=new Uint8Array(await new Response(stream).arrayBuffer())
+ if(data.length!==expected)throw Error('Incomplete '+id)
+ return data
+}
+function cached(items,key,get,max){
+ if(items.has(key)){
+  const hit=items.get(key)
+  items.delete(key)
+  items.set(key,hit)
+  return hit
+ }
+ const next=get()
+ items.set(key,next)
+ if(items.size>max)items.delete(items.keys().next().value)
+ return next
+}
+function loadMap(id){
+ return cached(wallCache,id,async()=>{
+  const raw=await unpack('wall-'+id,S)
+  const image=ctx.createImageData(W,H),d=image.data
+  for(let j=0;j<S;j++){
+   const p=raw[j]*4,k=j*4
+   d[k]=palette[p+1]
+   d[k+1]=palette[p+2]
+   d[k+2]=palette[p+3]
+   d[k+3]=255
+  }
+  return image
+ },24)
+}
+function loadGuide(index){
+ const id=Math.floor(index/chunk)
+ return cached(guideCache,id,()=>unpack('ink-'+id,Math.min(chunk,total-id*chunk)*(S>>3)),6)
+}
+// Only the comparison canvas gets an outline. Each bit is one source
+// pixel after area scaling and thresholding. Inspect the four neighbors.
+function drawLine(map,packed,index){
+ const first=(index%chunk)*(S>>3),d=line.data
+ d.set(map.data)
+ for(let y=0;y<H;y++){
+  const at=first+y*64
+  for(let x=0;x<64;x++){
+   const i=at+x,v=packed[i]
+   const l=(v>>1)|(x?packed[i-1]<<7:v&128)
+   const r=(v<<1)|(x<63?packed[i+1]>>7:v&1)
+   let m=((v^l)|(v^r)|(y?(v^packed[i-64]):0)|(y<H-1?(v^packed[i+64]):0))&255
+   const offset=(y*W+8*x)*4
+   while(m){
+    const bit=31-Math.clz32(m),k=offset+(7-bit)*4
+    d[k]=255;d[k+1]=198;d[k+2]=117
+    m^=1<<bit
+   }
+  }
+ }
+ trace.putImageData(line,0,0)
+}
+function preload(i){
+ if(!play)return
+ let last=frames[i],count=0
+ for(let j=i+1;j<Math.min(i+fps*3,total);j++){
+  if(frames[j]!==last){
+   last=frames[j];loadMap(last).catch(fail)
+   if(++count===5)break
+  }
+ }
+ if(view!=='terrain'&&i+chunk<total)loadGuide(i+chunk).catch(fail)
+}
+function inspect(){
+ if(!showGrid||shown<0)return
+ const origin=seedAt(shown),column=slot%4,row=Math.floor(slot/4)
+ const x=origin.x-192+column*128,z=origin.z-128+row*128
+ detail.drawImage(rgb,column*128,row*128,128,128,0,0,128,128)
+ byId('spot').textContent='Map '+String.fromCharCode(65+column)+(row+1)+'   ·   Seed '+origin.seed+'\nX '+x+'   Z '+z
+ parts('.tiles button').forEach((b,i)=>{
+  b.classList.toggle('active',i%12===slot)
+  b.setAttribute('aria-pressed',String(i%12===slot))
+ })
+}
+function paint(i,id,map,packed){
+ if(shownWall!==id){
+  ctx.putImageData(map,0,0)
+  for(const cap of parts('figcaption'))cap.textContent=label(i)
+  shownWall=id
+ }
+ if(packed)drawLine(map,packed,i)
+ shown=i
+ byId('now').textContent=clock(i)
+ if(document.activeElement!==byId('number'))byId('number').value=i+1
+ const seek=byId('seek')
+ seek.value=i
+ seek.style.setProperty('--position',(100*i/Math.max(1,total-1))+'%')
+ seek.setAttribute('aria-valuetext','Frame '+(i+1)+' of '+total)
+ byId('prev').disabled=i===0
+ byId('next').disabled=i===total-1
+ if(showGrid)inspect()
+ document.body.dataset.frame=String(i+1)
+ preload(i)
+}
+function fail(error){
+ pause()
+ byId('failure').hidden=false
+ byId('failure').textContent='Could not load this frame. Open the complete file in a current browser. '+error.message
+}
+async function show(index){
+ const i=Math.max(0,Math.min(total-1,Math.trunc(index))),id=frames[i]
+ const token=++change
+ target=i
+ try{
+  const [map,packed]=await Promise.all([loadMap(id),view==='terrain'?null:loadGuide(i)])
+  if(token!==change)return
+  paint(i,id,map,packed)
+ }catch(e){fail(e)}
+}
+function useView(mode){
+ view=mode;document.body.dataset.view=mode
+ parts('nav button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===mode)))
+ byId('terrain').hidden=mode==='outline'
+ byId('outlined').hidden=mode==='terrain'
+ show(target)
+}
+function grid(state){
+ showGrid=state
+ if(showGrid)pause()
+ byId('tiles').setAttribute('aria-pressed',String(state))
+ for(const layer of parts('.tiles'))layer.hidden=!state
+ byId('inspector').hidden=!state
+ inspect()
+}
+function icons(){
+ byId('startIcon').toggleAttribute('hidden',play)
+ byId('stopIcon').toggleAttribute('hidden',!play)
+ byId('play').setAttribute('aria-label',play?'Pause':'Play')
+}
+function pause(){
+ play=false
+ cancelAnimationFrame(active)
+ icons()
+}
+function tick(t){
+ if(!play)return
+ const i=Math.max(0,Math.floor((t-start)*fps*speed/1000))
+ if(i>=total){show(total-1);pause();return}
+ if(i!==target)show(i)
+ active=requestAnimationFrame(tick)
+}
+function toggle(){
+ byId('status').textContent=''
+ if(play){pause();return}
+ if(showGrid)grid(false)
+ if(poster||target===total-1)show(0)
+ poster=false
+ play=true
+ start=performance.now()-target*1000/(fps*speed)
+ icons();preload(target)
+ active=requestAnimationFrame(tick)
+}
+function go(i){
+ byId('status').textContent=''
+ if(!Number.isFinite(i))return
+ poster=false
+ pause()
+ show(i)
+}
+function saveFile(blob,name){
+ const a=document.createElement('a'),url=URL.createObjectURL(blob)
+ a.href=url;a.download=name;a.click()
+ setTimeout(()=>URL.revokeObjectURL(url),5000)
+}
+function full(){
+ if(!document.fullscreenEnabled)return
+ if(document.fullscreenElement)document.exitFullscreen()
+ else byId('player').requestFullscreen().catch(()=>{})
+}
+byId('fs').hidden=!document.fullscreenEnabled
+byId('play').onclick=toggle
+byId('prev').onclick=()=>go(target-1)
+byId('next').onclick=()=>go(target+1)
+byId('tiles').onclick=()=>grid(!showGrid)
+byId('fs').onclick=full
+byId('seek').oninput=e=>go(+e.target.value)
+byId('number').onfocus=()=>{pause();byId('number').select()}
+byId('number').onchange=e=>{go(+e.target.value-1);e.target.value=target+1}
+byId('number').onkeydown=e=>{if(e.key==='Enter')e.target.blur()}
+byId('number').onblur=e=>{e.target.value=target+1}
+byId('speed').onchange=e=>{speed=+e.target.value;start=performance.now()-target*1000/(fps*speed)}
+byId('save').onclick=()=>{pause();if(shown>=0){const f=shown+1;rgb.toBlob(b=>saveFile(b,'wall-'+f+'.png'))}}
+byId('saveMap').onclick=()=>{if(shown>=0){const name='map-'+(shown+1)+'-'+(slot+1)+'.png';byId('detail').toBlob(b=>saveFile(b,name))}}
+byId('csv').onclick=()=>{
+ const rows=['frame,seed,center_x,center_z']
+ frames.forEach((n,i)=>{const w=film.walls[n];rows.push([i+1,w.seed,w.x,w.z].join(','))})
+ saveFile(new Blob([rows.join('\n')+'\n'],{type:'text/csv'}),'coordinates.csv')
+}
+for(const b of parts('nav button'))b.onclick=()=>useView(b.dataset.view)
+for(const layer of parts('.tiles'))for(let i=0;i<12;i++){
+ const cell=document.createElement('button'),text=document.createElement('span')
+ text.textContent=String.fromCharCode(65+i%4)+(Math.floor(i/4)+1)
+ cell.setAttribute('aria-label','Map '+text.textContent)
+ cell.appendChild(text);cell.onclick=()=>{slot=i;inspect()}
+ layer.appendChild(cell)
+}
+for(const c of parts('figure canvas'))c.onclick=toggle
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()})
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey||e.target.matches('select,input[type=number]'))return
+ if(e.key===' '&&e.target.matches('button')&&e.target!==byId('play'))return
+ const step=e.shiftKey?fps:1
+ switch(e.key.toLowerCase()){
+  case ' ':toggle();break
+  case 'arrowleft':go(target-step);break
+  case 'arrowright':go(target+step);break
+  case 'home':go(0);break
+  case 'end':go(total-1);break
+  case 'g':grid(!showGrid);break
+  case 'f':full();break
+  case '1':useView('terrain');break
+  case '2':useView('outline');break
+  case '3':useView('compare');break
+  default:return
+ }
+ e.preventDefault()
+})
+byId('seek').max=total-1;byId('number').max=total
+byId('total').textContent=' / '+clock(total)
+byId('count').textContent='/ '+total
+byId('meta').textContent='Java '+film.version+'  ·  4 × 3 maps  ·  '+film.walls.length+' locations'
+document.title=byId('title').textContent=JSON.parse(byId('name').textContent)
+byId('status').textContent='Press play to start from the beginning. Use ← and → to step through frames.'
+target=Math.min(total-1,Math.max(0,Number(byId('poster').textContent)-1))
+if(!('DecompressionStream' in window))fail(new Error('DecompressionStream is unavailable.'))
+else useView('compare')
+</script>
+</body>
+</html>
