@@ -64,6 +64,8 @@ public final class TerrainMask {
   static final int NOISE_CELL_XZ = 4;
 
   static final int CHUNK_MODE_MAX_STRIDE = 2;
+  static final int SAMPLE_GROUP = 8;
+  static final int MAX_GROUP_STRIDE = 24;
 
   enum Kind {
     WATER(0, "water"),
@@ -155,7 +157,11 @@ public final class TerrainMask {
     int maxBlockY() { return levelHeight.getMinY() + levelHeight.getHeight(); }
 
     NoiseChunk noiseChunk(int sizeXZ, int minX, int minY, int minZ) {
-      var volume = new DensityVolume(sizeXZ, maxBlockY() - minY, sizeXZ, minX, minY, minZ);
+      return noiseChunk(sizeXZ, sizeXZ, minX, minY, minZ, 1);
+    }
+
+    NoiseChunk noiseChunk(int cols, int rows, int minX, int minY, int minZ, int step) {
+      var volume = new DensityVolume(cols, maxBlockY() - minY, rows, minX, minY, minZ, step, 1, step);
       return new NoiseChunk(random, volume, ContextMap.EMPTY, finalDensity, aquifers, fluidPicker);
     }
 
@@ -227,12 +233,23 @@ public final class TerrainMask {
         }
       });
     } else {
-      parallel(zs.length, threads, j -> {
+      // A strided volume samples just the requested columns. Keep the Y step
+      // at one so overhangs and aquifers get the same checks as a single column.
+      int side = window.stride() <= MAX_GROUP_STRIDE ? SAMPLE_GROUP : 1;
+      int rowsPerTask = Math.clamp(zs.length / threads, 1, side);
+      parallel(Math.ceilDiv(zs.length, rowsPerTask), threads, band -> {
+        int z = band * rowsPerTask;
+        int rows = Math.min(rowsPerTask, zs.length - z);
         NoiseBiomeResolver resolver = wantBiomes ? terrain.biomeResolver() : null;
-        for (int i = 0; i < xs.length; i++)
-          try (NoiseChunk column = terrain.noiseChunk(1, xs[i], minY, zs[j])) {
-            raster.record(terrain, resolver, j * xs.length + i, xs[i], zs[j], column.prepareColumn(0, 0));
+        for (int x = 0; x < xs.length; x += side) {
+          int cols = Math.min(side, xs.length - x);
+          try (NoiseChunk group = terrain.noiseChunk(cols, rows, xs[x], minY, zs[z], side == 1 ? 1 : window.stride())) {
+            for (int i = 0; i < cols; i++)
+              for (int j = 0; j < rows; j++)
+                raster.record(terrain, resolver, (z + j) * xs.length + x + i,
+                    xs[x + i], zs[z + j], group.prepareColumn(i, j));
           }
+        }
       });
     }
     return raster;
@@ -477,6 +494,22 @@ public final class TerrainMask {
     return raster;
   }
 
+  static void checkSampleGroups(Terrain terrain, Window w, int threads) throws Exception {
+    Raster actual = sample(terrain, w, true, true, threads);
+    Raster mask = sample(terrain, w, false, false, 1);
+    Raster expected = new Raster(w, true, true);
+    NoiseBiomeResolver resolver = terrain.biomeResolver();
+    for (int j = 0; j < w.rows(); j++)
+      for (int i = 0; i < w.cols(); i++) {
+        int x = w.sampleX(i), z = w.sampleZ(j);
+        expected.record(terrain, resolver, j * w.cols() + i, x, z, terrain.baseColumn(x, z));
+      }
+    check(Arrays.equals(expected.kind, actual.kind) && Arrays.equals(expected.kind, mask.kind)
+        && Arrays.equals(expected.heights, actual.heights) && Arrays.equals(expected.biomes, actual.biomes),
+        String.format("%s seed %d: stride %d masks, heights and biomes agree with getBaseColumn",
+            w.preset().id, w.seed(), w.stride()));
+  }
+
   static void checkFiles(Window w, Raster expected, int threads) throws Exception {
     Path dir = Files.createTempDirectory("terrainmask");
     Path mask = dir.resolve("m.pgm"), heights = dir.resolve("h.i16");
@@ -544,6 +577,9 @@ public final class TerrainMask {
         checkAgainstBaseColumn(terrain, new Window(seed, preset, coast[0] + 1, coast[1] + 2, 128, 4), threads);
         checkAgainstBaseColumn(terrain, new Window(seed, preset, coast[0], coast[1], 4096, 64), threads);
 
+        // The last group is partial on both axes in a 26 × 13 raster.
+        for (int stride : new int[] {3, 4, 8, 12, 16, MAX_GROUP_STRIDE, 32})
+          checkSampleGroups(terrain, new Window(seed, preset, coast[0] + 1, coast[1] - 1, 26 * stride, stride), threads);
         checkFiles(dense, denseRaster, threads);
 
         int crossDiffs = 0;

@@ -15,6 +15,8 @@ blood test --release --timeout 600
 
 [TerrainMask](src/TerrainMask.java) uses Minecraft's noise generator, density functions, aquifers, and biome source. The self-test compares the sampled columns against the game. The Blood `noise-check` command compares continentalness and temperature with Minecraft at known coordinates.
 
+The sparse sampler asks Minecraft for up to eight rows of eight columns per call. For strides 3 through 24 it uses the horizontal spacing of the requested samples and checks every Y level as before. Beyond 24 it requests one column at a time. At strides 1 and 2 it still reads entire chunks. The self-test checks partial groups against `getBaseColumn` on both the default and Large Biomes presets.
+
 For an NVIDIA machine, build and check the device module first.
 
 ```bash

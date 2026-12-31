@@ -135,3 +135,21 @@ tail -n +2 results/blood/measurements/shoreline-samples.tsv | cut -f1 | sort -u 
 jq --slurpfile ids "$out/seeds.jsonl" 'map(select(.frame.seed as $id | $ids | index($id)))' "$out/all/recognition.json" > "$out/picks.json"
 build/earthfinder recognize "$out/picks.json" --keep 185 --probe 185 --stride 16 --device cuda --threads 2 --out "$out/samples"
 ```
+
+## Grouped Minecraft samples
+
+At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.
+
+| Spacing in blocks | Median speedup | Faster runs out of 12 |
+|---:|---:|---:|
+| 3 | 4.44× | 12 |
+| 4 | 2.13× | 12 |
+| 8 | 1.93× | 12 |
+| 12 | 1.73× | 12 |
+| 16 | 1.58× | 9 |
+| 24 | 1.20× | 12 |
+| 32 | 0.96× | 3 |
+
+[TerrainMask](verify/src/TerrainMask.java) sends up to 64 columns to one Minecraft noise calculation. Wider spacing can make this slower because Minecraft has to cover a larger area. The 32-block runs use individual columns in both builds.
+
+For each seed, I timed the [previous sampler](https://github.com/Grammercy/mcseedfinder/blob/3bd565e783650b87848e3b0077329b2cb7fab948/verify/src/TerrainMask.java) and the grouped sampler in the same Java 25 process with one worker. After two warm-up views, I alternated which implementation went first. Each ratio divides the old wall time by the new wall time for the same view. The timer covers the call to `sample`, excluding JVM startup, file writes and map fitting. The process had a 46% share of one core while another search ran on the laptop. These timings apply to sparse probes. Finished map walls still require full chunk generation.
