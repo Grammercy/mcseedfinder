@@ -57,11 +57,32 @@ priv fn example_patches(source: str) -> Vec<ExamplePatch> needs { std.sys.Fs } f
     views
 }
 
+priv fn new_samples(n: u64) -> PatchSamples {
+    PatchSamples { mean:Vec.filled(n,0.0f64),cross:Vec.filled(n*n,0.0f64),total:0.0 }
+}
+
 @overflow(wrap)
-priv fn measure_patches(b: Basis,views: [ExamplePatch],w: u64) -> PatchSamples {
+priv fn half_patch(w: u64,dx: f32,dz: f32,step: f32,side: u64,perm: [f32],grad: [f32],phase: [f32],mut x: [f64]) {
+    for j in 0u64..x.len() {
+        let u=dx+((j%w).to_f32()-0.5*w.to_f32()+0.5)*step
+        let v=dz+((j/w).to_f32()-0.25*w.to_f32()+0.5)*step
+        let value=0.0f32
+        for oct in 0u64..5 { value+=compact_noise(perm,grad,phase,0,0,side*9+oct,u,v) }
+        x[j]=value.to_f64()
+    }
+}
+
+priv fn grid_offset(c: i64,step: f64) -> f32 {
+    ((round_pixel(c.to_f64()/step+0.5).to_f64()-0.5)*step-c.to_f64()).to_f32()
+}
+
+@overflow(wrap)
+priv fn sample_pairs(b: Basis,views: [ExamplePatch],w: u64,quadratic: bool) -> (PatchSamples,PatchSamples) {
     let n=w*w/2
-    let s=PatchSamples { mean:Vec.filled(n,0.0f64),cross:Vec.filled(n*n,0.0f64),total:0.0 }
+    let positive=new_samples(n)
+    let background=new_samples(if quadratic { n } else { 0u64 })
     let x=Vec.filled(n,0.0f64)
+    let rng=generator(987123)
     for view in views {
         let f=view.frame
         let world=b.world(f.seed)
@@ -69,19 +90,26 @@ priv fn measure_patches(b: Basis,views: [ExamplePatch],w: u64) -> PatchSamples {
         let meta: Vec<f32> = []
         world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut meta)
         for i in 0u64..40 { meta.push(world.offsets[i*3+2]) }
-        let step=f.width.to_f32()/w.to_f32()
+        let spacing=f.width.to_f64()/w.to_f64()
+        let grid=round_pixel(PERIOD/(337.0*spacing))
+        let step=PERIOD/(337.0*grid.to_f64())
         for side in 0u64..2 {
-            for j in 0u64..n {
-                let dx=((j%w).to_f32()-0.5*w.to_f32()+0.5)*step
-                let dz=((j/w).to_f32()-0.25*w.to_f32()+0.5)*step
-                let value=0.0f32
-                for oct in 0u64..5 { value+=compact_noise(perm,world.gradients,meta,0,0,side*9+oct,dx,dz) }
-                x[j]=value.to_f64()
+            half_patch(w,0.0,0.0,spacing.to_f32(),side,perm,world.gradients,meta,mut x)
+            positive.record(x,view.weight)
+            if !quadratic { continue }
+            // Candidate centers lie halfway between tile samples. Learn
+            // the feature both here and at the final, refined center.
+            half_patch(w,grid_offset(f.x,step),grid_offset(f.z,step),step.to_f32(),side,perm,world.gradients,meta,mut x)
+            positive.record(x,view.weight)
+            for _ in 0u64..3 {
+                let dx=(rng.unit()*50000.0-25000.0).to_f32()
+                let dz=(rng.unit()*50000.0-25000.0).to_f32()
+                half_patch(w,dx,dz,step.to_f32(),side,perm,world.gradients,meta,mut x)
+                background.record(x,view.weight)
             }
-            s.record(x,view.weight)
         }
     }
-    s
+    (positive,background)
 }
 
 pub fn train_shorelines(kernels: str,source: str,dest: str) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
@@ -90,7 +118,7 @@ pub fn train_shorelines(kernels: str,source: str,dest: str) needs { std.sys.Fs,s
     let a=zip.Archive.new()
     for w in [12u64,14,16,18] {
         let background=array_doubles(archive_read("$kernels/kernel$w.npz")?,"bg")?
-        let samples=measure_patches(b,views,w)
+        let (samples,_)=sample_pairs(b,views,w,false)
         let v=samples.filter(background)?
         floats_put(mut a,"w$w","${v.len()},",v)?
     }

@@ -343,6 +343,31 @@ pub fn World.phases(w: World, basis: Basis, x: f64, z: f64, width: f32, mut out:
     out.push(width)
 }
 
+// Revisit the retained tile positions. Each cell uses the previous
+// sample in row order (including row breaks) and the cell one row up.
+@inline(always) @overflow(wrap)
+pub fn k_quadratic(i: u64,start: u64,mut out: [f32],cfg: [f32],field: [f32],taps: [f32]) {
+    let n=cfg[0].to_u64()
+    let w=cfg[1].to_u64()
+    let at=cfg[3+i].to_bits().to_u64()
+    let p=(at/n+16-w/4)*(n+32)+at%n+16-w/2
+    let last=0.0f32
+    let sum=0.0f32
+    let score=0.0f32
+    for z in 0u64..w/2 {
+        let row=p+z*(n+32)
+        for x in 0u64..w {
+            let j=4*(z*w+x)
+            let v=field[row+x]
+            let above=if z==0 { 0.0f32 } else { field[row+x-n-32] }
+            score+=v*(taps[j]+taps[j+1]*v+taps[j+2]*last+taps[j+3]*above)
+            sum+=v
+            last=v
+        }
+    }
+    out[i-start]=score+sum*sum*cfg[2]
+}
+
 // Evaluate just the points that supply the cutoff. Keep the order of
 // k_sparse on a dense map, including a short last row or column.
 @inline(always) @overflow(wrap)

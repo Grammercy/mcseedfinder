@@ -1,0 +1,59 @@
+namespace earthfinder;
+
+pub const QUADRATIC: str = "data/quadratic.npz";
+priv const CURVE_SHARE: f32 = 0.65;
+priv const SHORTLIST: u64 = 4;
+
+priv fn quadratic_filters(enabled: bool) -> Vec<Vec<f32>> needs { std.sys.Fs } fails { Problem } {
+    let filters: Vec<Vec<f32>> = []
+    if !enabled { return filters }
+    let a=archive_read(QUADRATIC)?
+    for w in [12u64,14,16,18] {
+        let v=array_floats(a,"w$w")?
+        if v.len()!=2*w*w { fail Problem { message:"Invalid quadratic filter for width $w" } }
+        filters.push(move v)
+    }
+    filters
+}
+
+// Blend the local products with the original filter. Its bias carries a
+// constant penalty which does not affect the order of the candidates.
+priv fn mix_quadratic(form: [f32],linear: [f32],t: Tuning) -> Vec<f32> {
+    let a=1.0/linear.len().to_f32()
+    let s=1.0-CURVE_SHARE
+    let taps=[v*CURVE_SHARE for v in form]
+    for j in 0u64..linear.len() {
+        taps[4*j]+=s*(linear[j]-2.0*t.penalty*t.bias*a)
+        taps[4*j+1]-=s*t.reg*a
+    }
+    taps
+}
+
+priv fn keep_quarter(points: [u64],scores: [f32]) -> Vec<u64> {
+    let count=points.len()
+    if count==0 { return [] }
+    let keep=std.num.max(1u64,(count+SHORTLIST/2)/SHORTLIST)
+    let scratch=[v for v in scores]
+    let cut=kth(mut scratch,count-keep)
+    let chosen: Vec<u64> = Vec.with_capacity(keep)
+    for j in 0u64..count { if scores[j]>=cut { chosen.push(points[j]) } }
+    chosen
+}
+
+priv fn quadratic_peaks(h: Engine,field: Buffer,n: u64,f: Filter,points: [u64]) -> Vec<u64>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let w=f.grid.width
+    let a=2.0/(w*w).to_f32()
+    let t=f.tuning
+    let coef=(1.0-CURVE_SHARE)*(t.reg-t.penalty)*a*a
+    let v: Vec<f32> = Vec.with_capacity(3+points.len())
+    v.push(n.to_f32())
+    v.push(w.to_f32())
+    v.push(coef)
+    for p in points { v.push(std.f32.from_bits(p.to_u32())) }
+    let cfg=h.upload(move v)?
+    defer h.release(cfg)
+    let scores=h.calculate(.Quadratic,points.len(),cfg,field,f.quadratic,Buffer {},Buffer {},Buffer {})?
+    defer h.release(scores)
+    keep_quarter(points,h.download(scores)?)
+}

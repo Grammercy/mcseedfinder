@@ -12,6 +12,7 @@ pub struct BatchOptions {
     pub bonus: f64
     pub rapid: bool
     pub shorelines: bool
+    pub quadratic: bool
     pub explore: bool
     pub resume: bool
 }
@@ -26,6 +27,7 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
     let bonus=0.035f64
     let full=false
     let shorelines=false
+    let quadratic=false
     let resume=false
     let model=SELECTOR
     let i=0u64
@@ -43,6 +45,7 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
             "--model" => { model=next_arg(args,mut i)? },
             "--resume" => { resume=true },
             "--shorelines" => { shorelines=true },
+            "--quadratic" => { shorelines=true; quadratic=true },
             "--thorough" => { full=true },
             "--seed" => fail Problem { message:"Omit hunt to search a single --seed" },
             "--frame" => fail Problem { message:"Choose a mask for hunt or omit hunt to verify a fixed frame" },
@@ -63,7 +66,7 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
     if !single.mask.is_empty() { model="analytic"; bonus=0.0 }
     let rapid=single.mask.is_empty() && !full && (!rest.contains("--columns") || single.columns.len()<=2)
     if shorelines && !rapid {
-        fail Problem { message:"Use --shorelines with the fast Earth search and at most two widths" }
+        fail Problem { message:"The shoreline filters need the fast Earth search with at most two widths" }
     }
     if !rapid { bonus=0.0 }
     let explore=rapid && !rest.contains("--columns") && !rest.contains("--grid")
@@ -75,9 +78,9 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
     if shorelines {
         let supported=false
         for w in single.columns { if shore_width(w) { supported=true } }
-        if !supported { fail Problem { message:"Choose at least one width of 12, 14, 16 or 18 with --shorelines" } }
+        if !supported { fail Problem { message:"For shoreline filtering, include a width of 12, 14, 16 or 18" } }
     }
-    BatchOptions { single,model,start,pool,take,rounds,probe,stride,bonus,rapid,shorelines,explore,resume }
+    BatchOptions { single,model,start,pool,take,rounds,probe,stride,bonus,rapid,shorelines,quadratic,explore,resume }
 }
 
 @derive(std.Json)
@@ -137,12 +140,13 @@ pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails
     let model=if b.model=="analytic" { "analytic" } else { digest(b.model)? }
     let filters=if b.rapid { digest(FILTERS)? } else { "" }
     if b.shorelines { filters.push("+${digest(SHORELINES)?}") }
+    if b.quadratic { filters.push("+${digest(QUADRATIC)?}") }
     let visible=if b.single.mask.is_empty() { digest("data/visible.png")? } else { "" }
     // For a calibrated search the display limit only affects the leaderboard.
     // The full search also uses it to discard candidates before checkpointing.
     let retained=if b.rapid { 0u64 } else { b.single.limit }
     let selection=std.text.to_hex([v for v in std.crypto.sha256(schedule)])
-    std.json.encode(RunConfig { format:if b.shorelines { 4u64 } else if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
+    std.json.encode(RunConfig { format:if b.quadratic { 5u64 } else if b.shorelines { 4u64 } else if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
         start:b.start,pool:b.pool,take:b.take,bonus:b.bonus,rapid:b.rapid,fraction:b.single.fraction,beam:b.single.beam })
 }
 

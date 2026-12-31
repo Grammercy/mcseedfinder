@@ -1,0 +1,119 @@
+namespace earthfinder;
+
+test "the second filter keeps ties in tile order and handles very short lists" {
+    assert keep_quarter([],[]).is_empty()
+    assert keep_quarter([30u64],[0.25f32]).eq([30u64])
+    assert keep_quarter([8u64,9,10],[0.0f32,0.5,0.5]).eq([9u64,10])
+    assert keep_quarter([1u64,2,3,4,5,6,7,8],[1.0f32,7.0,4.0,5.0,10.0,3.0,7.0,0.0]).eq([2u64,5,7])
+}
+
+test "the quadratic option preserves the job order and isolates checkpoints" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let dir=scratch("build/curves")?
+        defer discard(dir)
+        let b=batch_options(["--out",dir.clone(),"--quadratic","--pool","64","--take","4"])?
+        assert b.shorelines && b.quadratic && b.rapid
+        let t=Target.earth()?
+        let schedule=std.json.encode(jobs(t,b)?)
+        let _=checkpoint_dir(b,schedule)?
+        b.resume=true
+        let _=checkpoint_dir(b,schedule)?
+        b.quadratic=false
+        assert schedule==std.json.encode(jobs(t,b)?)
+        assert (try checkpoint_dir(b,schedule)).is_err()
+        b.single.out="$dir/linear"
+        let _=checkpoint_dir(b,schedule)?
+        b.quadratic=true
+        assert (try checkpoint_dir(b,schedule)).is_err()
+        assert (try batch_options(["--quadratic","--thorough"])).is_err()
+        assert (try batch_options(["--quadratic","--columns","8","20"])).is_err()
+        assert (try batch_options(["--quadratic","data/heart.png"])).is_err()
+    }
+}
+
+test "the product fit preserves squares and adjacent pairs under independent noise" {
+    let n=8u64
+    let matrix=Vec.filled(n+n*n,0.0f32)
+    let cov=Vec.filled(n*n,0.0f64)
+    for i in 0u64..n { cov[i*n+i]=1.0 }
+    assert (try local_products(matrix,4,Vec.filled(n,0.0f64),cov)).is_err()
+    matrix[0]=1.0
+    matrix[n+2*n+2]=0.2
+    matrix[n+3*n+2]=0.5
+    matrix[n+2*n+3]=0.5
+    matrix[n+5*n+1]= -0.25
+    matrix[n+n+5]= -0.25
+    matrix[n+7*n]=8.0
+    matrix[n+7]=8.0
+    let v=local_products(matrix,4,Vec.filled(n,0.0f64),cov)?
+    for i in 0u64..v.len() {
+        let expected=if i==0 || i==14 { 1.0f32 } else if i==9 { 0.2f32 } else if i==23 { -0.5f32 } else { 0.0f32 }
+        assert (v[i]-expected).abs()<0.000001
+    }
+}
+
+// Compare packed coefficients and sparse reads against a direct evaluation
+// of all the terms, including the constant discarded by the fast path.
+priv fn check_products(h: Engine,w: u64,form: [f32]) needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let n=41u64
+    let m=w*w/2
+    let pitch=n+32
+    let src=[((j*517+91)%277).to_f32()/512.0-0.25 for j in 0u64..pitch*pitch]
+    let linear=[((j*37+11)%43).to_f32()/4096.0-0.005 for j in 0u64..m]
+    let t=Tuning { reg:0.55,penalty:0.64,bias:0.08 }
+    let cells: Vec<u64> = [0u64,n-1,n,n*n-n,n*n-1]
+    for i in 0u64..516 { cells.push((i*671+55)%(n*n)) }
+    let a=1.0/m.to_f32()
+    let s=1.0-CURVE_SHARE
+    let cfg: Vec<f32> = [n.to_f32(),w.to_f32(),s*(t.reg-t.penalty)*a*a]
+    for p in cells { cfg.push(std.f32.from_bits(p.to_u32())) }
+    let conf=h.upload(move cfg)?
+    defer h.release(conf)
+    let field=h.upload(src.clone())?
+    defer h.release(field)
+    let table=h.upload(mix_quadratic(form,linear,t))?
+    defer h.release(table)
+    let out=h.calculate(.Quadratic,cells.len(),conf,field,table,Buffer {},Buffer {},Buffer {})?
+    defer h.release(out)
+    let actual=h.download(out)?
+    let patch=Vec.filled(m,0.0f32)
+    for i in 0u64..cells.len() {
+        let p=cells[i]
+        let origin=(p/n+16-w/4)*pitch+(p%n+16-w/2)
+        let dot=0.0f32
+        let sum=0.0f32
+        let sq=0.0f32
+        let score=0.0f32
+        for j in 0u64..m {
+            let v=src[origin+(j/w)*pitch+j%w]
+            patch[j]=v
+            dot+=v*linear[j]
+            sum+=v
+            sq+=v*v
+            score+=v*form[4*j]+v*v*form[4*j+1]
+            if j>0 { score+=v*patch[j-1]*form[4*j+2] }
+            if j>=w { score+=v*patch[j-w]*form[4*j+3] }
+        }
+        let mean=sum*a
+        let old=dot-t.reg*(sq*a-mean*mean)-t.penalty*(mean+t.bias)*(mean+t.bias)
+        let expected=CURVE_SHARE*score+s*(old+t.penalty*t.bias*t.bias)
+        assert (actual[i]-expected).abs()<0.000002
+    }
+}
+
+priv fn verify_products(device: str) needs { CudaApi,std.sys.Fs,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
+    let h=engine(device,2)?
+    defer h.close()
+    assert quadratic_filters(false)?.is_empty()
+    let curves=quadratic_filters(true)?
+    for w in [12u64,14,16,18] { check_products(h,w,curves[w/2-6])? }
+}
+
+test "the quadratic kernel matches direct scoring at the margins and across partial blocks" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        provide { std.Unsafe } { provide { CudaApi } {
+            verify_products("cpu")?
+            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_products("cuda")? }
+        } }
+    }
+}

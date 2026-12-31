@@ -39,7 +39,7 @@ pub fn package_files() -> Vec<str> needs { std.sys.Fs } fails { Problem } {
         "verify/bootstrap.sh","verify/run.sh","verify/log4j2.xml","verify/README.md",
         "verify/src/TerrainMask.java","verify/src/SurfaceSurvey.java",
         "data/earth.png","data/heart.png","data/ring.png","data/visible.png",REFERENCE_MASK,
-        "data/ne_110m_land.zip","data/selector.npz","data/filters.npz","data/shorelines.npz"
+        "data/ne_110m_land.zip","data/selector.npz","data/filters.npz","data/shorelines.npz","data/quadratic.npz"
     ]
     let sources=std.sys.Fs.list("src") catch { _ => fail Problem { message:"Cannot read the Blood source directory" } }
     for seed in ["8316642498411","20618520708832","29231098129361"] {
@@ -77,7 +77,7 @@ pub fn pack(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
 test "the source distribution includes the GPU, viewer and model without machine-local artifacts" {
     provide { std.sys.Host } {
         let files=package_files()?
-        for name in ["src/ptx.blood","src/device_graph.blood","src/viewport.blood","src/atlas.blood","data/selector.npz","data/shorelines.npz","verify/src/SurfaceSurvey.java","package.lock"] {
+        for name in ["src/ptx.blood","src/device_graph.blood","src/viewport.blood","src/atlas.blood","data/selector.npz","data/shorelines.npz","data/quadratic.npz","verify/src/SurfaceSurvey.java","package.lock"] {
             let present=false
             for path in files { if path==name { present=true } }
             assert present

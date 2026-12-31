@@ -100,6 +100,23 @@ cmp data/shorelines.npz run/shorelines.npz
 
 The [Java comparison](BENCHMARKS.md#how-much-does-the-shoreline-filter-change) measures how much this helped and where it cost open water.
 
+## Compare neighboring noise samples
+
+`hunt --quadratic` starts with the same seed schedule and the same four filters as `--shorelines`. The first pass keeps about four times as many patches from each tile. A [second pass](src/quadratic.blood) ranks these patches and sends the top quarter, including ties, to the coordinate join. Both passes run on CPU or CUDA. Other widths use the regular search.
+
+The extra score depends on how nearby values vary together. For each cell, the [kernel](src/field.blood) reads four coefficients. They weight the sample, its square, its product with the previous sample in row order, and its product with the sample one row above. The previous sample at a row break is the last value in the preceding row. The score gives 65% weight to these terms and 35% to the original correlation, mean and variance terms.
+
+The [fitter](src/quadratic_fit.blood) uses the same ranked views as the shoreline filter. It samples both the final location and the nearest grid center. It also takes three background patches per side at random offsets within 25,000 blocks of the view on each axis. The random stream starts at seed 987123 for each width.
+
+The fitter estimates a Gaussian density for each group and uses zero as the background mean. It mixes 85% of the positive covariance with 15% of the background covariance, then adds 0.001 to the diagonals of that mixture and the background matrix. The log density ratio contains a product for every pair of cells. To fit the shorter formula above, the fitter projects the dense matrix onto the three products per cell using the background covariance. It then adjusts the linear coefficients to preserve the gradient at 85% of the mean positive patch. The [four filters](data/quadratic.npz) store four numbers per cell and take 7,550 bytes in total.
+
+To reproduce that file with the training data extracted above, run
+
+```bash
+build/earthfinder calibrate --quadratic run/training/views.json --out run/quadratic.npz
+cmp data/quadratic.npz run/quadratic.npz
+```
+
 ## Compare coastlines
 
 During the inverse search the solver samples pairs of points a short distance apart. Let `t` be the change in land probability between the two target points, and `p` the same change in the candidate. Each pair contributes `2tp − 0.68p²` before normalization. The first term rewards a coast facing the right way. The second charges for a coast where the target has open water. The [filter](src/edge_loss.blood) combines the linear terms once. The [device code](src/field.blood) measures the remaining squared differences as it scores each candidate.

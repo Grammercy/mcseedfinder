@@ -136,6 +136,24 @@ jq --slurpfile ids "$out/seeds.jsonl" 'map(select(.frame.seed as $id | $ids | in
 build/earthfinder recognize "$out/picks.json" --keep 185 --probe 185 --stride 16 --device cuda --threads 2 --out "$out/samples"
 ```
 
+## What changes with the quadratic filter?
+
+On 1,024 seeds the [quadratic filter](METHOD.md#compare-neighboring-noise-samples) changed 399 proposals. The other 625 seeds produced exactly the same coordinates and width. The comparison uses the same seed list as the shoreline experiment above.
+
+In the preview, the finder estimated a gain of 0.16 percentage points in land overlap and 0.20 points in outline score across all 1,024 seeds. For an independent terrain check, Minecraft Java 26.4.1 sampled both proposals for each of the 399 seeds, for a total of 3,811,872 columns. The [paired results](results/blood/measurements/quadratic.tsv) include each proposed rectangle and the rectangle chosen after sampling.
+
+| Score | Shorelines, 399 seeds | Quadratic, 399 seeds | Change across all 1,024 |
+| --- | ---: | ---: | ---: |
+| Land overlap | 45.13% | 45.24% | +0.04 ± 0.16 |
+| Outline | 25.72 | 26.02 | +0.12 ± 0.15 |
+| Open water | 76.69 | 76.90 | +0.08 ± 0.33 |
+| Continent balance | 22.57 | 22.95 | +0.15 ± 0.20 |
+| Overall rank | 35.71 | 35.93 | +0.09 ± 0.19 |
+
+Land overlap is a percentage. The other scores run from 0 to 100. A positive change favours the quadratic filter. The last column counts each identical proposal as a difference of zero. The margin is 1.96 times the standard error of the paired differences. All five intervals include zero. There is too little evidence here to make this filter the default.
+
+To repeat this comparison, use the two command blocks in the [shoreline experiment](#how-much-does-the-shoreline-filter-change). Run the hunt once with `--shorelines` and once with `--quadratic`, using separate output directories. In the sample commands, replace `shoreline-samples.tsv` with `quadratic.tsv` and both occurrences of `185` with `399`.
+
 ## Grouped Minecraft samples
 
 At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.

@@ -133,12 +133,13 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 - To check a particular sampled seed, replace `--verify 1` with `--pick SEED`. Repeat `--pick` for multiple seeds.
 - To cover more signatures, use `--rounds N` with a new output directory. Each round takes a separate pool of signatures. Set `--start` to choose the first index.
 - For clearer continent outlines, try `build/earthfinder hunt --shorelines --pool 4096 --take 12 --out run/coast`. You can also use `--shorelines` with `adapt`. This option applies to the fast Earth search at widths 12, 14, 16 and 18. [See the trade-off in open water](BENCHMARKS.md#how-much-does-the-shoreline-filter-change).
+- To [score neighboring cells together](METHOD.md#compare-neighboring-noise-samples), use `--quadratic` in place of `--shorelines` in `hunt` or `adapt`. This adds a second pass at the same four widths. Use a fresh output directory when switching filters.
 - To drop the polar preference, set `--ice 0`. Custom masks use the analytic selector. Pass `--thorough` for the full set of search stages.
 - To combine Earth runs, use `build/earthfinder screen run/batch run/other --out run/mixed --probe 12`. The shortlist balances overall overlap, continent coverage, and separate ice objectives.
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default and format 4 with `--shorelines`. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
 
 ## Try a different outline on the same locations
 

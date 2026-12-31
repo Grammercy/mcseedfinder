@@ -1,7 +1,7 @@
 namespace earthfinder;
 
 @derive(Copy,Eq)
-pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch }
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic }
 pub fn Kernel.stride(k: Kernel) -> u64 {
     if k==.Expand || k==.Gather { 4 } else { 1 }
 }
@@ -81,6 +81,7 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Tile => { for i in base..stop { k_tile(i,base,mut dst,a,b,c) } },
             .Score => score_strip(base,mut dst,a,b,c),
             .Patch => { for i in base..stop { k_patch(i,base,mut dst,a,b,c) } },
+            .Quadratic => { for i in base..stop { k_quadratic(i,base,mut dst,a,b,c) } },
             .Probe => { for i in base..stop { k_probe(i,base,mut dst,a,b,c) } },
             .Mark => {
                 for i in base..stop {

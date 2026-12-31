@@ -1,0 +1,118 @@
+namespace earthfinder;
+
+priv fn center_samples(mut s: PatchSamples) {
+    let n=s.mean.len()
+    for i in 0u64..n { s.mean[i]/=s.total }
+    for i in 0u64..n {
+        for j in 0u64..=i {
+            let v=s.cross[i*n+j]/s.total-s.mean[i]*s.mean[j]
+            s.cross[i*n+j]=v
+            s.cross[j*n+i]=v
+        }
+    }
+}
+
+// The log ratio of two Gaussian densities, up to a constant. Center the
+// background at zero, the expected value of the noise across a full tile.
+priv fn log_ratio(matches: PatchSamples,bg: PatchSamples) -> Vec<f32> fails { Problem } {
+    let n=matches.mean.len()
+    let pos=[0.85*matches.cross[j]+0.15*bg.cross[j] for j in 0u64..n*n]
+    let neg=bg.cross.clone()
+    for i in 0u64..n {
+        pos[i*n+i]+=0.001
+        neg[i*n+i]+=0.001
+    }
+    cholesky(mut pos,n)?
+    cholesky(mut neg,n)?
+    let a=inverse_factor(pos,n)
+    let b=inverse_factor(neg,n)
+    let linear=matvec(a,matches.mean)
+    let coeff=[v.to_f32() for v in linear]
+    for j in 0u64..n*n { coeff.push((0.5*(b[j]-a[j])).to_f32()) }
+    coeff
+}
+
+@derive(Copy)
+priv struct ProductTerm { i: u64,j: u64 }
+
+// Project the dense quadratic onto x[i]^2, x[i]x[i-1] and x[i]x[i-w].
+// For centered Gaussian variables, Cov(x[a]x[b], x[i]x[j]) equals
+// K[a,i]K[b,j] + K[a,j]K[b,i]. This fits three products per cell.
+@overflow(wrap)
+priv fn local_products(matrix: [f32],w: u64,mu: [f64],cov: [f64]) -> Vec<f32> fails { Problem } {
+    let n=w*w/2
+    let terms: Vec<ProductTerm> = []
+    for i in 0u64..n {
+        if i>=w { terms.push(ProductTerm { i,j:i-w }) }
+        if i>0 { terms.push(ProductTerm { i,j:i-1 }) }
+        terms.push(ProductTerm { i,j:i })
+    }
+    let product=Vec.filled(n*n,0.0f64)
+    for i in 0u64..n {
+        for k in 0u64..n {
+            let v=cov[i*n+k]
+            for j in 0u64..n { product[i*n+j]+=v*matrix[n+k*n+j].to_f64() }
+        }
+    }
+    let m=terms.len()
+    let gram=Vec.filled(m*m,0.0f64)
+    let rhs=Vec.filled(m,0.0f64)
+    for j in 0u64..m {
+        let a=terms[j].i*n
+        let b=terms[j].j*n
+        let v=0.0f64
+        for k in 0u64..n { v+=product[a+k]*cov[b+k] }
+        rhs[j]=2.0*v
+        for i in 0u64..=j {
+            let r=terms[i]
+            gram[j*m+i]=cov[a+r.i]*cov[b+r.j]+cov[a+r.j]*cov[b+r.i]
+        }
+        gram[j*m+j]+=0.0000001
+    }
+    let coeff=solve_spd(move gram,move rhs)?
+    let approx=Vec.filled(n*n,0.0f32)
+    for k in 0u64..m {
+        let r=terms[k]
+        let v=0.5*coeff[k].to_f32()
+        approx[r.i*n+r.j]+=v
+        approx[r.j*n+r.i]+=v
+    }
+    // Preserve the gradient near the mean of a positive patch. Normalize
+    // by the original linear term so the two ranking scales stay comparable.
+    let total=0.0f32
+    for j in 0u64..n { total+=matrix[j].abs() }
+    if total<=0.0 || !total.is_finite() { fail Problem { message:"No variation in the selected patches" } }
+    let scale=1.0/total
+    let taps=Vec.filled(4*n,0.0f32)
+    for i in 0u64..n {
+        let bias=matrix[i].to_f64()
+        for j in 0u64..n {
+            let k=i*n+j
+            bias+=1.7*(matrix[n+k]-approx[k]).to_f64()*mu[j]
+        }
+        let diag=i*n+i
+        taps[4*i]=bias.to_f32()*scale
+        taps[4*i+1]=approx[diag]*scale
+        if i>0 { taps[4*i+2]=2.0*approx[diag-1]*scale }
+        if i>=w { taps[4*i+3]=2.0*approx[diag-w]*scale }
+    }
+    taps
+}
+
+pub fn train_quadratic(source: str,dest: str) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    let views=example_patches(source)?
+    let b=noise_basis()
+    let a=zip.Archive.new()
+    for w in [12u64,14,16,18] {
+        let (matches,bg)=sample_pairs(b,views,w,true)
+        center_samples(mut matches)
+        center_samples(mut bg)
+        let matrix=log_ratio(matches,bg)?
+        let n=matches.mean.len()
+        for i in 0u64..n { bg.cross[i*n+i]+=0.00025 }
+        let v=local_products(matrix,w,matches.mean,bg.cross)?
+        floats_put(mut a,"w$w","${v.len()},",v)?
+    }
+    write_file(dest,a.to_bytes())?
+    say("Trained four quadratic filters from ${views.len()} views and saved them to $dest")
+}

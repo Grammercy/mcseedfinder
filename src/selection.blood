@@ -10,7 +10,13 @@ pub struct Tuning {
     pub reg: f32 = 0.43, pub penalty: f32 = 0.50, pub bias: f32 = 0.105
     pub threshold: f32 = 0.0, pub sigma: f32 = 0.0, pub stride: u64 = 7
 }
-pub struct Filter { pub grid: Grid, pub inverse: Buffer, pub contrast: Buffer, pub tuning: Tuning = Tuning {} }
+pub struct Filter {
+    pub grid: Grid
+    pub inverse: Buffer
+    pub contrast: Buffer
+    pub quadratic: Buffer = Buffer {}
+    pub tuning: Tuning = Tuning {}
+}
 pub fn prepare_filter(h: Engine,t: Target,g: Grid) -> Filter needs { CudaApi } fails { Problem } {
     if !g.valid() { fail Problem { message: "Use grid subdivisions 5–24 and even filter widths 8–32" } }
     let inverse=h.upload(whiten(t,g)?)?
@@ -21,6 +27,7 @@ pub fn prepare_filter(h: Engine,t: Target,g: Grid) -> Filter needs { CudaApi } f
 pub fn Filter.close(f: Filter,h: Engine) needs { CudaApi } {
     h.release(f.inverse)
     h.release(f.contrast)
+    h.release(f.quadratic)
 }
 
 // Three-way partitioning makes constant and repeated samples a single-pass case.
@@ -227,9 +234,13 @@ pub struct Patches { pub index: Index, pub data: Buffer }
 pub fn patches(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,fraction: f64) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let g=f.grid
     let n=if side==0 { 337*g.m } else { 331*g.m }
-    let bits=score_mask(h,field,n,f,fraction)?
+    let curved=f.quadratic.length>0
+    let budget=if curved { fraction*SHORTLIST.to_f64() } else { fraction }
+    let bits=score_mask(h,field,n,f,budget)?
     defer h.release(bits)
-    let index=groups(select_peaks(h,bits,n,fraction)?,n,g.m)
+    let points=select_peaks(h,bits,n,budget)?
+    if curved { points=quadratic_peaks(h,field,n,f,points)? }
+    let index=groups(points,n,g.m)
     gather_at(h,model,field,side,f,move index)?
 }
 pub fn gather_at(h: Engine,model: Model,field: Buffer,side: u64,f: Filter,move index: Index) -> Patches needs { CudaApi,std.tasks.Tasks } fails { Problem } {

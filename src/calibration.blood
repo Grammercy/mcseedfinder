@@ -67,12 +67,16 @@ pub fn calibrated(t: Target,w: u64,src: zip.Archive,mode: u64) -> Calibration fa
 // Package the class statistics as small, preconditioned filters. A normal
 // hunt does not load training observations or solve a dense matrix per seed.
 pub fn pack_filters(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()==4 && args[0]=="--quadratic" && args[2]=="--out" {
+        train_quadratic(args[1],args[3])?
+        return
+    }
     if args.len()==5 && args[1]=="--shorelines" && args[3]=="--out" {
         train_shorelines(args[0],args[2],args[4])?
         return
     }
     if args.len()!=3 || args[1]!="--out" {
-        fail Problem { message:"Use calibrate KERNEL_DIR [--shorelines recognition.json] --out FILTERS.npz" }
+        fail Problem { message:"Use calibrate KERNEL_DIR [--shorelines recognition.json] --out FILTERS.npz or calibrate --quadratic recognition.json --out FILTERS.npz" }
     }
     let t=Target.earth()?
     let packed=zip.Archive.new()

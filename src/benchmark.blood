@@ -84,7 +84,7 @@ pub fn benchmark(args: [str]) needs { CudaApi,std.tasks.Tasks,std.sys.Clock,std.
         if o.columns.len()>2 { fail Problem { message:"The fast benchmark accepts one or two widths" } }
         if !rest.contains("--beam") { o.beam=255 }
         if !rest.contains("--fraction") { o.fraction=0.00056 }
-        let r=rapid(h,t,false)?
+        let r=rapid(h,t,false,false)?
         defer r.close(h)
         if stages { split_costs(r,h,o,t,count)?; return }
         setup=elapsed(before,std.sys.Clock.now())
