@@ -36,6 +36,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 |---|---|---|---|---|
 | [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
 | [6302142093029](results/improved/6302142093029/maps/window.png) | An open Atlantic and a rocky tip on South America. Australia is missing. | `/tp @s 6170123 67 -4462470` | [11 × 6](results/improved/6302142093029/client/wall.png) | [Download](results/improved/6302142093029/maps/Map-wall.zip) |
+| [97620863762783](results/improved/97620863762783/maps/window.png) | A narrow Central America and a wide Atlantic. Australia is missing. | `/tp @s -24895612 69 -6319979` | [15 × 8](results/improved/97620863762783/client/wall.png) | [Download](results/improved/97620863762783/maps/Map-wall.zip) |
 | [83324470323946](results/improved/83324470323946/maps/stitched.png) | A wide Atlantic, a sandy tip on Africa and a chain of islands east of Asia. | `/tp @s 28605685 64 15603630` | [12 × 6](results/improved/83324470323946/client/wall.png) | [Download](results/improved/83324470323946/maps/Map-wall.zip) |
 | [99394500587942](results/improved/99394500587942/maps/window.png) | South America tapers to a rocky bridge to Antarctica. The Atlantic is wide. | `/tp @s -4776020 67 -24458107` | [14 × 8](results/improved/99394500587942/client/wall.png) | [Download](results/improved/99394500587942/maps/Map-wall.zip) |
 | [47688042966737](results/improved/47688042966737/maps/window.png) | A channel separates Europe from Africa. The southern ocean is open and Australia is missing. | `/tp @s -21523828 78 -28089371` | [10 × 5](results/improved/47688042966737/client/wall.png) | [Download](results/improved/47688042966737/maps/Map-wall.zip) |
@@ -76,6 +77,7 @@ For another wall, replace the seed and the two sets of coordinates in those comm
 |---|---|---|
 | 29231098129361 | `15832384 -16095552 1536` | `15832354 -16095545 1204` |
 | 6302142093029 | `6170048 -4462528 1536` | `6170097 -4462495 1232` |
+| 97620863762783 | `-24895680 -6319936 2048` | `-24895624 -6319889 1776` |
 | 83324470323946 | `28605632 15603520 1536` | `28605632 15603520 1536` |
 | 99394500587942 | `-4776000 -24458048 2048` | `-4776026 -24458010 1700` |
 | 47688042966737 | `-21523776 -28089344 1280` | `-21523797 -28089318 1176` |
