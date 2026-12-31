@@ -36,6 +36,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 |---|---|---|---|---|
 | [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
 | [6302142093029](results/improved/6302142093029/maps/window.png) | An open Atlantic and a rocky tip on South America. Australia is missing. | `/tp @s 6170123 67 -4462470` | [11 × 6](results/improved/6302142093029/client/wall.png) | [Download](results/improved/6302142093029/maps/Map-wall.zip) |
+| [7200836015157](results/improved/7200836015157/maps/window.png) | A pointed South America and a sandy Greenland. Australia is missing. | `/tp @s 7282505 68 1396857` | [12 × 6](results/improved/7200836015157/client/wall.png) | [Download](results/improved/7200836015157/maps/Map-wall.zip) |
 | [68217542282885](results/improved/68217542282885/maps/window.png) | A channel between the Americas, a wide Atlantic and a rocky Australia | `/tp @s -16343111 139 -8906418` | [12 × 6](results/improved/68217542282885/client/wall.png) | [Download](results/improved/68217542282885/maps/Map-wall.zip) |
 | [29231098129361](results/improved/29231098129361/maps/window.png) | A narrow Central America and a wide Atlantic. Australia is missing. | `/tp @s 15832385 71 -16095735` | [10 × 6](results/improved/29231098129361/client/wall.png) | [Download](results/improved/29231098129361/maps/Map-wall.zip) |
 | [410357471375](results/improved/410357471375/maps/window.png) | Highest measured overlap. The Atlantic narrows to a strait, and Australia is missing. | `/tp @s -8524967 75 78037` | [10 × 5](results/improved/410357471375/client/wall.png) | [Download](results/improved/410357471375/maps/Map-wall.zip) |
@@ -71,6 +72,7 @@ For another wall, replace the seed and the two sets of coordinates in those comm
 |---|---|---|
 | 29231098129361 | `15832384 -16095552 1536` | `15832354 -16095545 1204` |
 | 6302142093029 | `6170048 -4462528 1536` | `6170097 -4462495 1232` |
+| 7200836015157 | `7282496 1396928 1536` | `7282494 1396894 1312` |
 | 68217542282885 | `-16343232 -8906432 1536` | `-16343231 -8906369 1284` |
 | 410357471375 | `-8525120 78144 1536` | `-8525078 78091 1156` |
 | 3386486978868 | `22814400 27028672 1536` | `22814360 27028628 1200` |
