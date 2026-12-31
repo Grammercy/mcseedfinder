@@ -1,0 +1,87 @@
+namespace earthfinder;
+
+pub struct PanelClimate { pub world: World,pub perm: Vec<f32> }
+pub fn panel_climate(b: Basis,seed: i64) -> PanelClimate {
+    let world=b.world(seed)
+    let perm=[p.to_f32() for p in world.permutation]
+    PanelClimate { world,perm }
+}
+pub fn PanelClimate.region(c: PanelClimate,b: Basis,f: Frame) -> Vec<f32> {
+    let offsets: Vec<f32> = Vec.with_capacity(161)
+    c.world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut offsets)
+    for i in 0u64..40 { offsets.push(c.world.offsets[3*i+2]) }
+    offsets
+}
+@inline(always) @overflow(wrap)
+pub fn PanelClimate.air(c: PanelClimate,s: [f32],x: f32,z: f32) -> f32 {
+    let g=c.world.gradients[0..c.world.gradients.len()]
+    compact_noise(c.perm,g,s,0,0,34,x,z)+compact_noise(c.perm,g,s,0,0,36,x,z)+
+        compact_noise(c.perm,g,s,0,0,37,x,z)+compact_noise(c.perm,g,s,0,0,39,x,z)
+}
+pub fn PanelClimate.range(c: PanelClimate,b: Basis,f: Frame) -> (f32,f32) {
+    let phase=c.region(b,f)
+    let lo=2.0f32
+    let hi= -2.0f32
+    for j in -1i64..=1i64 {
+        for k in -1i64..=1i64 {
+            let t=c.air(phase,224.0f32*k.to_f32(),160.0f32*j.to_f32())
+            lo=lo.min(t)
+            hi=hi.max(t)
+        }
+    }
+    (lo,hi)
+}
+
+pub fn panel_bounds(x: i64,z: i64) -> bool {
+    (x%128==64 || x%128== -64) && z%128==0 && x>= -BORDER+256 && x<=BORDER-256 && z>= -BORDER+192 && z<=BORDER-192
+}
+
+// The terrain kernel samples 2:1 regions. A 768 × 384 probe with its
+// outer 128 blocks on each side dropped covers a full 4 by 3 wall.
+// This trims only the model's halo. The verifier always keeps 12 maps.
+pub fn panel_probe(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=2 { fail Problem { message:"Use film-probe CENTERS.tsv OUT.gray" } }
+    let frames: Vec<Frame> = []
+    for line in std.text.lines(read_text(args[0])?.trim()) {
+        let cols=std.text.split_whitespace(line)
+        if cols.is_empty() { continue }
+        if cols.len()!=3 { fail Problem { message:"Use one seed, X and Z per line" } }
+        let seed=arg_i64(cols[0])?
+        let x=arg_i64(cols[1])?
+        let z=arg_i64(cols[2])?
+        let f=Frame { seed,x,z,width:768 }
+        if !f.valid() || !panel_bounds(x,z) { fail Problem { message:"Invalid map center in $line" } }
+        frames.push(f)
+    }
+    if frames.is_empty() || frames.len()>65536 { fail Problem { message:"Supply 1 through 65,536 walls" } }
+    let h=engine("cuda",2)?
+    defer h.close()
+    let b=noise_basis()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let start=std.sys.Clock.now()
+    let out: Vec<u8> = Vec.with_capacity(frames.len()*3072)
+    let climate=panel_climate(b,frames[0].seed)
+    let air: Vec<u8> = Vec.with_capacity(frames.len()*8)
+    for f in frames {
+        if climate.world.seed!=f.seed { climate=panel_climate(b,f.seed) }
+        let (lo,hi)=climate.range(b,f)
+        air.push_u32_le(lo.to_bits())
+        air.push_u32_le(hi.to_bits())
+    }
+    write_file("${args[1]}.temperature",air)?
+    let k=0u64
+    while k<frames.len() {
+        let end=std.num.min(k+128,frames.len())
+        let data=sea_levels(h,b,table,frames[k..end],96)?
+        for j in 0u64..(end-k) {
+            for z in 0u64..48 {
+                let at=4608*j+z*96+16
+                for x in 0u64..64 { out.push(if data[at+x]>=0.5 { 255u8 } else { 0u8 }) }
+            }
+        }
+        k=end
+    }
+    write_file(args[1],out)?
+    say("$k coast estimates at 64 × 48 in ${(std.sys.Clock.now()-start)/1000000} ms")
+}

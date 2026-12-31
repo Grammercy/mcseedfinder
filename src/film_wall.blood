@@ -1,0 +1,86 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct WallOrigin { pub seed: str,pub x: i64,pub z: i64 }
+
+pub struct FilmWall { pub origin: WallOrigin,pub colors: Vec<u8> }
+
+pub fn wall_origin(seed: str,x: i64,z: i64) -> WallOrigin fails { Problem } {
+    let n=arg_i64(seed)?
+    if !panel_bounds(x,z) { fail Problem { message:"A film wall must be centered at X = 128k + 64 and Z = 128j inside the border" } }
+    WallOrigin { seed:"$n",x,z }
+}
+
+pub fn film_positions(origin: WallOrigin,text: str) -> Vec<u64> fails { Problem } {
+    let grid=MapGrid { west:origin.x-256,north:origin.z-192,columns:4,rows:3 }
+    let indices=Vec.filled(12,0u64)
+    let present: Set<u64> = Set.new()
+    let ids: Set<u64> = Set.new()
+    for line in std.text.lines(text.trim()) {
+        let parts=std.text.split_whitespace(line)
+        if parts.len()!=3 { fail Problem { message:"Expected map ID, center X and center Z" } }
+        let t=Tile { id:arg_u64(parts[0])?,x:arg_i64(parts[1])?,z:arg_i64(parts[2])? }
+        if t.x< -BORDER || t.x>BORDER || t.z< -BORDER || t.z>BORDER { fail Problem { message:"Map outside the world border" } }
+        let pos=check_tile(grid,t)?
+        if !present.insert(pos) || !ids.insert(t.id) { fail Problem { message:"A map or position occurs twice in this wall" } }
+        indices[pos]=t.id
+    }
+    if ids.len()!=12 { fail Problem { message:"A 4 × 3 wall needs exactly twelve contiguous maps" } }
+    indices
+}
+
+pub fn add_film_tile(mut colors: [u8],slot: u64,bytes: [u8],palette: [u8]) fails { Problem } {
+    if colors.len()!=512*384 || slot>=12 || bytes.len()!=16384 || palette.len()!=1024 {
+        fail Problem { message:"Invalid whole map or wall dimensions" }
+    }
+    for y in 0u64..128 {
+        let at=(128*(slot/4)+y)*512+128*(slot%4)
+        for x in 0u64..128 {
+            let index=bytes[128*y+x]
+            if index<4 || palette[4*index.to_u64()]!=255 { fail Problem { message:"An unexplored map pixel was found" } }
+            colors[at+x]=index
+        }
+    }
+}
+
+pub fn film_wall(path: str,mut palette: Vec<u8>) -> FilmWall needs { std.sys.Fs } fails { Problem } {
+    let text=read_text("$path/center.txt")?
+    let parts=std.text.split_whitespace(text)
+    if parts.len()!=3 { fail Problem { message:"Expected one seed and one wall center in $path" } }
+    let origin=wall_origin(parts[0],arg_i64(parts[1])?,arg_i64(parts[2])?)?
+    let ids=film_positions(origin,read_text("$path/maps.txt")?)?
+    let p=read_file("$path/palette.bin")?
+    if palette.is_empty() { palette.push_bytes(p) }
+    if !palette.eq(p) { fail Problem { message:"Map palettes differ at $path" } }
+    let colors=Vec.filled(512*384,0u8)
+    for i in 0u64..12 {
+        let pixels=read_file("$path/map-${ids[i]}.bin")?
+        add_film_tile(mut colors,i,pixels,palette)?
+    }
+    FilmWall { origin,colors }
+}
+
+@overflow(wrap)
+pub fn wall_rgb(indices: [u8],palette: [u8]) -> Vec<u8> {
+    let rgb: Vec<u8> = Vec.with_capacity(3*indices.len())
+    for v in indices {
+        let p=4*v.to_u64()
+        rgb.push(palette[p+1])
+        rgb.push(palette[p+2])
+        rgb.push(palette[p+3])
+    }
+    rgb
+}
+
+pub fn film_still(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=2 { fail Problem { message:"Use film-still WALL_DIR OUT.png" } }
+    let palette: Vec<u8> = []
+    let wall=film_wall(args[0],mut palette)?
+    let img=image.Image { w:512,h:384,pixels:Vec.filled(512*384*4,0u8) }
+    for j in 0u64..wall.colors.len() {
+        let argb=std.bytes.load_u32_be(palette,4*wall.colors[j].to_u64())
+        paint(mut img.pixels,j,argb,255)
+    }
+    save_png(args[1],img)?
+    say("Seed ${wall.origin.seed}  X ${wall.origin.x}  Z ${wall.origin.z}  12 whole maps  ${args[1]}")
+}

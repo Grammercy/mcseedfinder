@@ -1,0 +1,113 @@
+namespace earthfinder;
+
+// Each row of the 64 × 48 comparison raster fits in a machine word.
+// Coordinates in the final video still come from the full 512 × 384 wall.
+pub struct FilmMask {
+    pub land: Vec<u64>,pub edge: Vec<u64>,pub band: Vec<u64>,pub details: Vec<u64>
+    pub area: u64,pub length: u64,pub weight: u64
+}
+
+@overflow(wrap)
+pub fn narrow_run(bits: u64,d: u64) -> u64 {
+    let valid=(0xffffffffffffffffu64<<d)&(0xffffffffffffffffu64>>d)
+    (bits^(bits<<d))&(bits^(bits>>d))&valid
+}
+
+@overflow(wrap)
+pub fn film_mask(move rows: Vec<u64>) -> FilmMask {
+    let area=0u64
+    let length=0u64
+    let weight=0u64
+    let edge=Vec.filled(48,0u64)
+    let band=Vec.filled(48,0u64)
+    let details=Vec.filled(48,0u64)
+    for j in 0u64..48 {
+        let v=rows[j]
+        let horizontal=(v^(v>>1))&0x7fffffffffffffff
+        let p=horizontal|(horizontal<<1)
+        if j>0 { p|=v^rows[j-1] }
+        if j<47 { p|=v^rows[j+1] }
+        edge[j]=p
+        area+=v.popcount()
+        length+=p.popcount()
+        // A thin strip of land or water must survive between both banks.
+        let core=0u64
+        for r in 1u64..=3 {
+            core|=narrow_run(v,r)
+            if j>=r && j+r<48 { core|=(v^rows[j-r])&(v^rows[j+r]) }
+        }
+        details[j]=core
+        weight+=core.popcount()
+    }
+    for j in 0u64..48 {
+        let p=edge[j]
+        if j>0 { p|=edge[j-1] }
+        if j<47 { p|=edge[j+1] }
+        band[j]=p|(p>>1)|(p<<1)
+    }
+    FilmMask { land:rows,edge,band,details,area,length,weight }
+}
+
+@overflow(wrap)
+pub fn film_target(frame: [u8]) -> FilmMask {
+    let rows=Vec.filled(48,0u64)
+    for y in 0u64..48 {
+        let word=0u64
+        for x in 0u64..64 {
+            if frame[64*y+x]>=128 { word|=1u64<<x }
+        }
+        rows[y]=word
+    }
+    film_mask(move rows)
+}
+
+@overflow(wrap)
+pub fn film_coast(colors: [u8]) -> FilmMask {
+    let rows=Vec.filled(48,0u64)
+    for y in 0u64..48 {
+        let word=0u64
+        for x in 0u64..64 {
+            let wet=0u64
+            for v in 0u64..8 {
+                let at=(8*y+v)*512+8*x
+                for dx in 0u64..8 {
+                    let base=colors[at+dx]>>2
+                    if base==12 || base==5 { wet+=1 }
+                }
+            }
+            if wet<32 { word|=1u64<<x }
+        }
+        rows[y]=word
+    }
+    film_mask(move rows)
+}
+
+@derive(Copy,std.Json)
+pub struct PanelScore {
+    pub land: f32,pub water: f32,pub edge: f32,pub detail: f32,pub accuracy: f32,pub score: f32
+}
+
+@overflow(wrap)
+pub fn panel_grade(t: FilmMask,w: FilmMask) -> PanelScore {
+    let hit=0u64
+    let matched=0u64
+    let covered=0u64
+    let gaps=0u64
+    for i in 0u64..48 {
+        let diff=t.land[i]^w.land[i]
+        hit+=(t.land[i]&w.land[i]).popcount()
+        covered+=(t.edge[i]&w.band[i]).popcount()
+        matched+=(w.edge[i]&t.band[i]).popcount()
+        gaps+=(diff&t.details[i]).popcount()
+    }
+    let union=t.area+w.area-hit
+    let land=if union==0 { 1.0f32 } else { hit.to_f32()/union.to_f32() }
+    let water=if hit==3072 { 1.0f32 } else { (3072-union).to_f32()/(3072-hit).to_f32() }
+    let accuracy=1.0f32-(union-hit).to_f32()/3072.0
+    let precision=(matched+1).to_f32()/(w.length+1).to_f32()
+    let recall=(covered+1).to_f32()/(t.length+1).to_f32()
+    let edge=2.0f32*precision*recall/(precision+recall)
+    let detail=1.0f32-gaps.to_f32()/(t.weight+10).to_f32()
+    let score=0.24f32*land.min(water)+0.13f32*(land+water)+0.24f32*edge+0.16f32*detail+0.10f32*accuracy
+    PanelScore { land,water,accuracy,edge,detail,score }
+}

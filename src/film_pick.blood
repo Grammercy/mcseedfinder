@@ -1,0 +1,80 @@
+namespace earthfinder;
+
+// Ignore the two 128-block margins of the 2:1 terrain estimate. Each
+// output bit still represents an 8 by 8 block of the native wall.
+@overflow(wrap)
+pub fn probe_mask(samples: [f32]) -> FilmMask {
+    let rows=Vec.filled(48,0u64)
+    for y in 0u64..48 {
+        let word=0u64
+        for x in 0u64..64 {
+            if samples[96*y+16+x]>=0.5 { word|=1u64<<x }
+        }
+        rows[y]=word
+    }
+    film_mask(move rows)
+}
+
+pub fn panel_contrast(lo: f32,hi: f32) -> f32 {
+    // A predicted coastline is hard to see when ice covers the water.
+    let cost=0.25f32*( -0.24f32-lo).max(0.0)+0.16f32*(hi-0.55f32).max(0.0)
+    if lo< -0.365 { cost+=0.16 }
+    if hi>0.655 { cost+=0.07 }
+    cost
+}
+
+pub fn panel_pick(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=3 { fail Problem { message:"Use film-pick GUIDE.gray SEARCH.json SHOTS.tsv" } }
+    let guide=read_file(args[0])?
+    let count=guide_count(guide)?
+    let pool=std.json.decode<PanelList>(read_text(args[1])?) catch { _ => fail Problem { message:"Cannot read the film-search results" } }
+    let seed=arg_i64(pool.seed)?
+    if count!=pool.best.len() { fail Problem { message:"One set of candidate walls is needed per guide frame" } }
+    let frames: Vec<Frame> = []
+    let poses: Vec<u64> = []
+    for i in 0u64..count {
+        let start=frames.len()
+        for hit in pool.best[i] {
+            if hit.error==999 { continue }
+            let f=Frame { seed,x:hit.x,z:hit.z,width:768 }
+            if !panel_bounds(f.x,f.z) || !f.valid() { fail Problem { message:"Invalid probe at ${hit.x} ${hit.z}" } }
+            frames.push(f)
+            poses.push(i)
+        }
+        if frames.len()==start { fail Problem { message:"No locations found for frame $i" } }
+    }
+    let masks=[film_target(guide.view_range(t*3072,(t+1)*3072)) for t in 0u64..count]
+    let best=Vec.filled(count, -10.0f32)
+    let winners=Vec.filled(count,0u64)
+    let b=noise_basis()
+    let h=engine("cuda",2)?
+    defer h.close()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let climate=panel_climate(b,seed)
+    let k=0u64
+    while k<frames.len() {
+        let end=std.num.min(k+128,frames.len())
+        let data=sea_levels(h,b,table,frames[k..end],96)?
+        for j in k..end {
+            let at=4608*(j-k)
+            let mask=probe_mask(data[at..at+4608])
+            let i=poses[j]
+            let (lo,hi)=climate.range(b,frames[j])
+            let grade=panel_grade(masks[i],mask)
+            let win=grade.score-panel_contrast(lo,hi)
+            if win>best[i] { best[i]=win; winners[i]=j }
+        }
+        k=end
+    }
+    // Repeated poses can share a view. The timeline compares every frame
+    // against the captured set, so a duplicate location needs no second run.
+    let seen: Set<i64> = Set.new()
+    let list=""
+    for i in 0u64..count {
+        let f=frames[winners[i]]
+        if seen.insert(f.x*60000000+f.z) { list.push("$i\t${f.x}\t${f.z}\n") }
+    }
+    atomic_text(args[2],list)?
+    say("Seed $seed   ${frames.len()} estimates   ${seen.len()} distinct locations   ${args[2]}")
+}

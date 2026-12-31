@@ -409,24 +409,68 @@ public final class SurfaceSurvey {
     OUT.printf(Locale.ROOT, "%d maps in glow item frames at %s%n", seen.length, spawn);
   }
 
+  // Each view is one north-up 4 by 3 rectangle. No map is moved between views.
+  static void film(GameTestServer test, Path list, Path root) throws Exception {
+    var level = test.overworld();
+    var chunks = level.getChunkSource();
+    long begin = System.nanoTime();
+    int count = 0;
+    for (String line : Files.readAllLines(list)) {
+      if (line.isBlank()) continue;
+      String[] fields = line.strip().split("\\s+");
+      if (fields.length != 3 || !fields[0].matches("[0-9]+"))
+        throw new IllegalArgumentException("Expected a shot number and a wall center");
+      int x = Integer.parseInt(fields[1]), z = Integer.parseInt(fields[2]);
+      if (Math.floorMod(x, 128) != 64 || Math.floorMod(z, 128) != 0 ||
+          Math.abs((long) x) + 256 > 29999984 || Math.abs((long) z) + 192 > 29999984)
+        throw new IllegalArgumentException("Misaligned map wall at " + x + " " + z);
+      var dest = Files.createDirectory(root.resolve(fields[0]));
+      filledMaps(test, x, z, 512, dest);
+      var positions = Files.readAllLines(dest.resolve("maps.txt"));
+      if (positions.size() != 12) throw new IllegalStateException("Incomplete wall");
+      for (int i = 0; i < 12; i++) {
+        String[] row = positions.get(i).split(" ");
+        if (Integer.parseInt(row[1]) != x - 192 + (i % 4) * 128 ||
+            Integer.parseInt(row[2]) != z - 128 + (i / 4) * 128)
+          throw new IllegalStateException("Wrong map center in " + dest);
+      }
+      Files.writeString(dest.resolve("center.txt"), level.getSeed() + " " + x + " " + z + "\n");
+      // This disposable world only exports map colors. Mark the generated
+      // chunks clean so the ticket expiry can unload them without writing
+      // region files. Turning off saving would also disable unloading.
+      for (int cz = (z >> 4) - 32; cz <= (z >> 4) + 32; cz++) {
+        for (int cx = (x >> 4) - 32; cx <= (x >> 4) + 32; cx++) {
+          var holder = chunks.chunkMap.getUpdatingChunkIfPresent(ChunkPos.pack(cx, cz));
+          if (holder == null) continue;
+          var chunk = holder.getLatestChunk();
+          if (chunk != null) chunk.tryMarkSaved();
+        }
+      }
+      for (int step = 0; step < 4; step++) chunks.tick(() -> true, false);
+      OUT.printf(Locale.ROOT, "Wall %s finished, %d views, %d loaded chunks, %.2f s%n",
+          fields[0], ++count, chunks.getLoadedChunksCount(), (System.nanoTime() - begin) * 1e-9);
+    }
+  }
+
   public static void main(String[] args) throws Exception {
+    boolean film = args.length > 0 && args[0].equals("film-maps");
     boolean tilesOnly = args.length == 7 && args[5].equals("--skip-chunk-save")
         && (args[0].equals("filled-maps") || args[0].equals("surface-maps"));
-    if (args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
+    if (film ? args.length != 4 : args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
         : (args[0].equals("surface") || args[0].equals("filled-maps") || args[0].equals("surface-maps")) ? args.length == 6 || tilesOnly
         : (args[0].equals("save") || args[0].equals("reopen")) && args.length == 5))
       throw new IllegalArgumentException(
-          "surface SEED X Z WIDTH OUT | filled-maps|surface-maps SEED X Z WIDTH [--skip-chunk-save] OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
+          "film-maps SEED LIST OUT | surface SEED X Z WIDTH OUT | filled-maps|surface-maps SEED X Z WIDTH [--skip-chunk-save] OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
     Thread.currentThread().setUncaughtExceptionHandler((thread, failure) -> failure.printStackTrace(ERRORS));
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
     String action = args[0];
     long seed = Long.parseLong(args[1]);
-    int x = Integer.parseInt(args[2]), z = Integer.parseInt(args[3]);
+    int x = film ? 0 : Integer.parseInt(args[2]), z = film ? 0 : Integer.parseInt(args[3]);
     boolean reopen = action.equals("reopen");
     boolean combined = action.equals("surface-maps");
     boolean surface = action.equals("surface") || combined;
-    boolean maps = action.equals("filled-maps") || combined;
+    boolean maps = action.equals("filled-maps") || combined || film;
     if (surface || maps) {
       String version = SharedConstants.getCurrentVersion().id();
       if (!version.equals(VERSION))
@@ -442,7 +486,7 @@ public final class SurfaceSurvey {
     if (reopen && !Files.isRegularFile(root.resolve(folder).resolve("level.dat"))) {
       throw new IllegalArgumentException("no level.dat in test copy");
     }
-    int width = (surface || maps || display) ? Integer.parseInt(args[4]) : 16;
+    int width = (surface || (maps && !film) || display) ? Integer.parseInt(args[4]) : 16;
     if (width <= 0 || width % 4 != 0 || width > 4096 || Math.abs((long) x) + width / 2 > 29999984
         || Math.abs((long) z) + width / 4 > 29999984)
       throw new IllegalArgumentException("invalid frame");
@@ -455,11 +499,15 @@ public final class SurfaceSurvey {
           throw new IllegalStateException("incompatible save");
         OUT.println("Loading " + summary.getLevelName());
       }
-      try (var world = testWorld(access, seed, reopen, display, surface)) {
+      try (var world = testWorld(access, seed, reopen, display, surface || film)) {
         if (world.overworld().getSeed() != seed || world.isPublished())
           throw new IllegalStateException("unexpected test world");
         if (surface || maps) {
           try {
+            if (film) {
+              film(world, Path.of(args[2]), root);
+              Runtime.getRuntime().halt(0);
+            }
             if (surface) collect(world, x, z, width, root);
             if (maps) filledMaps(world, x, z, width, root);
             // Map items live in server storage. Flush them before skipping

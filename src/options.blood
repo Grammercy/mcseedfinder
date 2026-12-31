@@ -141,6 +141,14 @@ earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [-
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
 earthfinder train --out MODEL.npz OBSERVATIONS.npz ...
 earthfinder coasts SURVEY ... [--out FILE.json]
+earthfinder film-keys GUIDE.gray COUNT POSES.gray
+earthfinder film-search GUIDE.gray SEED START REGIONS KEEP OUT.json
+earthfinder film-probe CENTERS.tsv OUT.gray
+earthfinder film-pick GUIDE.gray SEARCH.json SHOTS.tsv
+earthfinder film-still WALL_DIR OUT.png
+earthfinder film-compose GUIDE.gray WALLS.txt FPS OUT_DIR
+earthfinder film-play DIR
+earthfinder film-pixels DIR
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
 earthfinder wall-capture [MASK] --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]
 earthfinder wall-capture [MASK] (--seed N | --from DIR) --window X Z WIDTH --out DIR

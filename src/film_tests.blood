@@ -1,0 +1,120 @@
+namespace earthfinder;
+
+priv fn film_grid_text(count: u64) -> str {
+    let text=""
+    for i in 0u64..count {
+        let j=11-i
+        text.push("${41+j} ${(j%4).to_i64()*128-256} ${(j/4).to_i64()*128}\n")
+    }
+    text
+}
+test "a film wall uses every native center exactly once even when maps arrive out of order" {
+    let center=wall_origin("-9223372036854775808", -64,128)?
+    assert center.seed=="-9223372036854775808"
+    let ids=film_positions(center,film_grid_text(12))?
+    for i in 0u64..12 { assert ids[i]==41+i }
+    let partial=film_grid_text(11)
+    assert (try film_positions(center,partial)).is_err()
+    assert (try film_positions(center,"${partial}55 0 0")).is_err()
+    assert (try film_positions(center,"${partial}44 -256 0")).is_err()
+    assert (try film_positions(center,"${partial}41 -257 0")).is_err()
+    assert (try film_positions(center,"${partial}41 -384 0")).is_err()
+    assert (try wall_origin("0",0,0)).is_err()
+    assert (try wall_origin("0",64,64)).is_err()
+    assert (try wall_origin("0",30000064,0)).is_err()
+}
+test "every mapped pixel survives all map seams and the palette conversion" {
+    let p=Vec.filled(1024,255u8)
+    let src=Vec.filled(16384,0u8)
+    let dest=Vec.filled(512*384,0u8)
+    for i in 0u64..256 { p[4*i+1]=i.to_u8(); p[4*i+2]=(255-i).to_u8() }
+    for k in 0u64..12 {
+        for j in 0u64..16384 { src[j]=(4+k*16+(j%128+3*(j/128))%16).to_u8() }
+        add_film_tile(mut dest,k,src,p)?
+    }
+    let rgb=wall_rgb(dest,p)
+    for y in 0u64..384 {
+        for x in 0u64..512 {
+            let value=4+(x/128+4*(y/128))*16+(x+3*y)%16
+            let offset=3*(512*y+x)
+            assert rgb[offset].to_u64()==value
+            assert rgb[offset+1].to_u64()==255-value && rgb[offset+2]==255
+        }
+    }
+    src[150]=3
+    assert (try add_film_tile(mut dest,1,src,p)).is_err()
+    src[150]=12
+    p[48]=0
+    assert (try add_film_tile(mut dest,1,src,p)).is_err()
+}
+test "the shape index never discards a possible improvement in any occupancy bucket" {
+    let target=panel_code(0x3ef0522465325777,0x51e24fa1f3030395,0x7fffffffffff0000)
+    let bound=panel_limits(target)
+    for i in 0u64..4096 {
+        let a=[0u64;3]
+        for m in 0u64..12 {
+            let word=if i&(1u64<<m)==0 { 0x0991u64 } else { 0xa3dfu64 }
+            a[m/4]|=word<<(16*(m%4))
+        }
+        assert bound[i].to_u64()<=target.error(panel_code(a[0],a[1],a[2]))
+    }
+    for i in 0u64..800 {
+        let f=panel_frame(6572,i)
+        assert f.valid() && panel_bounds(f.west()+256,f.north()+192)
+        assert panel_bounds(f.west()+128*126,f.north()+128*63-64)
+    }
+}
+test "packed survey coordinates agree with a directly sampled reference" {
+    let sample=Vec.filled(512*256,0.0f32)
+    let refimg=Vec.filled(3072,0u8)
+    for y in 0u64..12 {
+        for x in 0u64..16 {
+            if (13*x+7*y)%17>=9 { continue }
+            sample[(16+y)*512+x+12]=1.0
+            for j in 0u64..4 {
+                for i in 0u64..4 { refimg[(y*4+j)*64+4*x+i]=255 }
+            }
+        }
+    }
+    let targets=[panel_target(refimg)]
+    let best: Vec<Vec<PanelHit>> = [Vec.filled(1,PanelHit { x:0,z:0,error:999 })]
+    let bins=panel_buckets([panel_limits(targets[0])],best)
+    let words=Vec.filled(8192,0u64)
+    let keys=Vec.filled(8192,0u64)
+    let field_view=panel_frame(5,1)
+    survey_panels(targets,sample,field_view,mut best,mut words,mut keys,bins)
+    assert best[0][0].error==0
+    assert best[0][0].x==field_view.west()+640
+    assert best[0][0].z==field_view.north()+704
+}
+test "the match gives thin features credit and distinguishes an empty view from its inverse" {
+    let field=Vec.filled(3072,255u8)
+    for y in 0u64..48 { field[64*y+28]=0 }
+    let map=Vec.filled(512*384,8u8)
+    for row in 0u64..384 {
+        for x in 224u64..232 { map[row*512+x]=48 }
+    }
+    let desired=film_target(field)
+    let candidate=film_coast(map)
+    let grade=panel_grade(desired,candidate)
+    assert grade.land==1.0 && grade.water==1.0 && grade.edge==1.0 && grade.detail==1.0
+    assert desired.weight>=48
+    let all=film_target(Vec.filled(3072,255u8))
+    let none=film_target(Vec.filled(3072,0u8))
+    assert panel_grade(desired,all).detail<0.5
+    assert panel_grade(all,none).accuracy==0.0 && panel_grade(none,none).score>0.99
+}
+test "repeated frames hold their addresses and labels change between frames" {
+    let guide=Vec.filled(5*3072,0u8)
+    for j in 3072u64..12288 { guide[j]=255 }
+    let masks=[film_target(guide[0..3072]),film_target(guide[3072..6144])]
+    let order=film_order(guide,masks,0.028)?
+    assert order.eq([0u64,1,1,1,0])
+    assert (try film_order(guide[1..3072],masks,0.0)).is_err()
+    let walls: Vec<WallOrigin> = [wall_origin("6572",64,0)?,wall_origin("-343", -64, -128)?]
+    let tape=FilmTape { version:GAME,fps:30,walls,frames:order }
+    let sub=film_labels(tape)
+    assert sub.contains("0:00:00.02,0:00:00.12,Center,,0,0,0,,Seed -343\\NX -64   Z -128")
+    assert sub.contains("0:00:00.12,0:00:00.15,Center,,0,0,0,,Seed 6572\\NX 64   Z 0")
+    assert map_time(6572,30)=="0:03:39.05"
+}

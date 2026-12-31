@@ -1,0 +1,161 @@
+namespace earthfinder;
+
+@derive(std.Json)
+pub struct FilmTape {
+    pub version: str,pub fps: u64,pub walls: Vec<WallOrigin>,pub frames: Vec<u64>
+}
+
+pub fn guide_count(data: [u8]) -> u64 fails { Problem } {
+    if data.is_empty() || data.len()%3072!=0 {
+        fail Problem { message:"The guide must contain whole 64 × 48 grayscale frames" }
+    }
+    data.len()/3072
+}
+
+// Switching views has a small fixed cost. At each frame either keep this
+// location or switch from the preceding winner. One bit of history per
+// pair is enough to recover the best sequence in a single backward pass.
+pub fn film_order(guide: [u8],walls: [FilmMask],penalty: f32) -> Vec<u64> fails { Problem } {
+    let count=guide_count(guide)?
+    let size=walls.len()
+    if size==0 || count>1000000 || size>1000000 || size*count>268435456 {
+        fail Problem { message:"Supply at least one wall and at most 268,435,456 frame and wall pairs" }
+    }
+    let cuts=Vec.filled((size*count+63)/64,0u64)
+    let order=Vec.filled(count,0u64)
+    let totals=Vec.filled(size,0.0f32)
+    let last=0.0f32
+    for t in 0u64..count {
+        let target=film_target(guide[t*3072..t*3072+3072])
+        let best= -1000.0f32
+        for j in 0u64..size {
+            let prior=totals[j]-last
+            if prior< -penalty {
+                let k=t*size+j
+                cuts[k/64]|=1u64<<(k%64)
+                prior= -penalty
+            }
+            totals[j]=prior+panel_grade(target,walls[j]).score
+            if totals[j]>best { best=totals[j]; order[t]=j }
+        }
+        last=best
+    }
+    let i=count-1
+    while i>0 {
+        let k=i*size+order[i]
+        if (cuts[k/64]&(1u64<<(k%64)))==0 { order[i-1]=order[i] }
+        i-=1
+    }
+    order
+}
+
+priv fn two_digits(n: u64) -> str { if n<10 { "0$n" } else { "$n" } }
+
+// Round the midpoint between adjacent frames to ASS's centisecond clock.
+pub fn map_time(frame: u64,fps: u64) -> str {
+    let t=if frame==0 { 0u64 } else { (frame*100-50+fps/2)/fps }
+    "${t/360000}:${two_digits(t/6000%60)}:${two_digits(t/100%60)}.${two_digits(t%100)}"
+}
+
+pub fn film_labels(tape: FilmTape) -> str {
+    let lines="[Script Info]\nScriptType: v4.00+\nPlayResX: 1024\nPlayResY: 768\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\n"
+    lines.push("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n")
+    lines.push("Style: Center,DejaVu Sans Mono,21,&H00FFFFFF,&H00FFFFFF,&H36140F09,&H46140F09,0,0,0,0,100,100,0,0,3,5,0,1,16,16,14,1\n\n[Events]\n")
+    lines.push("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    let i=0u64
+    while i<tape.frames.len() {
+        let id=tape.frames[i]
+        let j=i+1
+        while j<tape.frames.len() && tape.frames[j]==id { j+=1 }
+        let w=tape.walls[id]
+        lines.push("Dialogue: 0,${map_time(i,tape.fps)},${map_time(j,tape.fps)},Center,,0,0,0,,Seed ${w.seed}\\NX ${w.x}   Z ${w.z}\n")
+        i=j
+    }
+    lines
+}
+
+pub fn film_compose(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=4 { fail Problem { message:"Use film-compose GUIDE.gray WALLS.txt FPS OUT_DIR" } }
+    let fps=arg_u64(args[2])?
+    if fps<1 || fps>60 { fail Problem { message:"Choose a frame rate from 1 through 60" } }
+    let guide=read_file(args[0])?
+    let count=guide_count(guide)?
+    let origins: Vec<WallOrigin> = []
+    let palette: Vec<u8> = []
+    let masks: Vec<FilmMask> = []
+    let folders: Vec<str> = []
+    for folder in std.text.lines(read_text(args[1])?.trim()) {
+        if folder.trim().is_empty() { continue }
+        let w=film_wall(folder.trim(),mut palette)?
+        masks.push(film_coast(w.colors))
+        folders.push(folder.trim())
+        origins.push(w.origin)
+    }
+    let order=film_order(guide,masks,0.028)?
+    let remap=Vec.filled(origins.len(),origins.len())
+    let walls: Vec<WallOrigin> = []
+    let paths=""
+    let table="frame,wall,seed,center_x,center_z,land_iou,water_iou,edge,detail,accuracy\n"
+    let views=0u64
+    let last=origins.len()
+    for i in 0u64..count {
+        let old=order[i]
+        if remap[old]==origins.len() {
+            remap[old]=walls.len()
+            walls.push(origins[old].clone())
+            paths.push("${folders[old]}\n")
+        }
+        order[i]=remap[old]
+        if order[i]!=last { views+=1; last=order[i] }
+        let w=origins[old]
+        let m=panel_grade(film_target(guide[i*3072..i*3072+3072]),masks[old])
+        table.push("${i+1},${order[i]},${w.seed},${w.x},${w.z},${m.land},${m.water},${m.edge},${m.detail},${m.accuracy}\n")
+    }
+    let out=args[3]
+    let tape=FilmTape { version:GAME,fps,walls,frames:order }
+    mkdir(out)?
+    atomic_text("$out/frames.csv",table)?
+    atomic_text("$out/labels.ass",film_labels(tape))?
+    atomic_text("$out/walls.txt",paths)?
+    atomic_text("$out/timeline.json",std.json.encode(tape))?
+    say("$count frames at $fps fps   $views shots   ${tape.walls.len()} distinct walls from ${masks.len()} captures")
+}
+
+pub fn film_output(data: [u8]) needs { std.sys.Stdio } fails { Problem } {
+    std.sys.Stdio.write_out(data) catch { _ => fail Problem { message:"Cannot write the film to standard output" } }
+}
+
+pub fn film_play(args: [str],archive: bool) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=1 { fail Problem { message:"Supply the film-compose output directory" } }
+    let dir=args[0]
+    let tape=std.json.decode<FilmTape>(read_text("$dir/timeline.json")?) catch { _ => fail Problem { message:"Invalid film timeline" } }
+    if tape.version!=GAME || tape.fps==0 || tape.fps>60 || tape.frames.is_empty() {
+        fail Problem { message:"Unsupported version, frame rate or empty film" }
+    }
+    for id in tape.frames {
+        if id>=tape.walls.len() { fail Problem { message:"Unknown wall on timeline" } }
+    }
+    let palette: Vec<u8> = []
+    let colors: Vec<Vec<u8>> = []
+    for folder in std.text.lines(read_text("$dir/walls.txt")?.trim()) {
+        if colors.len()>=tape.walls.len() { fail Problem { message:"Too many walls for this film" } }
+        let w=film_wall(folder,mut palette)?
+        let check=tape.walls[colors.len()]
+        if w.origin.seed!=check.seed || w.origin.x!=check.x || w.origin.z!=check.z {
+            fail Problem { message:"Seed or center changed since this film was scored" }
+        }
+        colors.push(w.colors)
+    }
+    if colors.len()!=tape.walls.len() { fail Problem { message:"Incomplete list of walls" } }
+    if archive {
+        film_output(palette)?
+        for data in colors { film_output(data)? }
+        return
+    }
+    let last=colors.len()
+    let rgb: Vec<u8> = []
+    for id in tape.frames {
+        if id!=last { rgb=wall_rgb(colors[id],palette); last=id }
+        film_output(rgb)?
+    }
+}

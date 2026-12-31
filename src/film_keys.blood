@@ -1,0 +1,54 @@
+namespace earthfinder;
+
+// The same pose may last many frames. Use area-normalized Hamming
+// distance so a small moving subject still earns a spot in the guide.
+@overflow(wrap)
+pub fn pose_distance(a: FilmMask,b: FilmMask) -> f32 {
+    let difference=0u64
+    for j in 0u64..48 { difference+=(a.land[j]^b.land[j]).popcount() }
+    let mean=(a.area+b.area).to_f32()*0.5
+    difference.to_f32()/(118.0f32+mean*(1.0f32-mean/3072.0f32))
+}
+
+pub fn film_keys(guide: [u8],keep: u64) -> Vec<u64> fails { Problem } {
+    let n=guide_count(guide)?
+    if n>100000 || keep<1 || keep>8192 { fail Problem { message:"Choose 1 to 8,192 poses from at most 100,000 frames" } }
+    let masks=[film_target(guide[i*3072..(i+1)*3072]) for i in 0u64..n]
+    let nearest=Vec.filled(n,1000.0f32)
+    let poses: Vec<u64> = []
+    let at=0u64
+    while poses.len()<keep {
+        poses.push(at)
+        let best=0.0f32
+        let last=at
+        for i in 0u64..n {
+            if nearest[i]==0.0 { continue }
+            nearest[i]=nearest[i].min(pose_distance(masks[last],masks[i]))
+            if nearest[i]>best { best=nearest[i]; at=i }
+        }
+        if best==0.0 { break }
+    }
+    poses
+}
+
+pub fn film_subset(args: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { Problem } {
+    if args.len()!=3 { fail Problem { message:"Use film-keys GUIDE.gray COUNT POSES.gray" } }
+    let guide=read_file(args[0])?
+    let keys=film_keys(guide,arg_u64(args[1])?)?
+    let data: Vec<u8> = Vec.with_capacity(keys.len()*3072)
+    let ids=""
+    for frame in keys {
+        data.push_bytes(guide.view_range(frame*3072,(frame+1)*3072))
+        ids.push("$frame\n")
+    }
+    write_file(args[2],data)?
+    atomic_text("${args[2]}.index",ids)?
+    say("${keys.len()} poses from ${guide.len()/3072} frames")
+}
+test "pose selection visits both polarities and does not repeat a held frame" {
+    let guide=Vec.filled(5*3072,0u8)
+    for i in 3072u64..9216 { guide[i]=255 }
+    guide[12288]=179
+    assert film_keys(guide,5)?.eq([0u64,1,4])
+    assert film_keys(guide,2)?.eq([0u64,1])
+}

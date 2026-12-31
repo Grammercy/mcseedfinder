@@ -1,0 +1,73 @@
+# Make a film from neighboring Minecraft maps
+
+Every shot is one north-up rectangle in a default Java Edition 26.4.1 world. The wall is four maps wide and three high. All twelve maps are at scale 0, so the picture covers 512 × 384 blocks. The camera can cut to a different location between frames. Nothing within a shot moves independently.
+
+The search treats land as white and water as black. The finished film shows the colors from Minecraft. A coastline can trace a profile well and still lose small features such as fingers. Use the outline comparison to check the shape.
+
+## Try a single location
+
+Follow the [setup guide](START.md) and run these commands from the project root. The Java adapter starts the game in a temporary world. Give each batch a fresh output directory.
+
+```bash
+mkdir -p run/film/first
+printf '1\t-18001728\t-23716608\n' > run/film/one.tsv
+(
+  cd run/film/first
+  JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" \
+    bash ../../../verify/run.sh film-maps 6572 ../one.tsv "$PWD"
+)
+build/earthfinder film-still run/film/first/1 run/film/lake.png
+```
+
+The first column is an ID for the output folder. The last two are the center X and Z in blocks. To see the same view in game, use seed `6572` and open an empty map near the center of each tile. Explore each map completely. For column `c` from 0 to 3 and row `r` from 0 to 2, use these map centers.
+
+```text
+map X = wall X - 192 + 128 × c
+map Z = wall Z - 128 + 128 × r
+```
+
+Each capture contains the seed and wall center, map IDs and centers, the game's color table and twelve files of 16,384 color indices. The renderer rejects incomplete, offset, repeated or unexplored maps. Keep the captures intact. To make another shot, supply a new center.
+
+## Find locations for your video
+
+The search needs NVIDIA CUDA and the [compiled GPU kernels](START.md). The video commands use FFmpeg with libass and libx264, plus jq. This example uses a 4:3 source at 30 frames per second.
+
+```bash
+mkdir -p run/film
+ffmpeg -v error -i input.mp4 -an -vf 'fps=30,scale=64:48:flags=area,format=gray' \
+  -f rawvideo run/film/guide.gray
+bin=build/earthfinder
+d=run/film
+"$bin" film-keys "$d/guide.gray" 24 "$d/keys.gray"
+"$bin" film-search "$d/keys.gray" 6572 0 2048 96 "$d/search.json"
+"$bin" film-pick "$d/keys.gray" "$d/search.json" "$d/locations.tsv"
+```
+
+* `film-keys` starts with the first frame, then takes the pose farthest from everything chosen so far. It writes the zero-based frame numbers to `keys.gray.index`. Repeated frames do not consume extra slots.
+* `film-search` takes a seed, starting region, number of regions and number of candidates to retain per pose. It shares terrain samples across 7,750 overlapping walls per region. At 16 × 12 samples a wall fits into three 64-bit words. The index groups walls by which maps are mostly land. The minimum number of mistakes implied by a group lets the search skip poses that cannot beat their current cutoff.
+* `film-pick` checks those coordinates at 64 × 48 samples. It scores land, water, nearby edges and thin gaps. A temperature estimate lowers the rank of locations where ice may hide the coast. For a separate inspection, `film-probe CENTERS.tsv OUT.gray` takes rows of seed, X and Z. It also writes the low and high temperature estimates as pairs of little-endian floats in `OUT.gray.temperature`.
+
+The first two searches estimate terrain. Only Java captures the final colors. Try a few poses before increasing the count. Generating the actual chunks takes most of the time.
+
+## Capture and render
+
+```bash
+mkdir run/film/captures
+(
+  cd run/film/captures
+  JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" \
+    bash ../../../verify/run.sh film-maps 6572 ../locations.tsv "$PWD"
+)
+find run/film/captures -name center.txt -printf '%h\n' | sort > run/film/captures.txt
+build/earthfinder film-compose run/film/guide.gray run/film/captures.txt 30 run/film/cut
+bash verify/film-video.sh run/film/cut run/film/maps.mp4
+bash verify/film-video.sh run/film/cut run/film/outline.mp4 input.mp4
+```
+
+Run a separate capture batch per seed. A list can contain folders from several batches. Each line names one complete view. Keep using the same working directory for relative paths.
+
+The timeline compares the full guide with the maps that actually came back from Minecraft. Switching views costs 0.028 points. A backward pass selects the best sequence across the film. Several source frames can hold on the same location. Both silent exports put the seed and wall center in the bottom left. The optional third argument draws the outline of the supplied source over the same walls.
+
+The output directory contains `frames.csv` with one-based frame numbers and scores on the 64 × 48 grid, `labels.ass` with caption times, `timeline.json` with zero-based wall indices, and `walls.txt` with the paths used for playback. Seed values in the JSON are strings to preserve all 64 bits.
+
+For lossless access, `film-play DIR` writes uncaptioned RGB24 frames to standard output at 512 × 384. `film-pixels DIR` writes the 1,024-byte ARGB palette followed by one 512 × 384 array of color indices per distinct wall in timeline order. Both commands recheck the seed, center and map grid.

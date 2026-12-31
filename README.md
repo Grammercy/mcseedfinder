@@ -20,7 +20,7 @@ Open `run/ring/estimate-1.png`. Replace `data/ring.png` with a PNG of your own, 
 
 The [solver](METHOD.md) works backward from two repeating noise patterns to coordinates where they line up. Blood handles the search, scoring, and map assembly. Two small Java programs ask Minecraft for terrain and filled maps.
 
-[Verify a result](verify/README.md) · [Read the timings](BENCHMARKS.md)
+[Verify a result](verify/README.md) · [Make a film from maps](FILM.md) · [Read the timings](BENCHMARKS.md)
 
 <!-- repository-results -->
 

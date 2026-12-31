@@ -1,0 +1,184 @@
+namespace earthfinder;
+
+// A 4 by 3 wall starts 64 blocks west and north of its first map center.
+// Sampling at 32-block intervals costs sixteen values per map. Four
+// adjacent maps then fit in one word and three rows describe the wall.
+@derive(Copy)
+pub struct PanelCode { pub a: u64,pub b: u64,pub c: u64,pub area: u64 }
+
+@inline(always) @overflow(wrap)
+pub fn panel_code(a: u64,b: u64,c: u64) -> PanelCode {
+    PanelCode { a,b,c,area:a.popcount()+b.popcount()+c.popcount() }
+}
+
+pub fn panel_target(src: [u8]) -> PanelCode {
+    let words=[0u64;3]
+    for y in 0u64..12 {
+        for x in 0u64..16 {
+            let u=0u64
+            for v in 0u64..4 {
+                for i in 0u64..4 { u+=src[(4*y+v)*64+4*x+i].to_u64() }
+            }
+            if u>=128*16 { words[y/4]|=1u64<<(16*(x/4)+4*(y%4)+x%4) }
+        }
+    }
+    panel_code(words[0],words[1],words[2])
+}
+
+@derive(Copy,std.Json)
+pub struct PanelHit { pub x: i64,pub z: i64,pub error: u64 }
+
+@inline(always) @overflow(wrap)
+pub fn PanelCode.error(v: PanelCode,w: PanelCode) -> u64 {
+    let count=(v.a^w.a).popcount()+(v.b^w.b).popcount()+(v.c^w.c).popcount()
+    let area=if v.area>w.area { v.area-w.area } else { w.area-v.area }
+    2*count+area
+}
+
+// Group candidate coasts by which of the twelve maps are mostly land.
+// If an observed tile has at least eight land samples and the reference
+// has three, at least five samples are wrong. The sum across the wall
+// gives a lower bound on the full score, including the change in area.
+@inline(always)
+pub fn panel_error(extra: u64,missing: u64) -> u64 {
+    let diff=if extra>missing { extra-missing } else { missing-extra }
+    2*(extra+missing)+diff
+}
+
+pub fn panel_limits(target: PanelCode) -> Vec<u16> {
+    let bounds=Vec.filled(4096,0u16)
+    let extra=Vec.filled(4096,0u64)
+    let missing=Vec.filled(4096,0u64)
+    let words=[target.a,target.b,target.c]
+    for i in 0u64..12 {
+        let active=((words[i/4]>>(16*(i%4)))&65535).popcount()
+        let hi=1u64<<i
+        for j in 0u64..hi {
+            extra[j+hi]=extra[j]
+            missing[j+hi]=missing[j]
+            if active<8 { extra[j+hi]+=8-active } else { missing[j]+=active-7 }
+        }
+    }
+    for j in 0u64..4096 { bounds[j]=panel_error(extra[j],missing[j]).to_u16() }
+    bounds
+}
+
+pub fn panel_buckets(bounds: [Vec<u16>],best: [Vec<PanelHit>]) -> Vec<Vec<u64>> {
+    let bins: Vec<Vec<u64>> = []
+    for _ in 0u64..4096 { bins.push([]) }
+    for i in 0u64..bounds.len() {
+        let limit=best[i][best[i].len()-1].error
+        for key in 0u64..4096 {
+            if bounds[i][key].to_u64()<limit { bins[key].push(i) }
+        }
+    }
+    bins
+}
+
+@overflow(wrap)
+pub fn panel_rows(map: [f32],mut words: [u64],mut keys: [u64]) {
+    for y in 0u64..64 {
+        let row=0u64
+        let key=0u64
+        for x in 0u64..128 {
+            let value=0u64
+            let start=y*2048+x*4
+            for j in 0u64..4 {
+                let at=start+j*512
+                for k in 0u64..4 {
+                    if map[at+k]>=0.5 { value|=1u64<<(4*j+k) }
+                }
+            }
+            row=(row>>16)|(value<<48)
+            key=key>>1
+            if value.popcount()>=8 { key|=8 }
+            words[y*128+x]=row
+            keys[y*128+x]=key
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn keep_panel(mut hits: Vec<PanelHit>,h: PanelHit) {
+    let i=hits.len()-1
+    if hits[i].error<=h.error { return }
+    while i>0 && hits[i-1].error>h.error { hits[i]=hits[i-1];i-=1 }
+    hits[i]=h
+}
+
+@overflow(wrap)
+pub fn survey_panels(targets: [PanelCode],map: [f32],f: Frame,mut best: Vec<Vec<PanelHit>>,mut words: [u64],mut keys: [u64],bins: [Vec<u64>]) {
+    panel_rows(map,mut words,mut keys)
+    let limit=[row[row.len()-1].error for row in best]
+    for y in 2u64..64 {
+        for x in 3u64..128 {
+            let p=128*y+x
+            let code=panel_code(words[p-256],words[p-128],words[p])
+            let blank=code.area==0 || code.area==192
+            let key=keys[p-256]|(keys[p-128]<<4)|(keys[p]<<8)
+            for i in bins[key] {
+                if blank && targets[i].area!=code.area { continue }
+                let score=targets[i].error(code)
+                if score>=limit[i] { continue }
+                let v=PanelHit { x:f.west()+128*(x-1).to_i64(),z:f.north()+128*y.to_i64()-64,error:score }
+                keep_panel(mut best[i],v)
+                limit[i]=best[i][best[i].len()-1].error
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn panel_frame(seed: i64,number: u64) -> Frame {
+    let k=mix64(number+GOLDEN)
+    let x=128*((k%468600).to_i64()-234300)-64
+    let z=128*(((k>>32)%468600).to_i64()-234300)-64
+    Frame { seed,x,z,width:16384 }
+}
+
+@derive(std.Json)
+pub struct PanelList { pub seed: str,pub best: Vec<Vec<PanelHit>> }
+
+pub fn panel_search(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=6 { fail Problem { message:"Use film-search GUIDE.gray SEED START REGIONS KEEP OUT.json" } }
+    let src=read_file(args[0])?
+    let seed=arg_i64(args[1])?
+    let first=arg_u64(args[2])?
+    let count=arg_u64(args[3])?
+    let keep=arg_u64(args[4])?
+    if src.is_empty() || src.len()%3072!=0 || src.len()/3072>8192 || count==0 || count>10000000 || keep<1 || keep>4096 {
+        fail Problem { message:"Use 64 × 48 grayscale frames, positive regions and 1 to 4096 matches per frame" }
+    }
+    let targets=[panel_target(src.view_range(j*3072,j*3072+3072)) for j in 0u64..src.len()/3072]
+    let candidates: Vec<Vec<PanelHit>> = []
+    for _ in targets { candidates.push(Vec.filled(keep,PanelHit { x:0,z:0,error:999 })) }
+    let bounds=[panel_limits(v) for v in targets]
+    let bins=panel_buckets(bounds,candidates)
+    let basis=noise_basis()
+    let h=engine("cuda",2)?
+    defer h.close()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let words=Vec.filled(8192,0u64)
+    let keys=Vec.filled(8192,0u64)
+    let start=std.sys.Clock.now()
+    let device=0u64
+    let k=0u64
+    while k<count {
+        let n=std.num.min(16u64,count-k)
+        let regions=[panel_frame(seed,first+k+i) for i in 0u64..n]
+        let at=std.sys.Clock.now()
+        let all=sea_levels(h,basis,table,regions,512)?
+        device+=std.sys.Clock.now()-at
+        for i in 0u64..n {
+            survey_panels(targets,all[i*131072..(i+1)*131072],regions[i],mut candidates,mut words,mut keys,bins)
+        }
+        k+=n
+        if k==16 || k==128 || k==512 || k==2048 || k==8192 || k==32768 { bins=panel_buckets(bounds,candidates) }
+        if k%2048==0 || k==count {
+            let report=PanelList { seed:"$seed",best:candidates.clone() }
+            atomic_text(args[5],std.json.encode(report))?
+            say("${k*7750} aligned walls, ${targets.len()} targets, ${(std.sys.Clock.now()-start)/1000000} ms elapsed, ${device/1000000} ms terrain")
+        }
+    }
+}

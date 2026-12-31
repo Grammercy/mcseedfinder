@@ -7,7 +7,7 @@ lib=$CACHE/java/META-INF
 java -version 2>&1 | grep -q 'version "2[5-9]' || { echo "need JDK 25+" >&2; exit 1; }
 classpath=$(tr ';' '\n' < "$lib/classpath-joined" | sed "s|^|$lib/|" | paste -sd:)
 case "${1:-}" in
-  surface|surface-maps|save|reopen|filled-maps|gallery) export SURVEY_PARENT="$PPID"; class=SurfaceSurvey ;;
+  film-maps|surface|surface-maps|save|reopen|filled-maps|gallery) export SURVEY_PARENT="$PPID"; class=SurfaceSurvey ;;
   *) class=TerrainMask ;;
 esac
 src=$here/src/$class.java
