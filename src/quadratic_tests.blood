@@ -117,3 +117,24 @@ test "the quadratic kernel matches direct scoring at the margins and across part
         } }
     }
 }
+
+test "quadratic training centers each axis on the search lattice" {
+    for w in [12u64,14,16,18] {
+        let g=Grid { m:17,width:w }
+        assert grid_offset(g,0,w).abs()==(g.pitch()/2.0).to_f32()
+        let expected=if w==14 || w==18 { 0.0f32 } else { (g.pitch()/2.0).to_f32() }
+        assert grid_offset(g,0,g.rows()).abs()==expected
+        for n in [w,g.rows()] {
+            for x in [-21199723i64,-986,-1,1,986,22543310] {
+                let observed=grid_offset(g,x,n).to_f64()
+                let nearest=round_pixel(x.to_f64()/g.pitch())
+                let closest=g.pitch()
+                for delta in [-1i64,0,1] {
+                    let offset=g.axis(nearest+delta,n)-x.to_f64()
+                    if offset.abs()<closest.abs() { closest=offset }
+                }
+                assert (observed-closest).abs()<0.00001
+            }
+        }
+    }
+}

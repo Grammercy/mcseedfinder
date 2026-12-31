@@ -72,8 +72,9 @@ priv fn half_patch(w: u64,dx: f32,dz: f32,step: f32,side: u64,perm: [f32],grad: 
     }
 }
 
-priv fn grid_offset(c: i64,step: f64) -> f32 {
-    ((round_pixel(c.to_f64()/step+0.5).to_f64()-0.5)*step-c.to_f64()).to_f32()
+priv fn grid_offset(g: Grid,c: i64,cells: u64) -> f32 {
+    let index=round_pixel((c.to_f64()-g.axis(0,cells))/g.pitch())
+    (g.axis(index,cells)-c.to_f64()).to_f32()
 }
 
 @overflow(wrap)
@@ -91,15 +92,17 @@ priv fn sample_pairs(b: Basis,views: [ExamplePatch],w: u64,quadratic: bool) -> (
         world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut meta)
         for i in 0u64..40 { meta.push(world.offsets[i*3+2]) }
         let spacing=f.width.to_f64()/w.to_f64()
-        let grid=round_pixel(PERIOD/(337.0*spacing))
-        let step=PERIOD/(337.0*grid.to_f64())
+        let grid=Grid { m:round_pixel(PERIOD/(337.0*spacing)).to_u64(), width:w }
+        let step=grid.pitch()
+        // A 14 × 7 patch has its X center between two samples and its
+        // Z center on a sample. Use each axis's own length.
+        let center_x=grid_offset(grid,f.x,w)
+        let center_z=grid_offset(grid,f.z,grid.rows())
         for side in 0u64..2 {
             half_patch(w,0.0,0.0,spacing.to_f32(),side,perm,world.gradients,meta,mut x)
             positive.record(x,view.weight)
             if !quadratic { continue }
-            // Candidate centers lie halfway between tile samples. Learn
-            // the feature both here and at the final, refined center.
-            half_patch(w,grid_offset(f.x,step),grid_offset(f.z,step),step.to_f32(),side,perm,world.gradients,meta,mut x)
+            half_patch(w,center_x,center_z,step.to_f32(),side,perm,world.gradients,meta,mut x)
             positive.record(x,view.weight)
             for _ in 0u64..3 {
                 let dx=(rng.unit()*50000.0-25000.0).to_f32()

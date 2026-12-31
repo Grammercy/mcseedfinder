@@ -138,6 +138,8 @@ build/earthfinder recognize "$out/picks.json" --keep 185 --probe 185 --stride 16
 
 ## What changes with the quadratic filter?
 
+The runs here and in the next two sections used the [earlier filters](https://github.com/Grammercy/mcseedfinder/tree/5a298fc364758f3b33b4b748806bc03b9192523e/data/quadratic.npz). The current fitter centers seven- and nine-row patches on their middle row. Only the filters for widths 14 and 18 changed.
+
 On 1,024 seeds the [quadratic filter](METHOD.md#compare-neighboring-noise-samples) changed 399 proposals. The other 625 seeds produced exactly the same coordinates and width. The comparison uses the same seed list as the shoreline experiment above.
 
 In the preview, the finder estimated a gain of 0.16 percentage points in land overlap and 0.20 points in outline score across all 1,024 seeds. For an independent terrain check, Minecraft Java 26.4.1 sampled both proposals for each of the 399 seeds, for a total of 3,811,872 columns. The [paired results](results/blood/measurements/quadratic.tsv) include each proposed rectangle and the rectangle chosen after sampling.
