@@ -34,8 +34,9 @@ pub struct CastSlot {
     pub shot: u64,pub cell: u64,pub frame: Frame
 }
 
-pub fn cast_shortlist(pools: [Vec<Vec<PanelHit>>],count: u64,first: i64,choices: u64) -> Vec<CastSlot> fails { Problem } {
+priv fn cast_cells(pools: [Vec<Vec<PanelHit>>],count: u64,choices: u64) -> Vec<bool> fails { Problem } {
     let seeds=pools.len()
+    if choices>=seeds && count>0 && count<=seeds { return Vec.filled(seeds*count,true) }
     let cost: Vec<f32> = Vec.with_capacity(seeds*count)
     for i in 0u64..count {
         for s in 0u64..seeds {
@@ -59,6 +60,12 @@ pub fn cast_shortlist(pools: [Vec<Vec<PanelHit>>],count: u64,first: i64,choices:
         }
         chosen[i*seeds+safe[i]]=true
     }
+    chosen
+}
+
+pub fn cast_shortlist(pools: [Vec<Vec<PanelHit>>],count: u64,first: i64,choices: u64) -> Vec<CastSlot> fails { Problem } {
+    let seeds=pools.len()
+    let chosen=cast_cells(pools,count,choices)?
     let slots: Vec<CastSlot> = []
     for s in 0u64..seeds {
         for i in 0u64..count {
@@ -186,7 +193,9 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
     let elapsed=(std.sys.Clock.now()-start)/1000000
     let walls=regions*7750*seeds
     say("$walls aligned walls for $n frames in $elapsed ms")
-    let slots=cast_shortlist(pools,n,base,42)?
+    // A deep search finds many poses with the same coarse score. Spend
+    // part of that budget on fine probes before dropping entire worlds.
+    let slots=cast_shortlist(pools,n,base,42+regions/2)?
     let wins=Vec.filled(n*seeds,slots.len())
     let cost=Vec.filled(n*seeds,100.0f32)
     cast_score(h,b,table,slots,guides,mut cost,mut wins)?
@@ -218,6 +227,8 @@ test "stroke penalties cannot push every thin candidate out of the shortlist" {
     }
     let hits=cast_shortlist(pools,1,100,4)?
     assert [hit.frame.seed for hit in hits].eq([100i64,101,102,103])
+    let all=cast_shortlist(pools,1,100,6)?
+    assert [hit.frame.seed for hit in all].eq([100i64,101,102,103,104,105])
     let one=cast_shortlist(pools[0..1],1,100,4)?
     assert one.len()==1 && one[0].frame.seed==100
 }
