@@ -35,6 +35,7 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 | Seed and view | What to look for | Teleport | In game | Save |
 |---|---|---|---|---|
 | [21523034031740](results/improved/21523034031740/maps/window.png) | Both Americas, a long Asian coast and a sandy Australia | `/tp @s 6526169 75 -17895236` | [11 × 6](results/improved/21523034031740/client/wall.png) | [Download](results/improved/21523034031740/maps/Map-wall.zip) |
+| [3386486978868](results/improved/3386486978868/maps/window.png) | A sandy Greenland, a separate Australia and a short South America | `/tp @s 22814360 76 27028614` | [10 × 5](results/improved/3386486978868/client/wall.png) | [Download](results/improved/3386486978868/maps/Map-wall.zip) |
 | [34046926861239](results/improved/34046926861239/maps/window.png) | Green Americas, orange Africa and Australia | `/tp @s 14937406 95 -24422930` | [12 × 6](results/improved/34046926861239/client/wall.png) | [Download](results/improved/34046926861239/maps/Map-wall.zip) |
 | [46805830794963](results/improved/46805830794963/maps/window.png) | A desert coast with clear water between South America and Antarctica | `/tp @s 20812676 65 19919712` | [14 × 7](results/improved/46805830794963/client/wall.png) | [Download](results/improved/46805830794963/maps/Map-wall.zip) |
 | [11101686429780](results/improved/11101686429780/maps/window.png) | Narrow Central America and snow along the southern shore. Australia is missing. | `/tp @s -24525442 72 5339025` | [11 × 6](results/improved/11101686429780/client/wall.png) | [Download](results/improved/11101686429780/maps/Map-wall.zip) |
@@ -63,6 +64,7 @@ For another wall, replace the seed and the two sets of coordinates in those comm
 
 | Seed | Survey after the seed | View after `--window` |
 |---|---|---|
+| 3386486978868 | `22814400 27028672 1536` | `22814360 27028628 1200` |
 | 34046926861239 | `14937408 -24422912 1792` | `14937368 -24422866 1456` |
 | 46805830794963 | `20812608 19919808 2048` | `20812636 19919753 1596` |
 | 11101686429780 | `-24525504 5339008 1792` | `-24525452 5339039 1376` |
