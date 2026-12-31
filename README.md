@@ -26,28 +26,45 @@ The [solver](METHOD.md) works backward from two repeating noise patterns to coor
 
 ## Try a seed
 
-Use **Java Edition 26.4.1** with the default Overworld and structures enabled. Turn on commands for the teleports below. Each location is far from spawn.
+![Seed 34046926861239 on 72 adjacent Minecraft maps](results/improved/34046926861239/maps/stitched.png)
 
-| Seed | What to look for | Teleport | Map wall |
-|---|---|---|---|
-| [25700892991913](results/improved/25700892991913/maps/window.png) | Africa and the long coast of Eurasia. South America is missing. | `/tp @s 22543310 83 -21199646` | [9 × 5](results/improved/25700892991913/client/wall.png) |
-| [37179115896491](results/improved/37179115896491/maps/stitched.png) | Two Americas, a narrow isthmus and an island in Australia's position. | `/tp @s -15927064 76 27561293` | [12 × 6](results/improved/37179115896491/client/wall.png) |
-| [69802030074288](results/improved/69802030074288/maps/stitched.png) | A wide Atlantic and a distinct southern tip of Africa. The northern land reaches the edge. | `/tp @s 18174135 69 -14099056` | [16 × 8](results/improved/69802030074288/client/wall.png) |
+Start with **34046926861239**. A narrow channel separates the two Americas. Across the Atlantic, the orange coastline tapers to a sandy cape. Australia sits on its own just above the southern coast. Asia is short, and most of Antarctica is warm.
 
-![Seed 37179115896491 shown on 72 adjacent Minecraft maps](results/improved/37179115896491/maps/stitched.png)
+Use **Java Edition 26.4.1** with the default Overworld and structures enabled. The teleports take you to dry ground near the center of each view. They require commands.
 
-The [wider view of the Americas](results/windows/37179115896491/maps/stitched.png) adds a strip of ocean above Eurasia and more of the southern coast. The [in-game wall](results/windows/37179115896491/client/wall.png) holds 14 × 8 maps. The [best 2:1 crop](results/windows/37179115896491/maps/window.png) is 1,696 × 848 blocks, centered at X −15,927,099 and Z 27,561,390. Land overlap with Earth rises from 48.61% on the smaller wall to 53.96% in this crop.
+| Seed and view | What to look for | Teleport | In game | Save |
+|---|---|---|---|---|
+| [34046926861239](results/improved/34046926861239/maps/window.png) | Green Americas, orange Africa and Australia | `/tp @s 14937406 95 -24422930` | [12 × 6](results/improved/34046926861239/client/wall.png) | [Download](results/improved/34046926861239/maps/Map-wall.zip) |
+| [25700892991913](results/improved/25700892991913/maps/window.png) | Africa and the long coast of Eurasia. South America is missing. | `/tp @s 22543310 83 -21199646` | [9 × 5](results/improved/25700892991913/client/wall.png) | [Download](results/improved/25700892991913/maps/Map-wall.zip) |
+| [85822729842536](results/improved/85822729842536/maps/window.png) | A pointed North America and a broad Atlantic. Australia is missing. | `/tp @s -19218348 64 18667825` | [12 × 7](results/improved/85822729842536/client/wall.png) | [Download](results/improved/85822729842536/maps/Map-wall.zip) |
+| [37179115896491](results/improved/37179115896491/maps/stitched.png) | A narrow isthmus and an island in Australia's position | `/tp @s -15927064 76 27561293` | [12 × 6](results/improved/37179115896491/client/wall.png) | [Download](results/improved/37179115896491/maps/Map-wall.zip) |
+| [69802030074288](results/improved/69802030074288/maps/stitched.png) | Wide Atlantic and a distinct southern tip of Africa | `/tp @s 18174135 69 -14099056` | [16 × 8](results/improved/69802030074288/client/wall.png) | [Download](results/improved/69802030074288/maps/Map-wall.zip) |
 
-Each picture uses normal level 0 maps. One pixel covers one block. The finder reads the map colors that Minecraft saved and places the tiles in coordinate order, with north at the top. The [full grid for 25700892991913](results/improved/25700892991913/maps/stitched.png) extends past the 988 × 494 block search area.
+The [wider view of 37179115896491](results/windows/37179115896491/maps/stitched.png) shows more ocean above Eurasia and more of the southern coast. Its [14 × 8 wall](results/windows/37179115896491/client/wall.png) has a [separate save](results/windows/37179115896491/maps/Map-wall.zip).
 
-## Open a map wall
+Extract the `Earth-wall-…` folder from a download into your Minecraft `saves` directory. Open it in Singleplayer. You start on a viewing platform beside the maps. The platform and item frames are additions to the save. Generating the seed yourself gives you the natural terrain.
 
-Download a save and extract its `Earth-wall-…` folder into your Minecraft `saves` directory. Open the world in Singleplayer. You start on a viewing platform beside the maps. The platform and item frames are additions to the save. Generating the seed yourself gives you the natural terrain.
+## Recreate the first view
 
-[25700892991913](results/improved/25700892991913/maps/Map-wall.zip) · [37179115896491](results/improved/37179115896491/maps/Map-wall.zip) · [37179115896491 wide](results/windows/37179115896491/maps/Map-wall.zip) · [69802030074288](results/improved/69802030074288/maps/Map-wall.zip)
+Each picture uses level 0 maps. One pixel covers one block. The finder reads the colors that Minecraft saved and places the tiles in coordinate order, with north at the top.
+
+```bash
+build/earthfinder wall-capture --seed 34046926861239 --window 14937368 -24422866 1456 --out run/cape
+build/earthfinder wall-save run/cape
+```
+
+The [1,456 × 728 view](results/improved/34046926861239/maps/window.png) covers part of the [1,536 × 768 wall](results/improved/34046926861239/maps/stitched.png). The wall always keeps complete tiles.
+
+I picked this view from a larger survey. Generating only the smaller area changed 494 map pixels in the view. Both runs measured the same land overlap. To use the original survey boundaries, run these commands instead.
+
+```bash
+JAVA_OPTS="-Xmx6G -XX:ActiveProcessorCount=3" bash verify/run.sh surface-maps 34046926861239 14937408 -24422912 1792 run/survey
+build/earthfinder wall-capture --from run/survey --window 14937368 -24422866 1456 --out run/cape
+build/earthfinder wall-save run/cape
+```
 
 ## How close is it?
 
-A high overlap can hide a missing continent. The search also checks the direction of each coastline and the width of the seas between continents. None of these seeds reproduces Earth exactly.
+Divide the land shared by the target and the Minecraft surface by the land on either map. Ice and tree canopies count as land. The first view scores 52.03% against the full Earth target. Including every pixel on the wall gives 45.87%.
 
-To measure overlap, divide the land shared by the target and the Minecraft surface by the total land on either map. On the full Earth target, the three locations above score 55.87%, 48.61% and 45.64% in table order. The surface test counts ice and tree canopies as land. The map pictures use Minecraft's own colors.
+A higher overlap can hide a missing continent. Seed 25700892991913 scores 55.87% even though South America is underwater. The search also checks the direction of each coastline and the width of the seas between continents.
