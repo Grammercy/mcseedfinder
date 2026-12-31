@@ -74,6 +74,8 @@ The first command generates 4,608 finished chunks and fills 72 level 0 maps. Ope
 
 For a 2:1 wall, choose a width divisible by 256. The western and northern edges must both be 64 blocks below a multiple of 128. Add `--fit` to search for a better frame within the generated area. This keeps adjacent, complete maps in their original order.
 
+Use `--fit-window` when the best edge falls partway through a map. The finder measures the coastlines in Minecraft's map colors. It keeps every map that touches the chosen rectangle in `maps/stitched.png` and saves the exact rectangle as `maps/window.png` when the two differ. The playable wall always uses complete maps.
+
 To cover a survey with partial tiles at the edges, run `build/earthfinder map-wall run/best --out run/best/maps`. The command saves the complete grid and an exact crop called `window.png` when the two differ.
 
 ## Use an NVIDIA GPU

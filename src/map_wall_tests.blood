@@ -39,6 +39,51 @@ test "map grid keeps the Java half-tile origin on both sides of zero" {
     assert (try check_tile(g,Tile { id:4,x: -24868096,z:29129856 })).is_err()
 }
 
+test "a small window across four maps keeps every covered tile even when no center is in view" {
+    provide { std.sys.Host } {
+        let root=scratch("build/window-tiles")?
+        defer discard(root)
+        let f=Frame { seed:99,x:64,z:64,width:8 }
+        let lines=""
+        for i in 0u64..8 {
+            let x=(i%4).to_i64()*128-128
+            let z=i/4*128
+            lines.push("$i $x $z\n")
+            write_file("$root/map-$i.bin",Vec.filled(16384,(4+i).to_u8()))?
+        }
+        write_text("$root/maps.txt",lines)?
+        write_file("$root/palette.bin",Vec.filled(1024,0u8))?
+        copy_tiles(root,"$root/out",f)?
+        assert read_text("$root/out/maps.txt")?=="1 0 0\n2 128 0\n5 0 128\n6 128 128\n"
+        for i in [1u64,2,5,6] {
+            let b=read_file("$root/out/map-$i.bin")?
+            assert b.len()==16384 && b[0]==(i+4).to_u8() && b[16383]==b[0]
+        }
+        assert !(std.sys.Fs.exists("$root/out/map-0.bin") ?? true)
+    }
+}
+
+test "a cropped map uses the same block records as its original survey" {
+    let whole=Frame { seed:99,x:64,z:64,width:512 }
+    let f=Frame { seed:99,x:64,z:64,width:8 }
+    let bytes=Vec.filled(512*256*11,0u8)
+    for i in 0u64..bytes.len() { bytes[i]=(i%251).to_u8() }
+    let s=Surface { frame:whole,chunks:whole.chunks(),blocks:move bytes,names:[] }
+    let actual=surface_window(s,f)?
+    assert actual.blocks.len()==32*11 && actual.chunks==4
+    for z in 0u64..4 {
+        for k in 0u64..(8*11) {
+            assert actual.blocks[z*88+k]==s.blocks[((z+126)*512+252)*11+k]
+        }
+    }
+    let other=f
+    other.seed=100
+    assert (try surface_window(s,other)).is_err()
+    other=f
+    other.x=318
+    assert (try surface_window(s,other)).is_err()
+}
+
 test "map wall preserves Mojang colors, row order and the 127 to 128 seam" {
     let p=Vec.filled(1024u64,0u8)
     for i in 4u64..256 {

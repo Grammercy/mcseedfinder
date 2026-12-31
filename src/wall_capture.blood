@@ -50,9 +50,12 @@ pub fn wall_options(mask: [u8],f: Frame,t: Target,fit_wall: bool) -> Vec<IconGra
 }
 
 pub fn surface_window(s: Surface,f: Frame) -> Surface fails { Problem } {
+    if !f.valid() || !s.frame.valid() || s.blocks.len()!=s.frame.width*s.frame.height()*11 {
+        fail Problem { message:"Invalid surface or map rectangle" }
+    }
     let x=f.west()-s.frame.west()
     let z=f.north()-s.frame.north()
-    if f.seed!=s.frame.seed || !aligned_wall(f) || x<0 || z<0 || x.to_u64()+f.width>s.frame.width ||
+    if f.seed!=s.frame.seed || x<0 || z<0 || x.to_u64()+f.width>s.frame.width ||
         z.to_u64()+f.height()>s.frame.height() { fail Problem { message:"Selected map wall is outside the finished survey" } }
     let rows: Vec<u8> = Vec.with_capacity(f.width*f.height()*11)
     for i in 0u64..f.height() {
@@ -64,6 +67,7 @@ pub fn surface_window(s: Surface,f: Frame) -> Surface fails { Problem } {
 
 pub fn copy_tiles(src: str,dst: str,f: Frame) needs { std.sys.Fs } fails { Problem } {
     mkdir(dst)?
+    let g=map_grid(f)
     let index=""
     for line in std.text.lines(read_text("$src/maps.txt")?.trim()) {
         let v=std.text.split_whitespace(line)
@@ -71,7 +75,7 @@ pub fn copy_tiles(src: str,dst: str,f: Frame) needs { std.sys.Fs } fails { Probl
         let id=arg_u64(v[0])?
         let x=arg_i64(v[1])?
         let z=arg_i64(v[2])?
-        if x>=f.west() && x<f.west()+f.width.to_i64() && z>=f.north() && z<f.north()+f.height().to_i64() {
+        if x>=g.west && x<g.west+128*g.columns.to_i64() && z>=g.north && z<g.north+128*g.rows.to_i64() {
             index.push("$id $x $z\n")
             write_file("$dst/map-$id.bin",read_file("$src/map-$id.bin")?)?
         }
@@ -81,10 +85,11 @@ pub fn copy_tiles(src: str,dst: str,f: Frame) needs { std.sys.Fs } fails { Probl
 }
 
 pub fn wall_capture(args: [str])
-    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,std.sys.Clock } fails { Problem } {
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
     let rest: Vec<str> = []
     let root=""
     let fit_wall=false
+    let fit_window=false
     let pick=1u64
     let i=0u64
     while i<args.len() {
@@ -92,12 +97,13 @@ pub fn wall_capture(args: [str])
         i+=1
         if key=="--from" { root=next_arg(args,mut i)? }
         else if key=="--fit" { fit_wall=true }
+        else if key=="--fit-window" { fit_window=true }
         else if key=="--pick" { pick=arg_u64(next_arg(args,mut i)?)? }
         else { rest.push(key.clone()) }
     }
     let o=options(rest)?
-    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some()) {
-        fail Problem { message:"Use wall-capture (--seed N --frame X Z WIDTH | --from RAW_DIR) --out DIR [--fit] [--world]" }
+    if o.out.is_empty() || !o.mask.is_empty() || (!root.is_empty() && o.frame.is_some()) || (fit_window && (fit_wall || pick!=1)) {
+        fail Problem { message:"Use wall-capture (--seed N --frame X Z WIDTH | --from RAW_DIR) --out DIR [--fit | --fit-window] [--world]" }
     }
     let dir=scratch(o.out)?
     defer discard(dir)
@@ -119,7 +125,12 @@ pub fn wall_capture(args: [str])
     }
     let t=Target.earth()?
     let land=map_silhouette(root,source.frame)?
-    let choices=wall_options(land,source.frame,t,fit_wall)
+    let choices: Vec<IconGrade> = []
+    if fit_window {
+        let crop=fit_map(land,source.frame.width,t,coast_target(t),o.threads)?
+        let mask=sampled_crop(land,source.frame.width,crop,CANVAS)
+        choices.push(grade_icon(crop.frame(source.frame),mask,CANVAS,t.land,earth_coasts(t)))
+    } else { choices=wall_options(land,source.frame,t,fit_wall) }
     if pick==0 || pick>choices.len() { fail Problem { message:"Invalid wall number, choose 1 to ${choices.len()}" } }
     let f=choices[pick-1].frame.frame()?
     let s=surface_window(source,f)?
