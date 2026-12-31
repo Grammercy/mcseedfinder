@@ -52,7 +52,7 @@ priv fn fn_name(k: Kernel) -> std.ffi.CStr {
         .Gather => c"k_gather", .Pairs => c"k_pairs", .Sample => c"k_sample",
         .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_window_product",
         .Reduce => c"k_reduce", .Sketch => c"k_sketch", .Mark => c"k_mark",
-        .Probe => c"k_probe", .Patch => c"k_patch", .Quadratic => c"k_quadratic", .Sea => c"k_sea",
+        .Probe => c"k_probe", .Patch => c"k_patch", .Quadratic => c"k_quadratic", .Sea => c"k_shared_sea",
     }
 }
 priv fn kernel_index(k: Kernel) -> u64 {

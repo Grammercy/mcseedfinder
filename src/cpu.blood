@@ -101,7 +101,7 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Bits => { for i in base..stop { k_bits(i,base,mut dst,a,b,c) } },
             .Product => { for i in base..stop { k_window_product(i,base,mut dst,a,b,c) } },
             .Reduce => { for i in base..stop { k_reduce(i,base,mut dst,a,b,c) } },
-            .Sea => { for i in base..stop { k_sea(i,base,mut dst,a,b,c,d,e) } },
+            .Sea => { for i in base..stop { k_shared_sea(i,base,mut dst,a,b,c,d,e) } },
             .Sketch => { for i in base..stop { k_sketch(i,base,mut dst,a,b,c,d,e) } },
         }
     })

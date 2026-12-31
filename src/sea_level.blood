@@ -1,11 +1,12 @@
 namespace earthfinder;
 
-// Each frame carries 40 climate layers, 12 horizontal offsets and
-// 24 terrain layers at each of the two heights around sea level.
-priv struct OceanData { perm:Vec<f32>,grad:Vec<f32>,meta:Vec<f32> }
+// Each seed owns 40 climate layers, 12 horizontal offsets and 24
+// terrain layers at each height. Only the phases vary across locations.
+priv struct SeaPlane { x:f64,z:f64,freq:f64,high:f32,xy:bool }
+priv struct OceanData { perm:Vec<f32>,grad:Vec<f32>,planes:Vec<SeaPlane> }
 priv fn reduced(q:f64) -> f32 { (q-256.0*(q/256.0).floor()).to_f32() }
 
-priv fn add_horizontal(mut d:OceanData,mut s:Stream,x:f64,z:f64,y:f64,freq:f64,amp:f64,smear:f64,xy:bool) {
+priv fn add_horizontal(mut d:OceanData,mut s:Stream,y:f64,freq:f64,amp:f64,smear:f64,xy:bool) {
     let a=s.offset()
     let b=s.offset()
     let c=s.offset()
@@ -13,10 +14,7 @@ priv fn add_horizontal(mut d:OceanData,mut s:Stream,x:f64,z:f64,y:f64,freq:f64,a
     s.shuffle(mut tmp)
     for k in tmp { d.perm.push(k.to_f32()) }
     let high=if xy { c } else { b+y }
-    d.meta.push(reduced(a+x*freq))
-    d.meta.push(reduced((if xy { b } else { c })+z*freq))
-    d.meta.push(freq.to_f32())
-    d.meta.push(reduced(high.floor()))
+    d.planes.push(SeaPlane { x:a,z:if xy { b } else { c },freq,high:reduced(high.floor()),xy })
     let f=high-high.floor()
     let dy=if smear==0.0 { f } else { f-smear*(y.min(f)/smear+1e-7).floor() }
     let g=[0.0f32;128]
@@ -24,15 +22,10 @@ priv fn add_horizontal(mut d:OceanData,mut s:Stream,x:f64,z:f64,y:f64,freq:f64,a
     for m in g { d.grad.push(m) }
 }
 
-priv fn append_terrain(mut d:OceanData,world:World,f:Frame,basis:Basis,slot:u64) {
-    let x=f.x.to_f64()
-    let z=f.z.to_f64()
-    world.phases(basis,x,z,f.width.to_f32(),mut d.meta)
-    for i in 0u64..40 { d.meta.push(world.offsets[i*3+2]) }
-    d.meta.push(slot.to_f32())
+priv fn append_terrain(mut d:OceanData,world:World) {
     for p in world.permutation { d.perm.push(p.to_f32()) }
     for g in world.gradients { d.grad.push(g) }
-    let root=generator(f.seed)
+    let root=generator(world.seed)
     for side in 0u64..2 {
         let xy=side==1
         let offset=root.named(label_key("minecraft:offset"))
@@ -42,7 +35,7 @@ priv fn append_terrain(mut d:OceanData,world:World,f:Frame,basis:Basis,slot:u64)
                 let src=stream.named(octave_key(j.to_i64()-3))
                 let k=(1u64<<j).to_f64()
                 let scale=if stack==0 {1.0f64} else {337.0f64/331.0}
-                add_horizontal(mut d,mut src,if xy {z} else {x},if xy {x} else {z},0.0,scale*k/32.0,2.0/3.0/k,0.0,xy)
+                add_horizontal(mut d,mut src,0.0,scale*k/32.0,2.0/3.0/k,0.0,xy)
             }
         }
     }
@@ -67,31 +60,56 @@ priv fn append_terrain(mut d:OceanData,world:World,f:Frame,basis:Basis,slot:u64)
             let amp=if k>=16 {0.05f64} else {1.0f64/65536.0}
             let h=684.412*0.125/scale/(if k>=16 {160.0f64} else {1.0f64})
             let freq=684.412*0.25/scale/(if k>=16 {80.0f64} else {1.0f64})
-            add_horizontal(mut d,mut src,x,z,height*h,freq,amp*scale,8.0*h,false)
+            add_horizontal(mut d,mut src,height*h,freq,amp*scale,8.0*h,false)
         }
     }
-    d.meta.push(((f.x%4+4)%4).to_f32())
-    d.meta.push(((f.z%4+4)%4).to_f32())
+}
+
+priv fn sea_phases(mut meta:Vec<f32>,basis:Basis,world:World,planes:[SeaPlane],f:Frame,slot:u64) {
+    let x=f.x.to_f64()
+    let z=f.z.to_f64()
+    world.phases(basis,x,z,f.width.to_f32(),mut meta)
+    for i in 0u64..40 { meta.push(world.offsets[i*3+2]) }
+    meta.push(slot.to_f32())
+    for j in slot*60..slot*60+60 {
+        let p=planes[j]
+        meta.push(reduced(p.x+(if p.xy {z} else {x})*p.freq))
+        meta.push(reduced(p.z+(if p.xy {x} else {z})*p.freq))
+        meta.push(p.freq.to_f32())
+        meta.push(p.high)
+    }
+    meta.push(((f.x%4+4)%4).to_f32())
+    meta.push(((f.z%4+4)%4).to_f32())
 }
 
 pub fn sea_levels(h:Engine,basis:Basis,table:Buffer,frames:[Frame],w:u64)
     -> Vec<f32> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let n=frames.len()
     if w<4 || w%2!=0 || w>512 || table.length!=3*847665 || n>256 || n==0 { fail Problem {message:"Invalid sea level preview dimensions"} }
-    let d=OceanData { perm:Vec.with_capacity(n*25600),grad:Vec.with_capacity(n*12800),meta:Vec.with_capacity(n*404) }
-    for i in 0u64..n {
-        let f=frames[i]
+    let slots: Map<i64,u64> = Map.new()
+    let worlds: Vec<World> = []
+    for f in frames {
         if !f.valid() { fail Problem {message:"Preview outside the world border"} }
-        append_terrain(mut d,basis.world(f.seed),f,basis,i)
+        if (slots.get(f.seed) ?? worlds.len())<worlds.len() { continue }
+        slots.insert(f.seed,worlds.len())
+        worlds.push(basis.world(f.seed))
     }
-    if d.meta.len()!=n*404 || d.perm.len()!=n*25600 || d.grad.len()!=n*12800 { fail Problem {message:"Invalid sea level inputs"} }
+    let m=worlds.len()
+    let d=OceanData { perm:Vec.with_capacity(m*25600),grad:Vec.with_capacity(m*12800),planes:Vec.with_capacity(m*60) }
+    for world in worlds { append_terrain(mut d,world) }
+    let meta: Vec<f32> = Vec.with_capacity(n*404)
+    for f in frames {
+        let slot=slots.get(f.seed) catch { _ => fail Problem { message:"Missing sea level world" } }
+        sea_phases(mut meta,basis,worlds[slot],d.planes,f,slot)
+    }
+    if meta.len()!=n*404 || d.perm.len()!=m*25600 || d.grad.len()!=m*12800 { fail Problem {message:"Invalid sea level inputs"} }
     let a=h.upload([w.to_f32()])?
     defer h.release(a)
     let b=h.upload(move d.perm)?
     defer h.release(b)
     let c=h.upload(move d.grad)?
     defer h.release(c)
-    let k=h.upload(move d.meta)?
+    let k=h.upload(move meta)?
     defer h.release(k)
     let field=h.calculate(.Sea,n*w*w/2,a,b,c,k,table,Buffer {})?
     defer h.release(field)

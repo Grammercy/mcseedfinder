@@ -40,10 +40,14 @@ priv fn check_sea_frames() needs { CudaApi,std.tasks.Tasks,std.sys.Env,std.sys.F
     offset.z+=2
     let other=Frame { seed: -9825,x:20560123,z: -28881004,width:1472 }
     let values=preview_locations(h,b,table,[f,moved,other,offset,f],96,true)?
+    let alone=sea_levels(h,b,table,[other],96)?
+    let swapped=sea_levels(h,b,table,[other,offset,other],96)?
     let n=96u64*48
     assert values.len()==5*n
     for i in 0u64..n {
         assert values[i]==values[4*n+i]
+        assert values[2*n+i]==alone[i] && swapped[i]==alone[i] && swapped[2*n+i]==alone[i]
+        assert swapped[n+i]==values[3*n+i]
         if i>=96 && i%96<95 { assert (values[n+i]-values[i-96+1]).abs()<0.002 }
     }
     // TerrainMask samples at the centre of a 16-block cell and rounds to the

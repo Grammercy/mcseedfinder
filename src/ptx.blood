@@ -9,7 +9,7 @@ pub fn Kernel.name(op: Kernel) -> str {
         .Gather => "k_gather", .Pairs => "k_pairs", .Sample => "k_sample",
         .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_window_product",
         .Reduce => "k_reduce", .Sketch => "k_sketch", .Mark => "k_mark",
-        .Probe => "k_probe", .Patch => "k_patch", .Quadratic => "k_quadratic", .Sea => "k_sea",
+        .Probe => "k_probe", .Patch => "k_patch", .Quadratic => "k_quadratic", .Sea => "k_shared_sea",
     }
 }
 pub fn Kernel.inputs(op: Kernel) -> u64 {

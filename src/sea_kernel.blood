@@ -28,7 +28,7 @@ priv fn sea_level(i: u64,cfg: [f32],p: [f32],g: [f32],v: [f32],table: [f32]) -> 
     let w=cfg[0].to_u64()
     let n=w*w/2
     let t=i/n*404
-    let a=i/n*100
+    let a=v[t+161].to_u64()*100
     let step=v[t+120]/cfg[0]
     let u=((i%w).to_f32()-0.5*cfg[0]+0.5)*step
     let r=((i%n/w).to_f32()-0.25*cfg[0]+0.5)*step
@@ -66,6 +66,6 @@ priv fn sea_level(i: u64,cfg: [f32],p: [f32],g: [f32],v: [f32],table: [f32]) -> 
 }
 
 @inline(always) @overflow(wrap)
-pub fn k_sea(i:u64,start:u64,mut out:[f32],cfg:[f32],perm:[f32],grad:[f32],meta:[f32],table:[f32]) {
+pub fn k_shared_sea(i:u64,start:u64,mut out:[f32],cfg:[f32],perm:[f32],grad:[f32],meta:[f32],table:[f32]) {
     out[i-start]=sea_level(i,cfg,perm,grad,meta,table)
 }
