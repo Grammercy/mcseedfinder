@@ -36,13 +36,15 @@ Use **Java Edition 26.4.1** with the default Overworld and structures enabled. T
 
 ![Seed 37179115896491 shown on 72 adjacent Minecraft maps](results/improved/37179115896491/maps/stitched.png)
 
+The [wider view of the Americas](results/windows/37179115896491/maps/stitched.png) adds a strip of ocean above Eurasia and more of the southern coast. The [in-game wall](results/windows/37179115896491/client/wall.png) holds 14 × 8 maps. The [best 2:1 crop](results/windows/37179115896491/maps/window.png) is 1,696 × 848 blocks, centered at X −15,927,099 and Z 27,561,390. Land overlap with Earth rises from 48.61% on the smaller wall to 53.96% in this crop.
+
 Each picture uses normal level 0 maps. One pixel covers one block. The finder reads the map colors that Minecraft saved and places the tiles in coordinate order, with north at the top. The [full grid for 25700892991913](results/improved/25700892991913/maps/stitched.png) extends past the 988 × 494 block search area.
 
 ## Open a map wall
 
 Download a save and extract its `Earth-wall-…` folder into your Minecraft `saves` directory. Open the world in Singleplayer. You start on a viewing platform beside the maps. The platform and item frames are additions to the save. Generating the seed yourself gives you the natural terrain.
 
-[25700892991913](results/improved/25700892991913/maps/Map-wall.zip) · [37179115896491](results/improved/37179115896491/maps/Map-wall.zip) · [69802030074288](results/improved/69802030074288/maps/Map-wall.zip)
+[25700892991913](results/improved/25700892991913/maps/Map-wall.zip) · [37179115896491](results/improved/37179115896491/maps/Map-wall.zip) · [37179115896491 wide](results/windows/37179115896491/maps/Map-wall.zip) · [69802030074288](results/improved/69802030074288/maps/Map-wall.zip)
 
 ## How close is it?
 
