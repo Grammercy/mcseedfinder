@@ -118,7 +118,7 @@ pub fn map_wall(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sy
     let tmp=scratch(o.out)?
     defer discard(tmp)
     say("Exploring ${g.columns*g.rows} level-zero maps for seed ${f.seed} in Minecraft Java $GAME")
-    let raw=minecraft(["filled-maps","${f.seed}","${f.x}","${f.z}","${f.width}",tmp.clone()],tmp,o.threads)?
+    let raw=minecraft(["filled-maps","${f.seed}","${f.x}","${f.z}","${f.width}","--skip-chunk-save",tmp.clone()],tmp,o.threads)?
     stitch_maps(f,tmp,o.out)?
     write_text("${o.out}/exploration.log",raw)?
 }

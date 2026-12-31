@@ -217,6 +217,19 @@ To check the numbers locally, run
 EARTH_TEST_SURFACES="$PWD/results/improved" BLOOD_NO_VERDICT_CACHE=1 blood test --release -k "completed Minecraft chunks" --show-output --timeout 600
 ```
 
+## How much temporary space do filled maps need?
+
+Both map commands ask Minecraft for every chunk under the requested tiles. Once the server has written the map data, the finder can discard the temporary world. Saving the chunks at shutdown used to take most of the space.
+
+| Command | Maps | With chunk saves | Map data only | Peak memory with chunk saves | Peak memory with map data only |
+|---|---:|---:|---:|---:|---:|
+| `wall-capture` | 8 | 14.3 MB | 1.6 MB | 1,897 MiB | 1,106 MiB |
+| `map-wall` | 18 | 25.2 MB | 0.36 MB | 2,444 MiB | 1,040 MiB |
+
+These are [four runs of the Java worker](results/blood/measurements/map-storage.tsv) in Java Edition 26.4.1. Sizes measure the temporary directory after exit. The eight-map run includes a block survey. The other run records only map items. The CPU quota changed during the runs, so the elapsed times don't measure the improvement.
+
+Every pixel agreed with the saved map item in its own run. Across fresh generations the eight-map walls matched exactly. In the larger pair 36 of 294,912 colors differed. All 36 pixels kept the same land or water classification.
+
 ## Grouped Minecraft samples
 
 At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.

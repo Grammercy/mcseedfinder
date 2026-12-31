@@ -149,7 +149,7 @@ pub fn wall_capture(args: [str])
             fail Problem { message:"Choose a width divisible by 256, at most 4096, with northwest corner at 128k - 64 on each axis" }
         }
         root=dir.clone()
-        log=minecraft(["surface-maps","${f.seed}","${f.x}","${f.z}","${f.width}",root.clone()],root,o.threads)?
+        log=minecraft(["surface-maps","${f.seed}","${f.x}","${f.z}","${f.width}","--skip-chunk-save",root.clone()],root,o.threads)?
     }
     let source=raw_surface(root)?
     if !exact && !aligned_wall(source.frame) { fail Problem { message:"A whole wall must align with the map grid" } }

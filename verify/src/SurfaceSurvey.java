@@ -410,11 +410,13 @@ public final class SurfaceSurvey {
   }
 
   public static void main(String[] args) throws Exception {
+    boolean tilesOnly = args.length == 7 && args[5].equals("--skip-chunk-save")
+        && (args[0].equals("filled-maps") || args[0].equals("surface-maps"));
     if (args.length < 5 || !(args[0].equals("gallery") ? args.length == 7
-        : (args[0].equals("surface") || args[0].equals("filled-maps") || args[0].equals("surface-maps")) ? args.length == 6
+        : (args[0].equals("surface") || args[0].equals("filled-maps") || args[0].equals("surface-maps")) ? args.length == 6 || tilesOnly
         : (args[0].equals("save") || args[0].equals("reopen")) && args.length == 5))
       throw new IllegalArgumentException(
-          "surface|filled-maps|surface-maps SEED X Z WIDTH OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
+          "surface SEED X Z WIDTH OUT | filled-maps|surface-maps SEED X Z WIDTH [--skip-chunk-save] OUT | gallery SEED X Z WIDTH TILES OUT | save|reopen SEED X Z DIRECTORY");
     Thread.currentThread().setUncaughtExceptionHandler((thread, failure) -> failure.printStackTrace(ERRORS));
     SharedConstants.tryDetectVersion();
     Bootstrap.bootStrap();
@@ -460,13 +462,14 @@ public final class SurfaceSurvey {
           try {
             if (surface) collect(world, x, z, width, root);
             if (maps) filledMaps(world, x, z, width, root);
+            // Map items live in server storage. Flush them before skipping
+            // the regional chunk saves for a disposable survey.
+            if (tilesOnly) world.getDataStorage().saveAndJoin();
           } catch (Throwable failure) {
             // The normal shutdown waits forever if chunk generation failed.
             fail(failure);
           }
-          // A plain survey only needs the closed column files. Map runs
-          // shut down normally to make the saved map NBT available too.
-          if (!maps) Runtime.getRuntime().halt(0);
+          if (!maps || tilesOnly) Runtime.getRuntime().halt(0);
         } else if (display) {
           gallery(world, x, z, width, Path.of(args[5]), root);
         } else {

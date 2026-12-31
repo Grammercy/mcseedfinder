@@ -85,6 +85,8 @@ The first survey has 125,861 land pixels in common with the target out of 220,48
 
 The [map adapter](src/SurfaceSurvey.java) creates level 0 filled maps and updates them with a server player. It reads the packed color of each pixel and Minecraft's own palette. The [stitcher](../src/map_wall.blood) checks the map centers against the grid, rejects unexplored pixels, and copies each row to the matching position. No terrain shading from the atlas enters this image.
 
+For these two commands, the finder passes `--skip-chunk-save` to the Java worker. The worker flushes Minecraft's saved map data before it exits. It skips the final save of the temporary world's chunks. The block survey and map files are already closed at that point. [The measurements](../BENCHMARKS.md#how-much-temporary-space-do-filled-maps-need) include both modes. This option leaves the gallery and playable world saves alone.
+
 The [gallery writer](../src/gallery.blood) decodes the finished image, checks it against the packed colors and checks the map data saved by Minecraft before it writes the ZIP. It locks the maps so walking around the world won't change them.
 
 The saved colors are exact for that run. Generating the same seed again can change the vegetation. In one pair of 512 × 256 trials, 2,867 map colors changed and one pixel switched between water and another color. Compare saved maps against their own map data. When comparing fresh generations, measure the differences instead of requiring identical files.
