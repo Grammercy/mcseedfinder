@@ -92,13 +92,18 @@ pub fn rapid_proposals(r: Rapid,h: Engine,t: Target,m: Model,plan: Plan,v: Strat
     for w in plan.columns() {
         let filter=rapid_filter(r,h,t,Grid { m:plan.grid,width:w },v)?
         defer filter.close(h)
-        let p=propose(h,m,r.search.table,left,right,filter,cut,(2080.0*factor).to_u64())?
+        let p=propose(h,m,r.search.table,left,right,filter,cut,(2080.0*factor).to_u64(),r.search.wall)?
         if p.poses.is_empty() { continue }
+        if r.search.wall {
+            for pose in p.poses { combined.push(pose) }
+            continue
+        }
         let scores=evaluate(r.search,h,t,m,p.poses,r.coarse[(w-8)/2],5,0.026,0.19)?
         for i in 0u64..scores.len() { p.poses[i].score=scores[i] }
         let improved=distinct(move p.poses,keep)
         for pose in improved { combined.push(pose) }
     }
+    if r.search.wall { return combined }
     distinct(move combined,keep*2)
 }
 
@@ -109,6 +114,7 @@ pub fn fast_search(mut r: Rapid,h: Engine,t: Target,seed: i64,plan: Plan,v: Stra
     defer m.close(h)
     let poses=rapid_proposals(r,h,t,m,plan,v,fraction,beam)?
     if poses.is_empty() { return [] }
-    let improved=refine(r.search,h,t,m,move poses)?
+    let improved=if r.search.wall { rank_walls(r.search,h,t,m,poses,beam)? }
+        else { refine(r.search,h,t,m,move poses)? }
     assess(r.search,h,t,r.target,m,improved,bonus)?
 }

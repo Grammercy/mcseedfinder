@@ -59,7 +59,7 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
         fail Problem { message:"Use 1–128 rounds, at most 65536 total selected seeds, and an in-range offset window" }
     }
     if !bonus.is_finite() || bonus<0.0 || bonus>0.20 { fail Problem { message:"Choose --ice 0 to 0.2" } }
-    let single=options(rest)?
+    let single=search_options(rest)?
     if probe>512 || (probe>0 && probe<single.verify) || stride<4 || stride>32 || stride%4!=0 {
         fail Problem { message:"Choose --probe up to 512 and at least --verify, with --stride 4 to 32 in steps of four" }
     }
@@ -74,6 +74,10 @@ pub fn batch_options(args: [str]) -> BatchOptions fails { Problem } {
         if !rest.contains("--columns") { single.columns=[16] }
         if !rest.contains("--beam") { single.beam=255 }
         if !rest.contains("--fraction") { single.fraction=0.00056 }
+    }
+    wall_sizes(single)?
+    if single.wall && probe>0 && stride!=4 && stride!=8 && stride!=16 && stride!=32 {
+        fail Problem { message:"A complete wall needs a probe stride of 4, 8, 16 or 32" }
     }
     if shorelines {
         let supported=false
@@ -146,7 +150,7 @@ pub fn manifest(b: BatchOptions,schedule: str) -> str needs { std.sys.Fs } fails
     // The full search also uses it to discard candidates before checkpointing.
     let retained=if b.rapid { 0u64 } else { b.single.limit }
     let selection=std.text.to_hex([v for v in std.crypto.sha256(schedule)])
-    std.json.encode(RunConfig { format:if b.quadratic { 5u64 } else if b.shorelines { 4u64 } else if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
+    std.json.encode(RunConfig { format:if b.single.wall { 6u64 } else if b.quadratic { 5u64 } else if b.shorelines { 4u64 } else if b.rapid { 3u64 } else { 2u64 },version:GAME,mask:digest(target)?,visible,retained,filters,model,selection,
         start:b.start,pool:b.pool,take:b.take,bonus:b.bonus,rapid:b.rapid,fraction:b.single.fraction,beam:b.single.beam })
 }
 

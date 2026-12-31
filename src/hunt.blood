@@ -88,7 +88,13 @@ priv fn run_hunt(b: BatchOptions,t: Target,plan: [Job],cache: str,root: str) -> 
     let fast: Vec<Rapid> = []
     let ordinary: Vec<Search> = []
     defer release_solvers(fast,ordinary,h)
-    if b.rapid { fast.push(rapid(h,t,b.shorelines,b.quadratic)?) } else { ordinary.push(prepare(h,t,o.grid,o.columns)?) }
+    if b.rapid {
+        fast.push(rapid(h,t,b.shorelines,b.quadratic)?)
+        fast[0].search.wall=o.wall
+    } else {
+        ordinary.push(prepare(h,t,o.grid,o.columns)?)
+        ordinary[0].wall=o.wall
+    }
     let n=0u64
     let during=std.sys.Clock.now()
     for i in 0u64..plan.len() {
@@ -154,14 +160,14 @@ pub fn check_hunt(b: BatchOptions,t: Target,selected: [Frame])
     let o=b.single
     let frames: Vec<Frame> = []
     if b.probe>0 {
-        let tested=probes(selected[0..std.num.min(selected.len(),b.probe)],t,o.out,o.threads,b.stride)?
+        let tested=sample_probes(selected[0..std.num.min(selected.len(),b.probe)],t,o.out,o.threads,b.stride,o.wall,0)?
         for p in tested { frames.push(p.location()?) }
         let lead=tested[0]
         say("Sparse Java leader   seed ${lead.frame.seed}   sampled full ${percent(lead.sampled_full)}   ${lead.samples} points")
     } else { frames=[f for f in selected] }
     if o.verify>0 {
         let n=std.num.min(o.verify,frames.len())
-        let _=verify(o,frames[0..n],t,.Coast)?
+        let _=verify(o,frames[0..n],t,if o.wall { .Fixed } else { .Coast })?
         report_verified(o,t,n)?
     }
 }

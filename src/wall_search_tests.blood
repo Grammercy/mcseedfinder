@@ -1,0 +1,63 @@
+namespace earthfinder;
+
+test "wall search agrees with snapping after a full coordinate lift on both axes" {
+    for m in [5u64,12,15,17,18,20,24] {
+        for w in [8u64,12,14,16,18,26,32] {
+            let g=Grid { m,width:w }
+            let width=g.wall_width()
+            assert width%256==0 && (width.to_f64()-g.span()).abs()<=128.0
+            for a in 0u64..(337*m) {
+                let b=(a%m)+m*((a*17+917)%331)
+                for cells in [g.width,g.rows()] {
+                    let blocks=if cells==w { width } else { width/2 }
+                    let full=g.center(a,b,cells)
+                    let expected=nearest_wall_center(round_pixel(full),blocks)
+                    let x=g.wall_axis(a,b,cells,blocks)
+                    assert x==expected
+                    assert (x+64-(blocks/2).to_i64())%128==0
+                    assert (x.to_f64()-full).abs()<=64.5
+                }
+            }
+        }
+    }
+}
+
+test "wall search preserves separate adjacent maps and removes exact duplicates" {
+    let a=Pose { x:64.0,z:0.0,width:1280.0,score:0.5 }
+    let b=Pose { x:192.0,z:0.0,width:1280.0,score:0.3 }
+    let partial=Pose { x:66.0,z:0.0,width:1280.0,score:0.8 }
+    let outside=Pose { x:29999936.0,z:0.0,width:1280.0,score:0.9 }
+    let v=unique_walls([a,b,a,outside,partial,b])
+    assert v.len()==2 && v[0].x==64.0 && v[1].x==192.0
+}
+
+test "wall search rejects split tiles, oversized walls and unusable probe strides" {
+    let a=Grid { m:17,width:14 }
+    let b=Grid { m:16,width:16 }
+    assert a.wall_width()==1280 && b.wall_width()==1536
+    let o=search_options(["--wall","--frame","0","0","1280","--out","build/partial"])?
+    assert (try wall_sizes(o)).is_err()
+    let fixed=search_options(["--wall","--frame","64","0","1280","--out","build/fixed"])?
+    wall_sizes(fixed)?
+    assert (try options(["--wall"])).is_err()
+    assert (try batch_options(["--wall","--grid","5","--columns","32"])).is_err()
+    assert (try batch_options(["--wall","--probe","2","--stride","12"])).is_err()
+    assert batch_options(["--wall","--thorough","--probe","2","--stride","8"])?.single.wall
+    assert batch_options(["--wall","data/ring.png"])?.single.wall
+}
+
+test "wall search isolates checkpoints while keeping seed selection fixed" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let dir=scratch("build/whole-walls")?
+        defer discard(dir)
+        let t=Target.earth()?
+        let b=batch_options(["--out",dir.clone(),"--wall","--pool","64","--take","4","--quadratic"])?
+        let schedule=std.json.encode(jobs(t,b)?)
+        let _=checkpoint_dir(b,schedule)?
+        b.resume=true
+        let _=checkpoint_dir(b,schedule)?
+        b.single.wall=false
+        assert schedule==std.json.encode(jobs(t,b)?)
+        assert (try checkpoint_dir(b,schedule)).is_err()
+    }
+}

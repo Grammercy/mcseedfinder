@@ -150,6 +150,14 @@ Land overlap is intersection over union. It counts shared land pixels and divide
 
 The finished survey includes ice and tree canopies. The regional report separates exposed ice, snow, and other materials. It labels eight-connected land at block resolution before it samples the footprint of each region. A component that touches the rectangle edge may continue outside the map.
 
+## Search complete map walls
+
+A level-zero map covers 128 × 128 blocks. Its northwest corner lies at −64 plus an integer multiple of 128 on each axis. A two-to-one rectangle of whole maps therefore has a width divisible by 256.
+
+The first noise period is exactly 4,096 maps wide. For a given patch on the first tile, the second patch can only move the result by a whole number of those periods. This preserves the distance to the nearest map boundary. [The coordinate join](src/wall_search.blood) rounds the width and aligns each axis on the first tile, then adds the periods selected by the second tile. This works at negative coordinates too.
+
+With `--wall`, the solver removes duplicate rectangles and ranks the remaining walls at increasing resolutions. The usual refinement tries 27 nearby positions and sizes at each step. Small changes would cut through map tiles, so this search spends that time comparing distinct walls. Each pair proposes its nearest aligned rectangle. A better view can still lie one map over. [The second pass](src/aligned.blood) in `recognize --wall` checks nearby alignments in the stored previews.
+
 ## Keep the coast inside the map wall
 
 On seed 21523034031740, the fitted view began seven blocks inside a row of maps. The resulting 11 × 5 wall cut through North America. Moving eight blocks north crossed a tile boundary and added a row of 11 maps above the northern coast. The automatic view covers 1,236 blocks across and measures 53.29% overlap. The hand-picked 1,284-block view in the gallery uses the same tiles.

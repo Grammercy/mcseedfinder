@@ -6,6 +6,7 @@ pub fn run_search(o: Options,target: Target) -> Vec<Frame> needs { CudaApi,std.s
     defer h.close()
     let s=prepare(h,target,o.grid,o.columns)?
     defer s.close(h)
+    s.wall=o.wall
     let m=h.model(s.basis,o.seed)?
     defer m.close(h)
     let found=search(s,h,target,m,o.limit,o.fraction,o.beam)?
@@ -63,13 +64,14 @@ pub fn cli(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std
             _ => {},
         }
     }
-    let o=options(args)?
+    let o=search_options(args)?
+    wall_sizes(o)?
     if o.help { say(usage()); return }
     let t=load_target(o.mask)?
     let frames: Vec<Frame> = if o.frame is .Some(f) { [f] } else { run_search(o,t)? }
     if o.verify>0 || o.world {
         let n=std.num.min(frames.len(),std.num.max(1u64,o.verify))
-        let mode: FitMode=if o.frame.is_some() { .Fixed } else { .Coast }
+        let mode: FitMode=if o.wall || o.frame.is_some() { .Fixed } else { .Coast }
         let frame=verify(o,frames[0..n],t,mode)?
         if o.world { world(frame,"${o.out}/match-1/finished",t,o.threads)? }
     }

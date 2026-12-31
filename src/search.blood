@@ -25,6 +25,7 @@ pub struct Search {
     pub stages: Vec<Stage>
     pub fields: Vec<Fields>
     pub climate: u64 = 0
+    pub wall: bool = false
 }
 pub fn Search.close(s: Search,h: Engine) needs { CudaApi } {
     for f in s.filters { f.close(h) }
@@ -177,10 +178,11 @@ pub fn proposals(s: Search,h: Engine,m: Model,fraction: f64,keep: u64,mut passes
     defer h.release(right)
     let all_poses: Vec<Pose> = []
     for f in s.filters {
-        let block=propose(h,m,s.table,left,right,f,fraction,keep)?
+        let block=propose(h,m,s.table,left,right,f,fraction,keep,s.wall)?
         passes.push(block.pass)
         for p in block.poses { all_poses.push(p) }
     }
+    if s.wall { return all_poses }
     distinct(move all_poses,std.num.min(3*keep,2700u64))
 }
 pub fn search(s: Search,h: Engine,t: Target,m: Model,limit: u64,fraction: f64,keep: u64) -> Found
@@ -191,7 +193,8 @@ pub fn search(s: Search,h: Engine,t: Target,m: Model,limit: u64,fraction: f64,ke
     let passes: Vec<Pass> = []
     let poses=proposals(s,h,m,fraction,keep,mut passes)?
     if poses.is_empty() { return Found { passes,matches:[] } }
-    let improved=refine(s,h,t,m,move poses)?
+    let improved=if s.wall { rank_walls(s,h,t,m,poses,keep)? }
+        else { refine(s,h,t,m,move poses)? }
     let matches=shortlist(s,h,t,m,improved,limit)?
     Found { passes,matches }
 }

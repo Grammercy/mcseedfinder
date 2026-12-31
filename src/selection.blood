@@ -325,16 +325,16 @@ pub fn pair_locations(a: Index,b: Index,g: Grid) -> PairList fails { Problem } {
 
 pub struct Proposals { pub pass: Pass, pub poses: Vec<Pose> }
 pub fn propose(h: Engine,model: Model,table: Buffer,left: Buffer,right: Buffer,f: Filter,
-    fraction: f64,keep: u64) -> Proposals needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    fraction: f64,keep: u64,wall: bool) -> Proposals needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let a=patches(h,model,left,0,f,fraction)?
     defer h.release(a.data)
     let b=patches(h,model,right,1,f,fraction)?
     defer h.release(b.data)
     let grid=f.grid
     let pairs=pair_locations(a.index,b.index,grid)?
-    join_patches(h,table,f,a,b,pairs,keep)?
+    join_patches(h,table,f,a,b,pairs,keep,wall)?
 }
-pub fn join_patches(h: Engine,table: Buffer,f: Filter,a: Patches,b: Patches,pairs: PairList,keep: u64)
+pub fn join_patches(h: Engine,table: Buffer,f: Filter,a: Patches,b: Patches,pairs: PairList,keep: u64,wall: bool)
     -> Proposals needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let grid=f.grid
     let pass=pairs.pass
@@ -358,6 +358,7 @@ pub fn join_patches(h: Engine,table: Buffer,f: Filter,a: Patches,b: Patches,pair
     for k in take {
         let p=a.index.positions[pairs.indices[2*k].to_u64()]
         let q=b.index.positions[pairs.indices[2*k+1].to_u64()]
+        if wall { v.push(grid.wall_pose(p,q,host[k])); continue }
         let x=grid.center(p%na,q%nb,grid.width)
         let z=grid.center(p/na,q/nb,grid.rows())
         v.push(Pose { x:x.to_f32(),z:z.to_f32(),width:grid.span().to_f32(),score:host[k] })

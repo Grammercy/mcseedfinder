@@ -154,6 +154,29 @@ Land overlap is a percentage. The other scores run from 0 to 100. A positive cha
 
 To repeat this comparison, use the two command blocks in the [shoreline experiment](#how-much-does-the-shoreline-filter-change). Run the hunt once with `--shorelines` and once with `--quadratic`, using separate output directories. In the sample commands, replace `shoreline-samples.tsv` with `quadratic.tsv` and both occurrences of `185` with `399`.
 
+## Searching whole map walls
+
+In four paired hunts, adding `--wall` cut the mean time per batch of 128 seeds from 28.60 to 23.86 seconds (16.6%). Both searches used the same 512 seeds. The wall search took less time in every pair. The [timings](results/blood/measurements/wall-time.tsv) cover the entire `hunt` process, including seed selection and writing checkpoints. The CPU quota was 21% of one core, with a 13 ms period. Other work was running. Absolute times depend on that limit.
+
+After each hunt I ran the same `sketch --alternates` and `recognize --wall` commands. The [results by seed](results/blood/measurements/wall-preview.tsv) compare complete map rectangles estimated from the noise. Higher is better. Outline and open water are scores on a scale of 0 to 100. Minecraft did not generate these worlds.
+
+| Initial search | Land overlap | Outline | Open water |
+| --- | ---: | ---: | ---: |
+| Free placement | 44.33% | 21.33 | 78.63 |
+| Whole maps | 44.89% | 23.03 | 79.50 |
+
+The mean paired gains were 0.56 ± 0.31 percentage points for overlap, 1.71 ± 0.30 points for the outline and 0.87 ± 0.61 points for open water. Each margin is 1.96 times the standard error of the 512 differences. The comparison covers one grid and one filter.
+
+For the first pair, use `start=835977216` in both runs. Add `--wall` to the second hunt and give it its own output directory. The next pairs start at 836042752, 836108288 and 836173824. Alternate which search runs first.
+
+```bash
+start=835977216
+out=run/free-$start
+build/earthfinder hunt --quadratic --start "$start" --pool 65536 --take 128 --grid 17 --columns 14 --fraction 0.00087 --beam 280 --ice 0.009 --device cuda --threads 2 --limit 6 --out "$out"
+build/earthfinder sketch "$out" --alternates --device cuda --threads 2 --out "$out/more"
+build/earthfinder recognize "$out/more" --wall --rays 3 --keep 128 --sheets 1 --detail --device cuda --threads 2 --out "$out/all"
+```
+
 ## Grouped Minecraft samples
 
 At a spacing of 16 blocks, the Java sampler ran **1.58× as fast** on the median pair. It won 9 of 12 comparisons at that spacing. The [84 paired runs](results/blood/measurements/java-groups.tsv) found no differences across 177,660 sampled columns, including heights and biomes where requested.

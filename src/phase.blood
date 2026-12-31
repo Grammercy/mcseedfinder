@@ -43,6 +43,8 @@ pub fn lift(a: u64, b: u64, m: u64) -> i64 {
     (a.to_i64() + 337 * n * t + cycle / 2) % cycle - cycle / 2
 }
 pub fn Grid.center(g: Grid, a: u64, b: u64, cells: u64) -> f64 {
-    let p = lift(a,b,g.m)
+    g.axis(lift(a,b,g.m),cells)
+}
+pub fn Grid.axis(g: Grid,p: i64,cells: u64) -> f64 {
     (p.to_f64() - (cells / 2).to_f64() + (cells - 1).to_f64() * 0.5) * g.pitch()
 }

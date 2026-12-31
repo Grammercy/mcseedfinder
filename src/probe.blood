@@ -67,10 +67,6 @@ pub fn rate_probe(original: Frame,box: Frame,step: u64,mask: [u8],t: Target,refs
     } else { full }
     Probe { proposal:place(original),frame:place(f),stride:step,samples:mask.len(),sampled_full:full,sampled_visible:visible,regions,rank,ocean,shore,marks }
 }
-pub fn probes(frames: [Frame],t: Target,out: str,threads: u64,step: u64)
-    -> Vec<Probe> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
-    sample_probes(frames,t,out,threads,step,false,0)?
-}
 pub fn sample_probes(frames: [Frame],t: Target,out: str,threads: u64,step: u64,fixed: bool,sheets: u64)
     -> Vec<Probe> needs { std.sys.Fs,std.sys.Process,std.sys.Env,std.sys.Clock,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
     let dir=scratch(out)?

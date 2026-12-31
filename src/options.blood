@@ -9,6 +9,7 @@ pub struct Options {
     pub limit: u64 = 5
     pub verify: u64 = 0
     pub world: bool = false
+    pub wall: bool = false
     pub out: str = ""
     pub threads: u64 = 6
     pub fraction: f64 = 0.00053
@@ -30,6 +31,12 @@ pub fn next_arg(args: [str],mut i: u64) -> str fails { Problem } {
     value
 }
 pub fn options(args: [str]) -> Options fails { Problem } {
+    parse_options(args,false)?
+}
+pub fn search_options(args: [str]) -> Options fails { Problem } {
+    parse_options(args,true)?
+}
+priv fn parse_options(args: [str],searching: bool) -> Options fails { Problem } {
     let opt=Options {}
     let i=0u64
     while i<args.len() {
@@ -43,6 +50,10 @@ pub fn options(args: [str]) -> Options fails { Problem } {
             "--grid" => { opt.grid=arg_u64(next_arg(args,mut i)?)? },
             "--limit" => { opt.limit=arg_u64(next_arg(args,mut i)?)? },
             "--verify" => { opt.verify=arg_u64(next_arg(args,mut i)?)? },
+            "--wall" => {
+                if !searching { fail Problem { message:"This command does not search for map walls" } }
+                opt.wall=true
+            },
             "--world" => { opt.world=true },
             "--beam" => { opt.beam=arg_u64(next_arg(args,mut i)?)? },
             "--fraction" => {
@@ -102,15 +113,15 @@ pub fn usage() -> str {
 Search one signed 64-bit seed
 earthfinder [MASK] [--seed N] [--device auto|cpu|cuda] [--out DIR]
             [--grid M] [--columns W ...] [--threads N] [--limit N]
-            [--verify N] [--world] [--fraction P] [--beam N]
+            [--verify N] [--world] [--wall] [--fraction P] [--beam N]
 earthfinder [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
 
 Search selected offsets
 earthfinder plan [MASK] [--pool N --take N --start N --rounds N]
-earthfinder hunt [MASK] --out DIR [--resume] [--ice WEIGHT] [--shorelines|--quadratic|--thorough]
+earthfinder hunt [MASK] --out DIR [--wall] [--resume] [--ice WEIGHT] [--shorelines|--quadratic|--thorough]
             [--model MODEL.npz|analytic] [--pool N --take N --start N --rounds N]
             [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|cuda]
-earthfinder adapt --out DIR --cycles N [--shorelines|--quadratic] [--take N --rounds N --start N --resume]
+earthfinder adapt --out DIR --cycles N [--wall] [--shorelines|--quadratic] [--take N --rounds N --start N --resume]
 earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [--probe N]
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
 earthfinder train --out MODEL.npz OBSERVATIONS.npz ...

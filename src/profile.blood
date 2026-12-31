@@ -46,7 +46,7 @@ priv fn profile_once(r: Rapid,h: Engine,o: Options,f: Filter) -> Breakdown
     let gathered=h.timestamp()?
     let pairs=pair_locations(left.index,right.index,g)?
     let paired=h.timestamp()?
-    let merged=join_patches(h,r.search.table,f,left,right,pairs,2080)?
+    let merged=join_patches(h,r.search.table,f,left,right,pairs,2080,false)?
     let finish=h.timestamp()?
     Breakdown { device:h.name(),layers_ms:elapsed(start,ready),tiles_ms:elapsed(ready,tiled),correlation_ms:elapsed(tiled,scored),
         peaks_ms:elapsed(scored,selected),gather_ms:elapsed(selected,gathered),congruences_ms:elapsed(gathered,paired),

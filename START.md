@@ -139,7 +139,33 @@ build/earthfinder confirm run/batch --verify 1 --out run/checked
 
 Run `build/earthfinder regions run/checked/match-1` to check the Australian, Greenland and Antarctic footprints. The `ocean` values report the clearest Atlantic, Southern and Indian Ocean paths in reference pixels. A zero means a land barrier blocks the corridor. Ice and snow counts are available only for finished surveys.
 
-The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+The checkpoint manifest covers the mask, schedule, model, and search settings. You can switch devices when resuming. Give a changed search its own directory. The fast Earth search uses format 3 by default, format 4 with `--shorelines` and format 5 with `--quadratic`. A hunt with `--wall` uses format 6. You can read older results with `sketch` or `screen`, but you need a fresh output directory to run the new scoring rules on those seeds.
+
+## Search whole maps
+
+If you want a 10 × 5 wall with no partial tiles, search at a width of 1,280 blocks.
+
+```bash
+build/earthfinder hunt --wall --quadratic --grid 17 --columns 14 --pool 4096 --take 6 --out run/walls
+build/earthfinder hunt --wall --quadratic --grid 17 --columns 14 --pool 4096 --take 6 --out run/walls --resume --probe 2 --stride 16 --verify 1
+```
+
+The first command proposes complete walls. The second asks Minecraft to sample two of them and check one at block resolution. The center and width stay fixed during those checks. You can choose a stride of 4, 8, 16 or 32 blocks.
+
+| Width in blocks | Maps | Search settings |
+| ---: | ---: | --- |
+| 768 | 6 × 3 | `--grid 21 --columns 12` |
+| 1,280 | 10 × 5 | `--grid 17 --columns 14` |
+| 1,536 | 12 × 6 | `--grid 16 --columns 16` |
+| 1,792 | 14 × 7 | `--grid 14 --columns 16` |
+
+The wall width rounds to the nearest multiple of 256 blocks, up to 4,096. You can also use `--wall` with one seed, another mask or `adapt`. To try a six-by-three wall with the ring, run the command below.
+
+```bash
+build/earthfinder data/ring.png --seed 42 --grid 21 --columns 12 --wall --out run/ring-wall
+```
+
+For an existing search, use [`recognize --wall`](#try-a-different-outline-on-the-same-locations) to compare nearby map boundaries. [See the paired timings](BENCHMARKS.md#searching-whole-map-walls).
 
 ## Try a different outline on the same locations
 

@@ -1,0 +1,76 @@
+namespace earthfinder;
+
+pub fn Grid.wall_width(g: Grid) -> u64 {
+    256*round_pixel(g.span()/256.0).to_u64()
+}
+
+// The first period is 4096 level-zero maps. Place the wall once on
+// that tile, then move it by the whole periods chosen by the join.
+pub fn Grid.wall_axis(g: Grid,a: u64,b: u64,cells: u64,blocks: u64) -> i64 {
+    let original=g.axis(a.to_i64(),cells)
+    let periods=(lift(a,b,g.m)-a.to_i64())/(337*g.m).to_i64()
+    nearest_wall_center(round_pixel(original),blocks)+periods*PERIOD.to_i64()
+}
+
+pub fn Grid.wall_pose(g: Grid,a: u64,b: u64,score: f32) -> Pose {
+    let w=g.wall_width()
+    let left=337*g.m
+    let right=331*g.m
+    let x=g.wall_axis(a%left,b%right,g.width,w)
+    let z=g.wall_axis(a/left,b/right,g.rows(),w/2)
+    Pose { x:x.to_f32(),z:z.to_f32(),width:w.to_f32(),score }
+}
+
+pub fn wall_sizes(o: Options) fails { Problem } {
+    if !o.wall { return }
+    if o.frame is .Some(f) {
+        if !aligned_wall(f) || f.width>4096 { fail Problem { message:"The frame must cover complete maps up to 4096 blocks wide" } }
+        return
+    }
+    for w in o.columns {
+        let g=Grid { m:o.grid,width:w }
+        if g.wall_width()>4096 {
+            fail Problem { message:"The nearest wall for $w columns exceeds 4096 blocks. Increase --grid or reduce --columns." }
+        }
+    }
+}
+
+priv fn unique_walls(start: [Pose]) -> Vec<Pose> {
+    let seen: Set<Cell> = Set.new()
+    let out: Vec<Pose> = Vec.with_capacity(start.len())
+    for p in start {
+        let f=Frame { seed:0,x:p.x.to_i64(),z:p.z.to_i64(),width:p.width.to_u64() }
+        if aligned_wall(f) && seen.insert(Cell { x:f.x,z:f.z,scale:f.width.to_i64() }) { out.push(p) }
+    }
+    out
+}
+
+// A shift of a few blocks would split a map. Spend the refinement
+// budget evaluating distinct complete walls at increasing resolution.
+pub fn rank_walls(s: Search,h: Engine,t: Target,m: Model,start: [Pose],beam: u64)
+    -> Vec<Pose> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let poses=unique_walls(start)
+    if poses.is_empty() { return [] }
+    for k in 0u64..s.stages.len() {
+        let step=s.stages[k]
+        let batch=std.num.max(1u64,12000000/(step.width*step.width/2))
+        let scores: Vec<f32> = Vec.with_capacity(poses.len())
+        let j=0u64
+        while j<poses.len() {
+            let end=std.num.min(j+batch,poses.len())
+            let part=evaluate(s,h,t,m,poses[j..end],s.fields[k],step.layers,step.smoothing,0.14)?
+            for v in part { scores.push(v) }
+            j=end
+        }
+        let keep=if k==0 { beam } else if k+1==s.stages.len() { step.keep } else { s.stages[k-1].keep }
+        let ids=top_ids(scores,keep)
+        let next: Vec<Pose> = Vec.with_capacity(ids.len())
+        for i in ids {
+            let p=poses[i]
+            p.score=scores[i]
+            next.push(p)
+        }
+        poses=move next
+    }
+    poses
+}
