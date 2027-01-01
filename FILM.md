@@ -99,6 +99,49 @@ Each job contains the zero-based frame index, seed, center X and center Z. Java 
 
 For longer films, use groups of up to 256 frames. Give each group a separate range of seeds. A group can include frames from different scenes. Assemble the list of wall folders in playback order, one per source frame. `film-sequence` rejects missing or extra walls and repeated seeds across groups. It keeps the given order. Use `film-compose` only when holding shots or repeating seeds is acceptable.
 
+## Search the whole film for small details
+
+Use this route for a long film or for frames with arms, fingers and narrow gaps. It compares every frame with the same terrain in one pass, then gives each frame its own seed.
+
+The guide is a 512 × 384 picture with one bit per pixel.
+
+```bash
+d=run/film
+bin=build/earthfinder
+ffmpeg -v error -i input.mp4 -an \
+  -vf "fps=30,scale=512:384:flags=area,format=gray,lut=y='if(gte(val,128),255,0)',format=monob" \
+  -pix_fmt monob -f rawvideo "$d/guide.mono"
+"$bin" film-scan "$d/guide.mono" 1 8192 896 1024 "$d/hits.bin"
+"$bin" film-match "$d/guide.mono" "$d/jobs.tsv" "$d/hits.bin"
+```
+
+`film-scan` takes the first seed, the number of seeds, the regions per seed and the number of walls to keep for each frame. Supply more seeds than frames. Use several hundred regions per seed, because each new seed costs about 46 ms of setup. On an RTX 2070 Mobile, 6,572 frames take about 0.5 ms per region. The example above searches 7,340,032 regions in about an hour.
+
+The scan relies on how Minecraft builds terrain. Continents, erosion and ridges each add two stacks of noise, and every layer repeats after 256 cells. The layers with cells of 512 blocks or less fit in small tables that cover the whole world for one seed. The scan looks those up and computes only the broad layers. It leaves out small height variations, so about 6% of its samples differ from the full estimate. `film-match` checks the kept walls with the full estimate.
+
+A good wall has about as much land as its frame. The scan sorts the walls in each region by land area, and each frame reads only those within 18 of its own 192 samples.
+
+To continue a search or split it between computers, scan another range of seeds into a second file. Pass all of the files to `film-match`.
+
+`film-match` samples each kept wall every 8 blocks. It scores four things:
+
+* Wrong pixels.
+* Land or water with nothing of its color nearby in the guide, and the reverse. This counts double.
+* How much of each narrow part is present and separate from its surroundings. Losing one arm costs more than losing the same area in small pieces.
+* The share of all narrow pixels that is missing. Every narrow pixel counts the same here, so many small gaps add up.
+
+Walls with likely ice get a penalty. An auction then assigns the seeds. Pass `jobs.tsv` to `film-seeds` and the finished walls to `film-sequence`. Skip `film-refine` here, because its score gives more weight to large areas and can undo these choices.
+
+White land in the picture can end up dark green or snowy. Add `--desert PERCENT` to prefer sand and badlands, which stand out from the sea.
+
+```bash
+"$bin" film-match --desert 40 "$d/guide.mono" "$d/jobs.tsv" "$d/hits.bin"
+```
+
+A wall that is too cool for desert pays PERCENT / 100 on top of its cost, and a partly warm wall pays less. At 0 or without the option, only the shape and ice count. Higher numbers give more sand and weaker shapes.
+
+Searching more terrain improves the match slowly. In a test with 108 detailed frames, eight times as many regions lowered the mean cost from 2.90 to 2.69.
+
 ## Replace weak shots after Minecraft generates the maps
 
 A small island or a village can break a silhouette even when the coastline matches. Use the finished maps to check the shape again. Put the original wall folders in playback order, then append any alternatives. Every folder needs its own seed. The first pass also works without alternatives.

@@ -1,0 +1,235 @@
+namespace earthfinder;
+
+// Score every wall in a landscape against every frame of the film. The
+// terrain costs the same however many frames look at it.
+// A hit packs its cost, a tie number, its region and its place in that
+// region. Blank frames fit thousands of walls perfectly. The tie number
+// spreads each frame's picks over the whole scan, so they do not all
+// fight over the first few seeds.
+pub struct ScanPool { pub limit: u64,pub hits: Vec<u64> }
+priv const NOTHING: u64 = 0xffffffffffffffff;
+
+@overflow(wrap)
+pub fn scan_hit(cost: u64,frame: u64,r: u64,wall: u64) -> u64 {
+    (cost<<53)|((mix64((frame<<32)^r)&8191)<<40)|(r<<13)|wall
+}
+
+pub fn ScanPool.add(mut p: ScanPool,hit: u64,keep: u64) {
+    if hit>=p.limit { return }
+    p.hits.push(hit)
+    if p.hits.len()>=2*keep {
+        p.hits.sort()
+        p.hits.truncate(keep)
+        p.limit=p.hits[keep-1]
+    }
+}
+
+// No wall at or above this packed score can enter the pool.
+@overflow(wrap)
+pub fn ScanPool.cap(p: ScanPool) -> f32 {
+    std.num.min(((p.limit>>53)+1)<<13,NO_WALL).to_f32()
+}
+
+// Sort the walls of a region by land area and lay out their words for
+// the kernel. A place names a wall by its southeast map. Identical walls
+// of plain sea or plain land stop at 64.
+priv const SLACK: u64 = 14;
+@overflow(wrap)
+pub fn sort_walls(maps: [f32],mut out: [f32]) {
+    let bits=[m.to_u32() for m in maps]
+    let count=Vec.filled(STARTS,0u64)
+    let area=Vec.filled(8192,0u64)
+    for at in 0u64..8192 {
+        if at%128<3 { continue }
+        area[at]=(bits[at-3]|(bits[at-2]<<16)).popcount().to_u64()+(bits[at-1]|(bits[at]<<16)).popcount().to_u64()
+    }
+    let whole=Vec.filled(8192,255u64)
+    for y in 2u64..64 {
+        for x in 3u64..128 {
+            let at=128*y+x
+            let n=area[at-256]+area[at-128]+area[at]
+            if (n==0 || n==192) && count[n]>=64 { continue }
+            whole[at]=n
+            count[n]+=1
+        }
+    }
+    let next=0u64
+    for n in 0u64..STARTS {
+        out[n]=next.to_f32()
+        let size=count[n]
+        count[n]=next
+        next+=size
+    }
+    for at in 259u64..8192 {
+        let n=whole[at]
+        if n==255 { continue }
+        let k=count[n]
+        count[n]+=1
+        out[PLACES+k]=at.to_f32()
+        for r in 0u64..3 {
+            let m=at+128*r-259
+            out[STARTS+6*k+2*r]=std.f32.from_bits(bits[m]|(bits[m+1]<<16))
+            out[STARTS+6*k+2*r+1]=std.f32.from_bits(bits[m+2]|(bits[m+3]<<16))
+        }
+    }
+}
+
+// Twelve packed words, then the range of land areas worth reading.
+@overflow(wrap)
+pub fn scan_target(mut out: Vec<f32>,code: [u64]) {
+    for v in code { push_halves(mut out,v) }
+    let area=code[0].popcount()+code[1].popcount()+code[2].popcount()
+    out.push((if area>SLACK { area-SLACK } else { 0u64 }).to_f32())
+    out.push(std.num.min(area+SLACK+1,193).to_f32())
+}
+
+@overflow(wrap)
+priv fn push_halves(mut out: Vec<f32>,w: u64) {
+    out.push(std.f32.from_bits((w&0xffffffff).to_u32()))
+    out.push(std.f32.from_bits((w>>32).to_u32()))
+}
+
+// Region numbers run through every region of one seed before the next.
+pub fn scan_frame(hit: u64,seed: i64,regions: u64) -> Frame {
+    let place=hit&0xffffffffff
+    let r=place>>13
+    let p=place&8191
+    let f=panel_frame(seed+(r/regions).to_i64(),r%regions)
+    Frame { seed:f.seed,x:f.west()+128*((p%128).to_i64()-1),z:f.north()+128*(p/128).to_i64()-64,width:768 }
+}
+
+pub fn film_scan(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=6 { fail Problem { message:"Use film-scan GUIDE.mono FIRST_SEED SEEDS REGIONS KEEP HITS.bin" } }
+    let src=read_file(args[0])?
+    let count=shape_count(src)?
+    let seed=arg_i64(args[1])?
+    let seeds=arg_u64(args[2])?
+    let regions=arg_u64(args[3])?
+    let keep=arg_u64(args[4])?
+    if count>65536 || seeds<1 || seeds>1048576 || regions<1 || regions>65536 || seeds*regions>134217728 || keep<1 || keep>4096 {
+        fail Problem { message:"Use up to 65,536 frames, 1,048,576 seeds, 65,536 regions per seed, 134,217,728 regions in all and 4,096 hits per frame" }
+    }
+    check_seeds(seed,seeds)?
+    let pools: Vec<ScanPool> = []
+    let codes: Vec<f32> = Vec.with_capacity(TARGET*count)
+    // Neighboring work items run in lockstep. Frames with the same land
+    // area read the same walls, so they finish together.
+    let all=[shape_code(g) for g in shape_guides(src,count)]
+    let size=[c[0].popcount()+c[1].popcount()+c[2].popcount() for c in all]
+    let order=[i for i in 0u64..count]
+    order.sort_by(|a: u64,b: u64| -> std.Ordering { size[a].cmp(size[b]) })
+    for i in order {
+        scan_target(mut codes,all[i])
+        pools.push(ScanPool { limit:NOTHING,hits:[] })
+    }
+    let b=noise_basis()
+    let h=engine("cuda",2)?
+    defer h.close()
+    let table=preview_table(h,true)?
+    defer h.release(table)
+    let targets=h.upload(move codes)?
+    defer h.release(targets)
+    let cfg=h.upload([count.to_f32()])?
+    defer h.release(cfg)
+    let start=std.sys.Clock.now()
+    let land=0u64
+    let gpu=0u64
+    let caps=Vec.filled(count,NO_WALL.to_f32())
+    let none=Buffer {}
+    for s in 0u64..seeds {
+        let world=periods(h,b,seed+s.to_i64())?
+        defer world.close(h)
+        let k=0u64
+        while k<regions {
+            let n=std.num.min(64u64,regions-k)
+            let at=std.sys.Clock.now()
+            let shores=world.shores(h,b,table,[panel_frame(seed+s.to_i64(),k+i) for i in 0u64..n])?
+            defer h.release(shores)
+            let maps=h.download(shores)?
+            land+=std.sys.Clock.now()-at
+            let lists=Vec.filled(n*SORTED,0.0f32)
+            std.tasks.par_for_chunks_mut(mut lists,SORTED,|r: u64,mut dst: [f32]| -> () { sort_walls(maps[8192*r..8192*(r+1)],mut dst) })
+            let sorted=h.upload(lists.clone())?
+            defer h.release(sorted)
+            let mid=std.sys.Clock.now()
+            let found=h.calculate(.Scan,n*count,cfg,targets,sorted,none,none,none)?
+            defer h.release(found)
+            let best=h.download(found)?
+            gpu+=std.sys.Clock.now()-mid
+            for r in 0u64..n {
+                for i in 0u64..count {
+                    let v=best[r*count+i]
+                    if v>=caps[i] { continue }
+                    let hit=v.to_u64()
+                    pools[i].add(scan_hit(hit>>13,order[i],s*regions+k+r,lists[r*SORTED+PLACES+(hit&8191)].to_u64()),keep)
+                    caps[i]=pools[i].cap()
+                }
+            }
+            k+=n
+        }
+        if (s+1)%256==0 || s+1==seeds {
+            say("${s+1} of $seeds seeds, $count frames, ${(std.sys.Clock.now()-start)/1000000} ms, ${land/1000000} ms terrain, ${gpu/1000000} ms matching")
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(count*keep*32)
+    let rank=Vec.filled(count,0u64)
+    for i in 0u64..count { rank[order[i]]=i }
+    for i in rank {
+        pools[i].hits.sort()
+        for j in 0u64..keep {
+            let hit=if j<pools[i].hits.len() { pools[i].hits[j] } else { NOTHING }
+            let f=if hit==NOTHING { Frame { seed:0,x:0,z:0,width:0 } } else { scan_frame(hit,seed,regions) }
+            out.push_u64_le(f.width)
+            out.push_u64_le(shifted(f.seed))
+            out.push_u64_le(shifted(f.x))
+            out.push_u64_le(shifted(f.z))
+        }
+    }
+    write_file(args[5],out)?
+}
+
+test "the scan kernel finds the same best wall as counting every cell" {
+    let maps=[(mix64(i+1)&mix64(i+9000)&65535).to_f32() for i in 0u64..8192]
+    let code=[mix64(i+70000)&(if i<3 { mix64(i+80000) } else { 0xffffffffffffffffu64 }) for i in 0u64..12]
+    let area=code[0].popcount()+code[1].popcount()+code[2].popcount()
+    let least=NO_WALL
+    for y in 2u64..64 {
+        for x in 3u64..128 {
+            let cost=0u64
+            let size=0u64
+            for r in 0u64..3 {
+                let word=0u64
+                for j in 0u64..4 { word|=maps[128*(y+r-2)+x+j-3].to_u64()<<(16*j) }
+                size+=word.popcount()
+                for bit in 0u64..64 {
+                    if ((word^code[r])>>bit)&1==0 { continue }
+                    for p in 0u64..3 { cost+=((code[3+3*p+r]>>bit)&1)<<p }
+                }
+            }
+            if size+SLACK<area || size>area+SLACK { continue }
+            least=std.num.min(least,cost)
+        }
+    }
+    let list=Vec.filled(SORTED,0.0f32)
+    sort_walls(maps,mut list)
+    let target: Vec<f32> = []
+    scan_target(mut target,code)
+    let out=[0.0f32;1]
+    k_scan(0,0,mut out,[1.0f32],target,list)
+    assert least<NO_WALL && out[0].to_u64()>>13==least
+}
+
+test "equal fits come from all over the scan" {
+    let pool=ScanPool { limit:NOTHING,hits:[] }
+    for r in 0u64..4096 { pool.add(scan_hit(0,5,r,300),64) }
+    pool.hits.sort()
+    pool.hits.truncate(64)
+    let late=0u64
+    for v in pool.hits {
+        assert v&8191==300
+        if ((v&0xffffffffff)>>13)>=2048 { late+=1 }
+    }
+    assert late>=16 && late<=48
+    pool.add(scan_hit(1,5,7,300),64)
+    assert pool.hits.len()==64
+}

@@ -1,0 +1,88 @@
+namespace earthfinder;
+
+priv const SHRINK: f64 = 331.0/337.0;
+// A little below sea level, because hills outnumber pits near the coast.
+priv const SHORE: f32 = -0.03;
+
+pub struct Periods { pub world: World,pub perm: Buffer,pub grad: Buffer,pub table: Buffer }
+
+priv fn second(j: u64) -> bool { (j>=9 && j<18) || (j>=23 && j<28) || (j>=31 && j<34) || j>=37 }
+priv fn wrapped(v: f64,n: f64) -> f64 { v-n*(v/n).floor() }
+
+pub fn period_phases(b: Basis,world: World) -> Vec<f32> {
+    let cfg: Vec<f32> = Vec.with_capacity(161)
+    for j in 0u64..40 {
+        let f=b.layers[j].frequency
+        let gap=if second(j) { 32.0*SHRINK } else { 32.0f64 }
+        let shift=if second(j) { 0.0f64 } else { 16.0f64 }
+        cfg.push(wrapped(world.origins[3*j]+shift*f,256.0).to_f32())
+        cfg.push(wrapped(world.origins[3*j+1]+shift*f,256.0).to_f32())
+        cfg.push((gap*f).to_f32())
+    }
+    cfg.push(0.0)
+    for j in 0u64..40 { cfg.push(world.offsets[3*j+2]) }
+    cfg
+}
+pub fn periods(h: Engine,b: Basis,seed: i64) -> Periods needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let world=b.world(seed)
+    let perm=h.upload([v.to_f32() for v in world.permutation])?
+    errdefer h.release(perm)
+    let grad=h.upload(world.gradients.clone())?
+    errdefer h.release(grad)
+    let a=h.upload(period_phases(b,world))?
+    defer h.release(a)
+    let none=Buffer {}
+    let table=h.calculate(.Period,LOOPS,a,perm,grad,none,none,none)?
+    Periods { world,perm,grad,table }
+}
+pub fn Periods.close(p: Periods,h: Engine) needs { CudaApi } {
+    h.release(p.perm)
+    h.release(p.grad)
+    h.release(p.table)
+}
+
+// Land bits for every map in each region. A map is one float from 0
+// through 65,535.
+pub fn Periods.shores(p: Periods,h: Engine,b: Basis,depth: Buffer,frames: [Frame]) -> Buffer
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let meta: Vec<f32> = Vec.with_capacity(165*frames.len())
+    for f in frames {
+        p.world.phases(b,f.x.to_f64(),f.z.to_f64(),f.width.to_f32(),mut meta)
+        for j in 0u64..40 { meta.push(p.world.offsets[3*j+2]) }
+        let x=(f.x-8176).to_f64()
+        let z=(f.z-4080).to_f64()
+        meta.push(wrapped((x-16.0)/32.0,4096.0).to_f32())
+        meta.push(wrapped((z-16.0)/32.0,4096.0).to_f32())
+        meta.push(wrapped(x/(32.0*SHRINK),4096.0).to_f32())
+        meta.push(wrapped(z/(32.0*SHRINK),4096.0).to_f32())
+    }
+    let a=h.upload([(1.0/SHRINK).to_f32(),SHORE])?
+    defer h.release(a)
+    let m=h.upload(move meta)?
+    defer h.release(m)
+    h.calculate(.Shore,8192*frames.len(),a,p.perm,p.grad,m,p.table,depth)?
+}
+
+test "a table entry equals the noise it stands for anywhere in the world" {
+    let b=noise_basis()
+    let w=b.world(610003)
+    let perm=[v.to_f32() for v in w.permutation]
+    let cfg=period_phases(b,w)
+    let full=LOOP*LOOP
+    for side in 0u64..2 {
+        let first=2+9*side
+        let gap=if side==0 { 32.0f64 } else { 32.0*SHRINK }
+        // Sample 1,234 by 77, seen again 20 and -31 repeats away.
+        let i=side*full+77*LOOP+1234
+        let out=[0.0f32;1]
+        k_period(i,i,mut out,cfg,perm,w.gradients)
+        let x=(1234.0+20.0*4096.0)*gap+(if side==0 { 16.0f64 } else { 0.0f64 })
+        let z=(77.0-31.0*4096.0)*gap+(if side==0 { 16.0f64 } else { 0.0f64 })
+        let meta: Vec<f32> = []
+        w.phases(b,x,z,512.0,mut meta)
+        for j in 0u64..40 { meta.push(w.offsets[3*j+2]) }
+        let direct=0.0f32
+        for j in first..first+4 { direct+=compact_noise(perm,w.gradients,meta,0,0,j,0.0,0.0) }
+        assert (direct-out[0]).abs()<0.002
+    }
+}

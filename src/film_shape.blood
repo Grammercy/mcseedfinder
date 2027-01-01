@@ -1,0 +1,276 @@
+namespace earthfinder;
+
+// Limbs, fingers and narrow gaps carry a silhouette. A guide frame keeps
+// them as separate parts, so a wall cannot make up for a lost arm with a
+// neat body. The guide is a 512 × 384 picture with one bit per pixel.
+priv const GUIDE_BYTES: u64 = 24576;
+// Two empty words and 30 repeated rows surround the picture. A part that
+// continues past the edge keeps its width there.
+priv const WIDE: u64 = 10;
+priv const TALL: u64 = 444;
+// Anything a disk of this radius cannot enter is a detail.
+priv const REACH: u64 = 14;
+
+@derive(Copy)
+pub struct PartCell { pub at: u64,pub mass: u64 }
+pub struct Part { pub land: bool,pub mass: u64,pub cells: Vec<PartCell> }
+pub struct ShapeGuide {
+    pub land: Vec<u64>
+    // Seven bit planes count the land pixels in each 8 × 8 cell.
+    pub planes: Vec<u64>
+    pub total: u64
+    pub size: u64
+    pub parts: Vec<Part>
+    // Land minus water pixels in each 32 × 32 cell, then the same with thin
+    // parts counted twelve times.
+    pub share: Vec<i64>
+    pub pull: Vec<i64>
+}
+
+pub fn shape_count(data: [u8]) -> u64 fails { Problem } {
+    if data.is_empty() || data.len()%GUIDE_BYTES!=0 {
+        fail Problem { message:"The guide must contain whole 512 × 384 frames with one bit per pixel" }
+    }
+    data.len()/GUIDE_BYTES
+}
+
+@overflow(wrap)
+priv fn widen(mut row: [u64]) {
+    let last=0u64
+    for i in 0u64..WIDE {
+        let v=row[i]
+        let next=if i+1<WIDE { row[i+1] } else { 0u64 }
+        row[i]=v|(v<<1)|(last>>63)|(v>>1)|(next<<63)
+        last=v
+    }
+}
+
+// Every pixel within REACH of a set pixel.
+@overflow(wrap)
+priv fn near(src: [u64]) -> Vec<u64> {
+    let out=Vec.filled(WIDE*TALL,0u64)
+    let row=Vec.filled(WIDE,0u64)
+    for y in 0u64..TALL {
+        for i in 0u64..WIDE { row[i]=src[y*WIDE+i] }
+        let dy=REACH+1
+        let w=0u64
+        while dy>0 {
+            dy-=1
+            while (w+1)*(w+1)+dy*dy<=REACH*REACH { widen(mut row); w+=1 }
+            for i in 0u64..WIDE {
+                if y>=dy { out[(y-dy)*WIDE+i]|=row[i] }
+                if y+dy<TALL { out[(y+dy)*WIDE+i]|=row[i] }
+            }
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn narrow_pixels(mask: [u64]) -> Vec<u64> {
+    let gone=near([~v for v in mask])
+    let core=[mask[i]&~gone[i] for i in 0u64..mask.len()]
+    let kept=near(core)
+    [mask[i]&~kept[i] for i in 0u64..mask.len()]
+}
+
+@overflow(wrap)
+priv fn cell_counts(mask: [u64]) -> Vec<u64> {
+    let out=Vec.filled(3072,0u64)
+    for y in 0u64..384 {
+        for x in 0u64..64 {
+            out[y/8*64+x]+=((mask[(y+30)*WIDE+1+x/8]>>(8*(x%8)))&255).popcount()
+        }
+    }
+    out
+}
+
+priv fn add_parts(mut parts: Vec<Part>,counts: [u64],land: bool) {
+    let seen=Vec.filled(3072,false)
+    for start in 0u64..3072 {
+        if seen[start] || counts[start]==0 { continue }
+        seen[start]=true
+        let cells: Vec<PartCell> = [PartCell { at:start,mass:counts[start] }]
+        let mass=0u64
+        let k=0u64
+        while k<cells.len() {
+            let at=cells[k].at
+            mass+=cells[k].mass
+            k+=1
+            for y in std.num.max(at/64,1)-1..std.num.min(at/64+2,48) {
+                for x in std.num.max(at%64,1)-1..std.num.min(at%64+2,64) {
+                    let j=64*y+x
+                    if seen[j] || counts[j]==0 { continue }
+                    seen[j]=true
+                    cells.push(PartCell { at:j,mass:counts[j] })
+                }
+            }
+        }
+        if mass>=60 { parts.push(Part { land,mass,cells }) }
+    }
+}
+
+@overflow(wrap)
+pub fn shape_guide(picture: [u8]) -> ShapeGuide {
+    let mask=Vec.filled(WIDE*TALL,0u64)
+    for y in 0u64..TALL {
+        let from=std.num.min(std.num.max(y,30)-30,383)*64
+        for x in 0u64..64 {
+            mask[y*WIDE+1+x/8]|=picture[from+x].reverse_bits().to_u64()<<(8*(x%8))
+        }
+        mask[y*WIDE]=0u64-(mask[y*WIDE+1]&1)
+        mask[y*WIDE+9]=0u64-(mask[y*WIDE+8]>>63)
+    }
+    let count=cell_counts(mask)
+    // A few leftover pixels at a rounded corner are not a limb.
+    let strokes=[if v>=12 { v } else { 0u64 } for v in cell_counts(narrow_pixels(mask))]
+    let gaps=[if v>=12 { v } else { 0u64 } for v in cell_counts(narrow_pixels([~v for v in mask]))]
+    let land=Vec.filled(48,0u64)
+    let planes=Vec.filled(336,0u64)
+    let share=Vec.filled(192,0i64)
+    let pull=Vec.filled(192,0i64)
+    let total=0u64
+    let area=0u64
+    for i in 0u64..3072 {
+        let v=count[i]
+        let y=i/64
+        let x=i%64
+        total+=v
+        if v>=32 { land[y]|=1u64<<x; area+=1 }
+        for p in 0u64..7 { planes[7*y+p]|=((v>>p)&1)<<x }
+        share[y/4*16+x/4]+=2*v.to_i64()-64
+        pull[y/4*16+x/4]+=2*v.to_i64()-64+11*(strokes[i].to_i64()-gaps[i].to_i64())
+    }
+    let parts: Vec<Part> = []
+    add_parts(mut parts,strokes,true)
+    add_parts(mut parts,gaps,false)
+    ShapeGuide { land,planes,total,size:std.num.max(std.num.min(area,3072-area),40),parts,share,pull }
+}
+
+pub fn shape_guides(src: [u8],count: u64) -> Vec<ShapeGuide> needs { std.tasks.Tasks } {
+    std.tasks.par_map([i for i in 0u64..count],|i: u64| -> ShapeGuide { shape_guide(src[i*GUIDE_BYTES..(i+1)*GUIDE_BYTES]) })
+}
+
+// Pack the 16 × 12 pull toward land or water for the scan kernel. Three
+// words hold the color and nine hold a weight of 0 through 7.
+@overflow(wrap)
+pub fn shape_code(g: ShapeGuide) -> Vec<u64> {
+    let out=Vec.filled(12,0u64)
+    let sum=0i64
+    for v in g.pull { sum+=v.abs() }
+    let scale=(sum.to_f32()/(192.0*2.9)).max(1.0)
+    for y in 0u64..12 {
+        for x in 0u64..16 {
+            let v=g.pull[16*y+x]
+            let k=16*(x/4)+4*(y%4)+x%4
+            let weight=std.num.min((v.abs().to_f32()/scale+0.5).to_u64(),7)
+            if v>0 { out[y/4]|=1u64<<k }
+            for p in 0u64..3 { out[3+3*p+y/4]|=((weight>>p)&1)<<k }
+        }
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn spread(rows: [u64]) -> Vec<u64> {
+    let one=[v|(v<<1)|(v>>1) for v in rows]
+    let two=[v|(v<<1)|(v>>1) for v in one]
+    let out=Vec.filled(48,0u64)
+    for y in 0u64..48 {
+        let v=two[y]
+        if y>0 { v|=two[y-1] }
+        if y<47 { v|=two[y+1] }
+        if y>1 { v|=one[y-2] }
+        if y<46 { v|=one[y+2] }
+        out[y]=v
+    }
+    out
+}
+
+// What losing every thin part costs on top.
+priv const DETAIL: f32 = 2.0;
+
+// Lower is better. The first term counts wrong pixels. The second counts
+// shapes that have nothing of their color within two cells in the other
+// picture. It counts double, since a coast around a hollow body reads as
+// a ring. The third asks how much of each part is there and stands
+// apart from its surroundings. Squaring makes a lost limb cost more than
+// the same pixels shaved off several. The last counts all thin pixels alike.
+@overflow(wrap)
+pub fn shape_cost(g: ShapeGuide,wall: [u64]) -> f32 {
+    let inverse=[~v for v in wall]
+    let wet=spread(inverse)
+    let dry=spread(wall)
+    let sea=spread([~v for v in g.land])
+    let ground=spread(g.land)
+    let wrong=g.total.to_i64()
+    let stray=0u64
+    for y in 0u64..48 {
+        let w=wall[y]
+        wrong+=64*w.popcount().to_i64()
+        for p in 0u64..7 { wrong-=(w&g.planes[7*y+p]).popcount().to_i64()*(2u64<<p).to_i64() }
+        let t=g.land[y]
+        stray+=((t&~dry[y])|(~t&~wet[y])|(w&~ground[y])|(~w&~sea[y])).popcount()
+    }
+    let weight=0.0f32
+    let miss=0.0f32
+    let thin=0u64
+    let shown=0u64
+    for part in g.parts {
+        let hit=0u64
+        for c in part.cells {
+            let y=c.at/64
+            let v=if part.land { wall[y]&wet[y] } else { inverse[y]&dry[y] }
+            hit+=c.mass*((v>>(c.at%64))&1)
+        }
+        thin+=part.mass
+        shown+=hit
+        let w=part.mass.to_f32().sqrt()
+        let lost=1.0f32-hit.to_f32()/part.mass.to_f32()
+        weight+=w
+        miss+=w*lost*lost
+    }
+    (wrong.to_f32()/64.0+2.0*stray.to_f32())/g.size.to_f32()+1.5*miss/weight.max(1.0)
+        +DETAIL*(thin-shown).to_f32()/thin.to_f32().max(1.0)
+}
+
+priv fn fill_box(mut picture: [u8],x0: u64,y0: u64,x1: u64,y1: u64) {
+    for y in y0..y1 {
+        for x in x0..x1 { picture[64*y+x/8]|=128u8>>(x%8).to_u8() }
+    }
+}
+
+test "an arm is a detail and the body is not" {
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,200,120,300,384)
+    fill_box(mut picture,300,200,400,212)
+    let g=shape_guide(picture)
+    let arms=[p.mass for p in g.parts if p.land && p.mass>=900]
+    assert arms.len()==1
+    assert arms[0]<=1400
+    assert g.total==100*264+1200
+}
+
+test "losing an arm costs more than losing as much of the body" {
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,200,120,304,384)
+    fill_box(mut picture,304,200,400,216)
+    let g=shape_guide(picture)
+    assert shape_cost(g,g.land)<0.02
+    let arm=g.land.clone()
+    for y in 25u64..27 { arm[y]&=(1u64<<38)-1 }
+    let body=g.land.clone()
+    for y in 24u64..48 { body[y]&=~(1u64<<25) }
+    assert shape_cost(g,arm)>2.0*shape_cost(g,body)
+}
+
+test "a stray island costs more than a rough shore of the same area" {
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,0,0,160,384)
+    let g=shape_guide(picture)
+    let island=g.land.clone()
+    for y in 20u64..26 { island[y]|=63u64<<45 }
+    let shore=g.land.clone()
+    for y in 6u64..42 { shore[y]|=1u64<<20 }
+    assert shape_cost(g,island)>1.5*shape_cost(g,shore)
+}

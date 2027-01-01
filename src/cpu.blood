@@ -1,7 +1,7 @@
 namespace earthfinder;
 
 @derive(Copy,Eq)
-pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea }
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea, Scan, Period, Shore }
 pub fn Kernel.stride(k: Kernel) -> u64 {
     if k==.Expand || k==.Gather { 4 } else { 1 }
 }
@@ -102,6 +102,9 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Product => { for i in base..stop { k_window_product(i,base,mut dst,a,b,c) } },
             .Reduce => { for i in base..stop { k_reduce(i,base,mut dst,a,b,c) } },
             .Sea => { for i in base..stop { k_shared_sea(i,base,mut dst,a,b,c,d,e) } },
+            .Scan => { for i in base..stop { k_scan(i,base,mut dst,a,b,c) } },
+            .Period => { for i in base..stop { k_period(i,base,mut dst,a,b,c) } },
+            .Shore => { for i in base..stop { k_shore(i,base,mut dst,a,b,c,d,e,f) } },
             .Sketch => { for i in base..stop { k_sketch(i,base,mut dst,a,b,c,d,e) } },
         }
     })

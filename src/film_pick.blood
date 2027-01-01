@@ -3,7 +3,7 @@ namespace earthfinder;
 // Ignore the two 128-block margins of the 2:1 terrain estimate. Each
 // output bit still represents an 8 by 8 block of the native wall.
 @overflow(wrap)
-pub fn probe_mask(samples: [f32]) -> FilmMask {
+pub fn probe_rows(samples: [f32]) -> Vec<u64> {
     let rows=Vec.filled(48,0u64)
     for y in 0u64..48 {
         let word=0u64
@@ -12,8 +12,9 @@ pub fn probe_mask(samples: [f32]) -> FilmMask {
         }
         rows[y]=word
     }
-    film_mask(move rows)
+    rows
 }
+pub fn probe_mask(samples: [f32]) -> FilmMask { film_mask(probe_rows(samples)) }
 
 pub fn panel_contrast(lo: f32,hi: f32) -> f32 {
     // A predicted coastline is hard to see when ice covers the water.

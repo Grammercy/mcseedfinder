@@ -1,0 +1,68 @@
+namespace earthfinder;
+
+@inline(always)
+priv fn bits32(v: [f32],i: u64) -> u32 { v[i].to_bits() }
+
+// Walls are sorted by their land area. A good wall has nearly as much
+// land as the frame, so a frame only reads the walls in that range.
+// A region stores where each area starts, then six words per wall,
+// then the place of each wall.
+pub const STARTS: u64 = 194;
+pub const WALLS: u64 = 7750;
+pub const PLACES: u64 = 46694;
+pub const SORTED: u64 = 54444;
+pub const TARGET: u64 = 26;
+pub const NO_WALL: u64 = 2047<<13;
+
+// One work item compares one frame with the walls of one landscape and
+// returns the best. The cost and the wall's place in the list fit exactly
+// in the 24 bits of a float.
+@inline(always) @overflow(wrap)
+pub fn k_scan(i: u64,start: u64,mut out: [f32],cfg: [f32],targets: [f32],walls: [f32]) {
+    let n=cfg[0].to_u64()
+    let t=i%n*TARGET
+    let list=i/n*SORTED
+    let from=walls[list+targets[t+24].to_u64()].to_u64()
+    let end=walls[list+targets[t+25].to_u64()].to_u64()
+    let base=list+STARTS
+    let t0=bits32(targets,t)
+    let t1=bits32(targets,t+1)
+    let t2=bits32(targets,t+2)
+    let t3=bits32(targets,t+3)
+    let t4=bits32(targets,t+4)
+    let t5=bits32(targets,t+5)
+    let a0=bits32(targets,t+6)
+    let a1=bits32(targets,t+7)
+    let a2=bits32(targets,t+8)
+    let a3=bits32(targets,t+9)
+    let a4=bits32(targets,t+10)
+    let a5=bits32(targets,t+11)
+    let b0=bits32(targets,t+12)
+    let b1=bits32(targets,t+13)
+    let b2=bits32(targets,t+14)
+    let b3=bits32(targets,t+15)
+    let b4=bits32(targets,t+16)
+    let b5=bits32(targets,t+17)
+    let c0=bits32(targets,t+18)
+    let c1=bits32(targets,t+19)
+    let c2=bits32(targets,t+20)
+    let c3=bits32(targets,t+21)
+    let c4=bits32(targets,t+22)
+    let c5=bits32(targets,t+23)
+    let best=NO_WALL.to_u32()
+    for k in from..end {
+        let at=base+6*k
+        let d0=bits32(walls,at)^t0
+        let d1=bits32(walls,at+1)^t1
+        let d2=bits32(walls,at+2)^t2
+        let d3=bits32(walls,at+3)^t3
+        let d4=bits32(walls,at+4)^t4
+        let d5=bits32(walls,at+5)^t5
+        let one=(d0&a0).popcount()+(d1&a1).popcount()+(d2&a2).popcount()+(d3&a3).popcount()+(d4&a4).popcount()+(d5&a5).popcount()
+        let two=(d0&b0).popcount()+(d1&b1).popcount()+(d2&b2).popcount()+(d3&b3).popcount()+(d4&b4).popcount()+(d5&b5).popcount()
+        let four=(d0&c0).popcount()+(d1&c1).popcount()+(d2&c2).popcount()+(d3&c3).popcount()+(d4&c4).popcount()+(d5&c5).popcount()
+        let v=((one+2*two+4*four)<<13)|k.to_u32()
+        if v<best { best=v }
+    }
+    out[i-start]=best.to_f32()
+}

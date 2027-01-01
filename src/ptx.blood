@@ -9,17 +9,18 @@ pub fn Kernel.name(op: Kernel) -> str {
         .Gather => "k_gather", .Pairs => "k_pairs", .Sample => "k_sample",
         .Sparse => "k_sparse", .Bits => "k_bits", .Product => "k_window_product",
         .Reduce => "k_reduce", .Sketch => "k_sketch", .Mark => "k_mark",
-        .Probe => "k_probe", .Patch => "k_patch", .Quadratic => "k_quadratic", .Sea => "k_shared_sea",
+        .Probe => "k_probe", .Patch => "k_patch", .Quadratic => "k_quadratic", .Sea => "k_shared_sea", .Scan => "k_scan",
+        .Period => "k_period", .Shore => "k_shore",
     }
 }
 pub fn Kernel.inputs(op: Kernel) -> u64 {
     match op {
         .Expand => 3, .Tile => 3, .Score => 3, .Gather => 5, .Pairs => 6, .Sample => 4,
-        .Sparse=>3, .Bits=>3, .Product=>3, .Reduce=>3, .Sketch=>5, .Mark=>3, .Probe=>3, .Patch=>3, .Quadratic=>3, .Sea=>5,
+        .Sparse=>3, .Bits=>3, .Product=>3, .Reduce=>3, .Sketch=>5, .Mark=>3, .Probe=>3, .Patch=>3, .Quadratic=>3, .Sea=>5, .Scan=>3, .Period=>3, .Shore=>6,
     }
 }
 pub fn kernels() -> Vec<Kernel> {
-    [.Expand,.Tile,.Score,.Gather,.Pairs,.Sample,.Sparse,.Bits,.Product,.Reduce,.Sketch,.Mark,.Probe,.Patch,.Quadratic,.Sea]
+    [.Expand,.Tile,.Score,.Gather,.Pairs,.Sample,.Sparse,.Bits,.Product,.Reduce,.Sketch,.Mark,.Probe,.Patch,.Quadratic,.Sea,.Scan,.Period,.Shore]
 }
 
 priv fn device_header() -> str {

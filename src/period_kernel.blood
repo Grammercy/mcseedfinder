@@ -1,0 +1,71 @@
+namespace earthfinder;
+
+// A layer of Perlin noise repeats after 256 cells. Continents and ridges
+// each add two stacks. The second stack is the same kind of noise shrunk
+// by 331/337. Every layer with cells of 512 blocks or less repeats
+// within 4,096 samples, so one small table per stack covers the world.
+// The tables hold, in order, the fine continent layers of both stacks,
+// the ridge layers of both stacks and the fine erosion layers of both.
+pub const LOOP: u64 = 4096;
+pub const LOOPS: u64 = 75497472;
+
+// Layer phases sit at cfg[3*layer]. The third value is the step between
+// samples in cells.
+@inline(always) @overflow(wrap)
+priv fn period_layer(cfg: [f32],p: [f32],g: [f32],j: u64,a: f32,b: f32) -> f32 {
+    let step=cfg[3*j+2]
+    horizontal_noise(p,g,j,cfg[3*j]+a*step,cfg[3*j+1]+b*step,cfg[121+j].to_u64(),false)
+}
+
+@inline(always) @overflow(wrap)
+pub fn k_period(i: u64,start: u64,mut out: [f32],cfg: [f32],p: [f32],g: [f32]) {
+    let full=LOOP*LOOP
+    let sum=0.0f32
+    if i<4*full {
+        let a=(i%LOOP).to_f32()
+        let b=(i%full/LOOP).to_f32()
+        let side=i/full
+        let first=if side==0 { 2u64 } else if side==1 { 11u64 } else if side==2 { 28u64 } else { 31u64 }
+        let count=if side<2 { 4u64 } else { 3u64 }
+        for j in first..first+count { sum+=period_layer(cfg,p,g,j,a,b) }
+    } else {
+        let k=i-4*full
+        let a=(k%2048).to_f32()
+        let b=(k%(full/4)/2048).to_f32()
+        let first=if k<full/4 { 21u64 } else { 26u64 }
+        for j in first..first+2 { sum+=period_layer(cfg,p,g,j,a,b) }
+    }
+    out[i-start]=sum
+}
+
+// One item covers one map as 4 × 4 samples, 32 blocks apart, and returns
+// their land bits. The two broadest layers of each stack are evaluated in
+// place. Everything else is a lookup.
+// After the 161 phases, meta holds the region's first sample in the first
+// stack and in the second.
+@inline(always) @overflow(wrap)
+pub fn k_shore(i: u64,start: u64,mut out: [f32],cfg: [f32],p: [f32],g: [f32],meta: [f32],t: [f32],depth: [f32]) {
+    let v=i/8192*165
+    let mx=i%128*4
+    let mz=i%8192/128*4
+    let full=LOOP*LOOP
+    let mask=0u64
+    for k in 0u64..16 {
+        let cx=mx+k%4
+        let cz=mz+k/4
+        let x=(cx.to_f32()-255.5)*32.0
+        let z=(cz.to_f32()-127.5)*32.0
+        let ax=(meta[v+161].to_u64()+cx)&4095
+        let az=(meta[v+162].to_u64()+cz)&4095
+        let bx=(meta[v+163]+cx.to_f32()*cfg[0]+0.5).to_u64()&4095
+        let bz=(meta[v+164]+cz.to_f32()*cfg[0]+0.5).to_u64()&4095
+        let c=t[az*4096+ax]+t[full+bz*4096+bx]
+        for j in 0u64..2 { c+=compact_noise(p,g,meta,0,v,j,x,z)+compact_noise(p,g,meta,0,v,9+j,x,z) }
+        if c< -0.19 { continue }
+        let r=t[2*full+az*4096+ax]+t[3*full+bz*4096+bx]
+        let e=t[4*full+(az&2047)*2048+(ax&2047)]+t[4*full+full/4+(bz&2047)*2048+(bx&2047)]
+        for j in 0u64..2 { e+=compact_noise(p,g,meta,0,v,18+j,x,z)+compact_noise(p,g,meta,0,v,23+j,x,z) }
+        if lookup_depth(depth,c,e,r)>cfg[1] { mask|=1u64<<k }
+    }
+    out[i-start]=mask.to_f32()
+}

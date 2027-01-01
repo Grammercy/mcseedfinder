@@ -46,6 +46,8 @@ pub fn cli(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std
             "film-sites" => { film_sites(rest)?; return },
             "film-cast" => { film_cast(rest)?; return },
             "world-draw" => { world_draw(rest)?; return },
+            "film-scan" => { film_scan(rest)?; return },
+            "film-match" => { film_match(rest)?; return },
             "film-refine" => { film_refine(rest)?; return },
             "film-keys" => { film_subset(rest)?; return },
             "film-pick" => { panel_pick(rest)?; return },
