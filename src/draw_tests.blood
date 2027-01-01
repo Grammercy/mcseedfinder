@@ -61,9 +61,12 @@ test "draw: a job file names a frame, a seed and a centre on the map grid, each 
     assert job_error("7 1 64 0 5").contains("needs a frame, a seed, x and z")
     assert job_error("seven 1 64 0")!=""
     assert job_error("7 one 64 0")!=""
-    assert job_error("7 1 0 0").contains("not centered")
-    assert job_error("7 1 64 64").contains("not centered")
-    assert job_error("7 1 30000064 0").contains("not centered")
+    assert job_error("7 1 0 0").contains("off the map grid")
+    assert job_error("7 1 64 64").contains("off the map grid")
+    // Walls right up to the world border are fine. One map further is not.
+    assert draw_jobs("7 1 29999680 29999744\n8 2 -29999680 -29999744")?.len()==2
+    assert job_error("7 1 29999808 0").contains("world border")
+    assert job_error("7 1 64 -29999872").contains("world border")
     assert job_error("7 1 64 0\n7 2 192 0").contains("listed twice")
     assert job_error("7 1 64 0\n8 1 192 0").contains("used twice")
 }

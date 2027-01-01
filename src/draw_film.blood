@@ -15,8 +15,8 @@ pub fn draw_jobs(text: str) -> Vec<DrawJob> fails { Problem } {
         if v.len()!=4 { fail Problem { message:"A wall needs a frame, a seed, x and z: $line" } }
         let _=arg_u64(v[0])?
         let j=DrawJob { frame:v[0].clone(),seed:arg_i64(v[1])?,x:arg_i64(v[2])?,z:arg_i64(v[3])? }
-        if (j.x-64)%128!=0 || j.z%128!=0 || j.x.abs()>29999000 || j.z.abs()>29999000 {
-            fail Problem { message:"Frame ${j.frame} is not centered on the map grid" }
+        if !panel_bounds(j.x,j.z) {
+            fail Problem { message:"Frame ${j.frame} is off the map grid or too close to the world border" }
         }
         if !frames.insert(j.frame.clone()) { fail Problem { message:"Frame ${j.frame} is listed twice" } }
         if !seeds.insert(j.seed) { fail Problem { message:"Seed ${j.seed} is used twice" } }
