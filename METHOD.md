@@ -166,6 +166,23 @@ Land overlap is intersection over union. It counts shared land pixels and divide
 
 The finished survey includes ice and tree canopies. The regional report separates exposed ice, snow, and other materials. It labels eight-connected land at block resolution before it samples the footprint of each region. A component that touches the rectangle edge may continue outside the map.
 
+## Judge every continent in tens of thousands of places
+
+`world-scan` starts from the same noise pairs as `hunt` but draws far more of them. The older search draws a few hundred places per seed. This one draws 4,000 for each of four widths.
+
+Every noise layer repeats after 256 cells, so a few tables per seed hold all the noise a view needs. [The kernel](src/globe_kernel.blood) reads the tables and returns 16 land bits at a time. A view is first drawn with 32 × 16 cells, and the best are moved, resized and drawn again with 64 × 32.
+
+[The score](src/globe.blood) looks at each continent on its own. It counts the land found there and the false land in the sea around it, and squares what is missing. That keeps a good Eurasia from hiding a missing Australia. It adds land overlap, coast that faces the right way, and 17 small places such as India and the Gulf of Mexico. The finer pass also charges for a continent in pieces, for two continents joined by land, and it drops views with frozen seas.
+
+```bash
+build/earthfinder world-scan 10000000 7000 4000 2 run/worlds.tsv
+sort -g run/worlds.tsv | head -40 | cut -f2- > run/views.tsv
+bash verify/run.sh draw-tables
+build/earthfinder world-draw run/views.tsv run/maps
+```
+
+The arguments are the first seed, the number of seeds, places per width, and views to keep per seed. The output lists cost, seed, center X, center Z and width, and a lower cost is better. `world-draw` draws the maps without running Minecraft. It needs the tables from `verify/run.sh draw-tables` once.
+
 ## Search complete map walls
 
 A level-zero map covers 128 × 128 blocks. Its northwest corner lies at −64 plus an integer multiple of 128 on each axis. A two-to-one rectangle of whole maps therefore has a width divisible by 256.

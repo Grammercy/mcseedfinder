@@ -39,6 +39,10 @@ pub fn device_graph() -> u8 {
     if out[0]>1.0 { return 1 }
     k_shore(0,0,mut out,[1.0,0.0],indexed,indexed,indexed,indexed,table)
     if out[0]>1.0 { return 1 }
+    k_broad(0,0,mut out,row,indexed,indexed)
+    if out[0]>1.0 { return 1 }
+    k_globe(0,0,mut out,[32.0,1.0,0.0],indexed,indexed,indexed,table)
+    if out[0]>1.0 { return 1 }
     k_sample(0,0,mut out,[8.0,5.0,0.025,0.0,0.0],indexed,offsets,table)
     if out[0]>0.5 { 0 } else { 1 }
 }

@@ -157,6 +157,8 @@ earthfinder film-sequence GUIDE.gray ORDERED_WALLS.txt FPS OUT_DIR
 earthfinder film-player DIR TITLE POSTER_FRAME
 earthfinder film-play DIR
 earthfinder film-pixels DIR
+earthfinder world-scan FIRST_SEED SEEDS VIEWS_PER_WIDTH KEEP OUT.tsv
+earthfinder world-judge VIEWS.tsv OUT.tsv
 earthfinder world-draw VIEWS.tsv OUT_DIR [TABLES_DIR [bare]]
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
 earthfinder wall-capture [MASK] --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]

@@ -1,0 +1,92 @@
+namespace earthfinder;
+
+test "the Earth itself costs almost nothing and every flaw costs more" {
+    provide { std.sys.Host } {
+        let t=Target.earth()?
+        for n in [32u64,64] {
+            let g=globe(t,n)
+            let perfect=g.cost(g.target)
+            assert perfect<0.001
+            // Sink each continent in turn.
+            for p in 0u64..g.parts.len() {
+                let m=[g.target[i]&~g.parts[p].land[i] for i in 0u64..g.target.len()]
+                assert g.cost(m)>perfect+0.02
+            }
+            // Move the whole map one cell, then four.
+            let near=push_bits(g.target,n,0)
+            let far=near.clone()
+            for _ in 0u64..3 { far=push_bits(far,n,0) }
+            assert g.cost(near)>perfect && g.cost(far)>g.cost(near)
+            let sea=Vec.filled(g.target.len(),0u64)
+            assert g.cost(sea)>g.cost(far)
+        }
+    }
+}
+
+test "pictures shift one cell in each direction on both grids" {
+    for n in [32u64,64] {
+        let cells=n*n/2
+        let at=5*n+9
+        let m=Vec.filled(cells/64,0u64)
+        m[at/64]=1u64<<(at%64)
+        let to=[at+1,at-1,at+n,at-n]
+        for d in 0u64..4 {
+            let v=push_bits(m,n,d)
+            assert shared(v,v)==1 && (v[to[d]/64]>>(to[d]%64))&1==1
+        }
+        // Nothing wraps around the east edge.
+        let edge=Vec.filled(cells/64,0u64)
+        let last=6*n+n-1
+        edge[last/64]=1u64<<(last%64)
+        let gone=push_bits(edge,n,0)
+        assert shared(gone,gone)==0
+    }
+}
+
+test "a split continent and a land bridge both count as broken" {
+    provide { std.sys.Host } {
+        let g=globe(Target.earth()?,64)
+        let whole=g.broken(g.target)
+        // Cut Africa along one row.
+        let cut=g.target.clone()
+        cut[17]&=~g.parts[2].land[17]
+        assert g.broken(cut)>whole+0.02
+        // Fill the sea from South America to Antarctica.
+        let bridge=g.target.clone()
+        for z in 20u64..31 { bridge[z]|=7u64<<19 }
+        assert g.broken(bridge)>whole+0.02
+    }
+}
+
+// Table lookups and direct noise must draw the same coast.
+test "world tables draw the same land as the noise itself" {
+    let b=noise_basis()
+    let w=b.world(610003)
+    let perm=[v.to_f32() for v in w.permutation]
+    let cfg=period_phases(b,w)
+    let full=LOOP*LOOP
+    let x=1234567.0
+    let z= -7654321.0
+    let view: Vec<f32> = []
+    globe_view(x,z,1280.0,32,mut view)
+    let meta: Vec<f32> = []
+    w.phases(b,x,z,512.0,mut meta)
+    for j in 0u64..40 { meta.push(w.offsets[3*j+2]) }
+    for stack in 0u64..2 {
+        // Blend four broad samples by hand, as the kernel does.
+        let px=view[2*stack]*0.25
+        let pz=view[2*stack+1]*0.25
+        let ix=px.floor()
+        let iz=pz.floor()
+        let v=[0.0f32;4]
+        for k in 0u64..4 {
+            let i=stack*full+((iz.to_u64()+k/2)&4095)*LOOP+((ix.to_u64()+k%2)&4095)
+            let out=[0.0f32;1]
+            k_broad(i,i,mut out,cfg,perm,w.gradients)
+            v[k]=out[0]
+        }
+        let blend=lerp32(lerp32(v[0],v[1],px-ix),lerp32(v[2],v[3],px-ix),pz-iz)
+        let direct=compact_noise(perm,w.gradients,meta,0,0,9*stack,0.0,0.0)+compact_noise(perm,w.gradients,meta,0,0,9*stack+1,0.0,0.0)
+        assert (blend-direct).abs()<0.006
+    }
+}

@@ -53,13 +53,13 @@ priv fn fn_name(k: Kernel) -> std.ffi.CStr {
         .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_window_product",
         .Reduce => c"k_reduce", .Sketch => c"k_sketch", .Mark => c"k_mark",
         .Probe => c"k_probe", .Patch => c"k_patch", .Quadratic => c"k_quadratic", .Sea => c"k_shared_sea", .Scan => c"k_scan",
-        .Period => c"k_period", .Shore => c"k_shore",
+        .Period => c"k_period", .Shore => c"k_shore", .Broad => c"k_broad", .Globe => c"k_globe",
     }
 }
 priv fn kernel_index(k: Kernel) -> u64 {
     match k {
         .Expand=>0, .Tile=>1, .Score=>2, .Gather=>3, .Pairs=>4, .Sample=>5, .Sparse=>6, .Bits=>7,
-        .Product=>8, .Reduce=>9, .Sketch=>10, .Mark=>11, .Probe=>12, .Patch=>13, .Quadratic=>14, .Sea=>15, .Scan=>16, .Period=>17, .Shore=>18,
+        .Product=>8, .Reduce=>9, .Sketch=>10, .Mark=>11, .Probe=>12, .Patch=>13, .Quadratic=>14, .Sea=>15, .Scan=>16, .Period=>17, .Shore=>18, .Broad=>19, .Globe=>20,
     }
 }
 

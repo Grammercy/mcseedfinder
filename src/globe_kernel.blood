@@ -1,0 +1,61 @@
+namespace earthfinder;
+
+// The two broadest layers of each stack, sampled every 128 blocks over the
+// whole period. Continents of both stacks come first, then erosion.
+pub const BROAD: u64 = 67108864;
+
+@inline(always) @overflow(wrap)
+pub fn k_broad(i: u64,start: u64,mut out: [f32],cfg: [f32],p: [f32],g: [f32]) {
+    let full=LOOP*LOOP
+    let a=(i%LOOP*4).to_f32()
+    let b=(i%full/LOOP*4).to_f32()
+    let side=i/full
+    let j=if side==0 { 0u64 } else if side==1 { 9u64 } else if side==2 { 18u64 } else { 23u64 }
+    out[i-start]=period_layer(cfg,p,g,j,a,b)+period_layer(cfg,p,g,j+1,a,b)
+}
+
+// A smooth table value between four samples. The position is in samples.
+@inline(always) @overflow(wrap)
+priv fn between(t: [f32],base: u64,side: u64,x: f32,z: f32) -> f32 {
+    let fx=x.floor()
+    let fz=z.floor()
+    let a=fx.to_i32().to_u32().to_u64()&(side-1)
+    let b=fz.to_i32().to_u32().to_u64()&(side-1)
+    let a1=(a+1)&(side-1)
+    let b1=base+((b+1)&(side-1))*side
+    let b0=base+b*side
+    lerp32(lerp32(t[b0+a],t[b0+a1],x-fx),lerp32(t[b1+a],t[b1+a1],x-fx),z-fz)
+}
+
+// One item returns sixteen land bits of one view. A view has five numbers,
+// its center in the samples of each stack and its cell size.
+// cfg holds the columns, 337/331 and the depth that counts as land.
+@inline(always) @overflow(wrap)
+pub fn k_globe(i: u64,start: u64,mut out: [f32],cfg: [f32],views: [f32],broad: [f32],t: [f32],depth: [f32]) {
+    let n=cfg[0].to_u64()
+    let words=n*n/32
+    let v=i/words*5
+    let w=i%words
+    let row=w/(n/16)
+    let col=w%(n/16)*16
+    let full=LOOP*LOOP
+    let half=(n/2).to_f32()
+    let z=(row.to_f32()+0.5-half*0.5)*views[v+4]
+    let az=views[v+1]+z
+    let bz=views[v+3]+z*cfg[1]
+    let mask=0u64
+    for k in 0u64..16 {
+        let x=((col+k).to_f32()+0.5-half)*views[v+4]
+        let ax=views[v]+x
+        let bx=views[v+2]+x*cfg[1]
+        let c=between(broad,0,LOOP,ax*0.25,az*0.25)+between(broad,full,LOOP,bx*0.25,bz*0.25)
+        if c< -0.75 { continue }
+        c+=between(t,0,LOOP,ax,az)+between(t,full,LOOP,bx,bz)
+        if c< -0.19 { continue }
+        let r=between(t,2*full,LOOP,ax,az)+between(t,3*full,LOOP,bx,bz)
+        let e=between(broad,2*full,LOOP,ax*0.25,az*0.25)+between(broad,3*full,LOOP,bx*0.25,bz*0.25)
+        e+=between(t,4*full,2048,ax,az)+between(t,4*full+full/4,2048,bx,bz)
+        if lookup_depth(depth,c,e,r)>cfg[2] { mask|=1u64<<k }
+    }
+    out[i-start]=mask.to_f32()
+}
