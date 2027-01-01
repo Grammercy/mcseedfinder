@@ -142,6 +142,30 @@ A wall that is too cool for desert pays PERCENT / 100 on top of its cost, and a 
 
 Searching more terrain improves the match slowly. In a test with 108 detailed frames, eight times as many regions lowered the mean cost from 2.90 to 2.69.
 
+### Search every wall in each world
+
+`film-deep` looks at every possible wall of a world for one frame at a time, about 200 billion places. It needs an NVIDIA GPU with about 2.5 GB of free memory and [compiled kernels](START.md#use-an-nvidia-gpu). It reads the same guide, and `film-match` reads its hits.
+
+```bash
+"$bin" film-deep "$d/guide.mono" 20000000 8 8 2 256 any "$d/deep.bin"
+"$bin" film-match "$d/guide.mono" "$d/jobs.tsv" "$d/deep.bin"
+```
+
+The arguments after the guide are:
+
+* `FIRST_SEED`, the first world.
+* `TRIES`, the worlds to search for each frame.
+* `SHARE`, the frames that use each world. Sharing saves the setup of a new world. Keep it at or below `TRIES`, so there are at least as many seeds as frames.
+* `BESIDE`, how many frames before and after also get a chance at the walls found. Neighbors in a film look alike. Use 0 when the frames are unrelated.
+* `KEEP`, the walls to keep for each frame, up to 8,192.
+* `any` or `hot`. `hot` skips walls whose center is too cool for desert. Use it together with `--desert`.
+
+On an RTX 2070 Mobile, one frame in one world took 0.19 to 0.27 seconds with `any` and 0.11 to 0.14 seconds with `hot`, setup included. Each frame costs the same, so this suits short films and hard frames. `film-scan` compares all frames at once and gains on long films. In the test with 108 frames, two minutes of `film-deep` gave a mean cost of 2.56. Two minutes of `film-scan` gave 2.79. No comparison has been run on a whole film.
+
+`film-match` takes hits from both searches in one call, and from several runs with different seeds. If it says that a frame has no seed left, run more seeds and pass the new file as well.
+
+`film-deep` works out what to look for from the guide. To try other weights, pass `--pictures FILE` before the guide. The file holds 385 little-endian floats per frame. The [picture code](src/deep_picture.blood) describes them.
+
 ## Replace weak shots after Minecraft generates the maps
 
 A small island or a village can break a silhouette even when the coastline matches. Use the finished maps to check the shape again. Put the original wall folders in playback order, then append any alternatives. Every folder needs its own seed. The first pass also works without alternatives.

@@ -1,0 +1,202 @@
+namespace earthfinder;
+
+test "a folded map holds the best of all 115 north-south repeats and its number" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        let h=engine("cpu",4)?
+        defer h.close()
+        let n=SIDE/4
+        let r=generator(77)
+        let near=[(r.next()>>44).to_f32()/262144.0-2.0 for _ in 0u64..n*n]
+        // A slow wave keeps the value between samples easy to work out.
+        let far=[((i/LOOP).to_f64()*std.f64.PI/2048.0).sin().to_f32() for i in 0u64..LOOP*LOOP]
+        let lift=h.upload([8.0f32])?
+        let a=h.upload(near.clone())?
+        let b=h.upload(move far)?
+        let none=Buffer {}
+        let packed=h.calculate(.Pack,SIDE*SIDE,lift,a,b,none,none,none)?
+        let scores=h.download(packed)?
+        let map=h.download(folded(h,move packed)?)?
+        for t in 0u64..400 {
+            let hz=t*4099%LOOP
+            let x=t*7919%SIDE
+            let start=(hz.to_f64()*(337*FINE).to_f64()/4096.0+WEST.to_f64()+0.5).floor().to_u64()
+            let best=0u32
+            let at=0u64
+            let high= -9.0f64
+            for k in 0u64..REPEATS {
+                let z=(start+6*FINE*k)%SIDE
+                let v=scores[z*SIDE+x].to_bits()
+                if v>=best { best=v; at=k }
+                let wave=(z.to_f64()*4096.0/SIDE.to_f64()*std.f64.PI/2048.0).sin()
+                high=high.max(near[z%n*n+x%n].to_f64()+wave)
+            }
+            let got=map[hz*SIDE+x].to_bits()
+            assert got>>14==best>>14 && (got&127).to_u64()==at
+            assert ((got>>14).to_f64()/16384.0-8.0-high).abs()<0.001
+        }
+    } } }
+}
+
+// Fill the table around a place and leave the rest empty.
+priv fn fill_near(mut t: [f32],base: u64,side: u64,x: f32,z: f32,reach: i64,cfg: [f32],p: [f32],g: [f32],broad: bool) {
+    for dz in -reach..reach+1 {
+        for dx in -reach..reach+1 {
+            let a=((x.to_i64()+dx).cast_unsigned())&(side-1)
+            let b=((z.to_i64()+dz).cast_unsigned())&(side-1)
+            let i=base+b*side+a
+            if broad { k_broad(i,i,mut t[i..i+1],cfg,p,g) } else { k_period(i,i,mut t[i..i+1],cfg,p,g) }
+        }
+    }
+}
+
+test "the rough drawing of a far wall agrees with the exact drawing" {
+    provide { std.sys.Host } {
+        let b=noise_basis()
+        let w=b.world(610003)
+        let perm=[v.to_f32() for v in w.permutation]
+        let cfg=period_phases(b,w)
+        // A wall near the north border, 23 repeats east and 55 north.
+        let hx=555u64
+        let kx=80u64
+        let kz=2u64
+        let mark=((hx%GROUP)<<14)|(kx<<7)|kz
+        let (x,z)=marked_wall(hx/GROUP,mark)
+        assert x==23*524288+555*128+64 && z== -55*524288
+        let view: Vec<f32> = []
+        stack_view(x.to_f64(),z.to_f64(),mut view)
+        let all=LOOP*LOOP
+        let t=Vec.filled(LOOPS,0.0f32)
+        let broad=Vec.filled(BROAD,0.0f32)
+        for s in 0u64..2 {
+            let vx=view[2*s]
+            let vz=view[2*s+1]
+            for base in [s*all,(2+s)*all] { fill_near(mut t,base,LOOP,vx,vz,16,cfg,perm,w.gradients,false) }
+            fill_near(mut t,4*all+s*all/4,2048,vx,vz,16,cfg,perm,w.gradients,false)
+            for base in [s*all,(2+s)*all] { fill_near(mut broad,base,LOOP,vx*0.25,vz*0.25,6,cfg,perm,w.gradients,true) }
+        }
+        let depth=sea_table()?
+        let halves=Vec.filled(96,0.0f32)
+        for i in 0u64..96 { k_check(i,i,mut halves[i..i+1],[STRETCH.to_f32(),-0.03],view,broad,t,depth) }
+        let exact=drawn_wall(halves)
+        // Cells that are all land or all water in the exact drawing.
+        let weights=Vec.filled(192,0.0f32)
+        let land=0u64
+        let sea=0u64
+        for i in 0u64..192 {
+            let sum=0u64
+            for k in 0u64..16 { sum+=(exact[i/16*4+k/4]>>(i%16*4+k%4))&1 }
+            if sum==16 { weights[i]=1.0; land+=1 } else if sum==0 { weights[i]= -1.0; sea+=1 }
+        }
+        assert land>=20 && sea>=20
+        // The rows that the rough drawing reads from each stack.
+        let words: Vec<(u64,f32)> = []
+        for s in 0u64..2 {
+            for r in 0i64..18 {
+                let row=((view[2*s+1].to_i64()+r-9).cast_unsigned()&16383)*8192
+                for c in 0i64..28 {
+                    let i=s*FULL+row+((view[2*s].to_i64()/4*2+c-14).cast_unsigned()&8191)
+                    let one=[0.0f32;1]
+                    k_full(i,i,mut one,[-0.08f32],broad,t)
+                    words.push((i,one[0]))
+                }
+            }
+        }
+        t=[]
+        broad=[]
+        let end=0u64
+        for (i,_) in words { end=std.num.max(end,i+1) }
+        // The second stack is read close to its first row, so the table can stop early.
+        assert end<FULL+100*8192
+        let full=Vec.filled(FULL+100*8192,0.0f32)
+        for (i,v) in words { full[i]=v }
+        let first=Vec.filled(LOOP,-100.0f32)
+        first[hx]=8.0
+        let fold=Vec.filled(SIDE,0.0f32)
+        let col=((hx.to_f64()+0.5)*(337*FINE).to_f64()/4096.0+WEST.to_f64()+0.5).floor().to_u64()
+        fold[(col+6*FINE*kx)%SIDE]=std.f32.from_bits(((5u64*16384)<<14|kz).to_u32())
+        let world=Vec.filled(all+100*LOOP,0.0f32)
+        let limits=[8.0f32,0.0,-9.0,FLOOR,WEST.to_f32()+0.5,STRETCH.to_f32(),NO_LIMIT]
+        let out=[0.0f32;1]
+        let costs: Vec<f32> = []
+        for wanted in [weights.clone(),[0.0-v for v in weights]] {
+            k_sift(hx/GROUP,hx/GROUP,mut out,limits,first,fold,full,cases(wanted),world)
+            assert (out[0].to_bits()&0x1ffff).to_u64()==mark
+            costs.push((out[0].to_bits()>>17).to_f32()/128.0)
+        }
+        let cells=(land+sea).to_f32()
+        assert costs[0]<=0.06*cells
+        assert costs[1]>=0.94*cells
+        // A lower limit than the cost of the wall leaves nothing.
+        limits[6]=costs[1]
+        k_sift(hx/GROUP,hx/GROUP,mut out,limits,first,fold,full,cases([0.0-v for v in weights]),world)
+        assert out[0].to_bits()==0
+    }
+}
+
+priv fn deep_field(cov: [f64],p: [f32]) -> Vec<f64> { matvec(cov,[v.to_f64() for v in p[0..192]]) }
+
+test "a picture ignores the mean, has unit strength and asks for land where the guide has it" {
+    let cov=deep_covariance()
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,128,96,384,288)
+    fill_box(mut picture,384,160,480,176)
+    let g=shape_guide(picture)
+    let p=deep_picture(cov,g)?
+    assert p.len()==DEEP_FRAME
+    let seen=deep_field(cov,p)
+    let power=0.0f64
+    let level=0.0f64
+    let care=0.0f32
+    for i in 0u64..192 { power+=seen[i]*p[i].to_f64(); level+=seen[i]; care+=p[193+i].abs() }
+    assert (power-1.0).abs()<0.001 && level.abs()<0.01 && (care/192.0-1.0).abs()<0.001
+    // Inside the body, in open water and on the arm beside its own water.
+    assert seen[6*16+8]>seen[16] && seen[5*16+13]>seen[8*16+14]
+    assert p[193+6*16+8]>0.0 && p[193+16]<0.0 && p[193+5*16+13]>0.0
+    let other=[~v for v in picture]
+    let q=deep_picture(cov,shape_guide(other))?
+    let back=deep_field(cov,q)
+    assert back[6*16+8]<back[16] && q[193+16]>0.0
+}
+
+test "blank frames still give a picture" {
+    let cov=deep_covariance()
+    for fill in [0u8,255] {
+        for v in deep_picture(cov,shape_guide(Vec.filled(GUIDE_BYTES,fill)))? { assert v.is_finite() }
+    }
+}
+
+test "a crowded world lowers the limit and a sparse one clears it" {
+    assert next_limit(NO_LIMIT,CHECKS,40.0)==43.0
+    assert next_limit(43.0,CHECKS/2,30.0)==43.0
+    assert next_limit(43.0,3,20.0)==NO_LIMIT
+    assert next_limit(NO_LIMIT,CHECKS,250.0)==NO_LIMIT
+}
+
+test "film-deep refuses arguments and pictures that do not fit" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        let t=std.test.TempDir.with_prefix("deep")?
+        defer std.test.TempDir.close_quiet(move t)
+        let guide="${t.path()}/one.mono"
+        let pictures="${t.path()}/one.bin"
+        write_file(guide,Vec.filled(GUIDE_BYTES,0u8))?
+        write_file(pictures,Vec.filled(4*DEEP_FRAME-4,0u8))?
+        let hits="${t.path()}/hits.bin"
+        let good=[guide.clone(),"5","1","1","0","1","any",hits.clone()]
+        for (at,bad,part) in [(6u64,"cold","any or hot"),(5,"0","hits"),(5,"8193","hits"),(2,"0","tries"),(3,"0","frame"),
+            (4,"257","beside"),(1,"1099511627776","Seeds"),(1,"-1099511627777","Seeds"),(1,"x","")] {
+            let args=good.clone()
+            args[at]=bad.clone()
+            assert (try film_deep(args)).err() is .Some(e) && e.message.contains(part)
+        }
+        assert (try film_deep(good[0..7])).err() is .Some(e) && e.message.contains("Use film-deep")
+        let given: Vec<str> = ["--pictures",pictures.clone()]
+        for v in good { given.push(v.clone()) }
+        assert (try film_deep(given)).err() is .Some(e) && e.message.contains("385 floats")
+        let wild: Vec<u8> = []
+        for _ in 0u64..DEEP_FRAME { wild.push_u32_le(0x7fc00000) }
+        write_file(pictures,wild)?
+        assert (try film_deep(given)).err() is .Some(e) && e.message.contains("not finite")
+        // Nothing may appear at the output after a refusal.
+        assert !(std.sys.Fs.exists(hits) ?? false)
+    } } }
+}

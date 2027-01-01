@@ -1,0 +1,219 @@
+namespace earthfinder;
+
+// Kernels for a search of every wall in one world. A wall has 16 × 12 cells
+// of 32 blocks. Both noise stacks repeat, so the match of a picture with
+// one stack is a map of fixed size, and a wall's match is the sum of two
+// lookups.
+
+// Temperature of both stacks every 256 blocks over the whole period.
+pub const WARM: u64 = 33554432;
+@inline(always) @overflow(wrap)
+pub fn k_warm(i: u64,start: u64,mut out: [f32],cfg: [f32],p: [f32],g: [f32]) {
+    let full=LOOP*LOOP
+    let a=(i%LOOP*8).to_f32()
+    let b=(i%full/LOOP*8).to_f32()
+    let first=if i<full { 34u64 } else { 37u64 }
+    out[i-start]=period_layer(cfg,p,g,first,a,b)+period_layer(cfg,p,g,first+1,a,b)+period_layer(cfg,p,g,first+2,a,b)
+}
+
+// Match one picture with the fine layers of one stack.
+// cfg holds the positions per axis, samples per position, the cell size in
+// samples, the first cell's offset in x and z, and the start of the table.
+@inline(always) @overflow(wrap)
+pub fn k_lean(i: u64,start: u64,mut out: [f32],cfg: [f32],w: [f32],t: [f32]) {
+    let n=cfg[0].to_u64()
+    let x=(i%n).to_f32()*cfg[1]+cfg[3]+4096.5
+    let z=(i/n).to_f32()*cfg[1]+cfg[4]+4096.5
+    let base=cfg[5].to_u64()
+    let sum=0.0f32
+    for r in 0u64..12 {
+        let row=base+((z+r.to_f32()*cfg[2]).to_u64()&4095)*4096
+        for c in 0u64..16 { sum+=w[16*r+c]*t[row+((x+c.to_f32()*cfg[2]).to_u64()&4095)] }
+    }
+    out[i-start]=sum
+}
+// The same with the broad layers. Twelve blocks of 128 are enough. They
+// follow the 192 cells in w. cfg holds the start of the table, then 1 to add
+// a finished fine map.
+@inline(always) @overflow(wrap)
+pub fn k_wide(i: u64,start: u64,mut out: [f32],cfg: [f32],w: [f32],t: [f32],fine: [f32]) {
+    let x=i%LOOP+4095
+    let z=i/LOOP+4095
+    let base=cfg[0].to_u64()
+    let sum=0.0f32
+    for r in 0u64..3 {
+        let row=base+((z+r)&4095)*4096
+        for c in 0u64..4 { sum+=w[192+4*r+c]*t[row+((x+c)&4095)] }
+    }
+    if cfg[1]>0.0 { sum+=fine[(i/LOOP&1023)*1024+(i%LOOP&1023)] }
+    out[i-start]=sum
+}
+// The second stack is 331/337 as large as the first, so the second map has
+// 331 × FINE places on a side. One world repeat is then exactly 6 × FINE
+// places further, and no repeat is rounded.
+pub const FINE: u64 = 12;
+pub const SIDE: u64 = 331*FINE;
+
+// One stack sees the world as this many repeats of the other in a row.
+pub const REPEATS: u64 = 115;
+
+// A place in the second map packs its score into the high 18 bits. Folding
+// counts north-south repeats in the low bits, so the larger of two words is
+// the better repeat.
+@inline(always) @overflow(wrap)
+pub fn k_pack(i: u64,start: u64,mut out: [f32],cfg: [f32],near: [f32],far: [f32]) {
+    let x=i%SIDE
+    let z=i/SIDE
+    let n=SIDE/4
+    let scale=4096.0/SIDE.to_f32()
+    let v=(near[z%n*n+x%n]+between(far,0,LOOP,x.to_f32()*scale-0.5,z.to_f32()*scale)+cfg[0])*16384.0
+    if v<0.0 { v=0.0 }
+    if v>262143.0 { v=262143.0 }
+    out[i-start]=std.f32.from_bits(v.to_u32()<<14)
+}
+// Joining a map with a moved copy of itself doubles the repeats that each
+// place covers. cfg holds the move, the repeats it stands for, and the step
+// and start of the rows to keep.
+@inline(always) @overflow(wrap)
+pub fn k_fold(i: u64,start: u64,mut out: [f32],cfg: [f32],t: [f32],none: [f32]) {
+    let x=i%SIDE
+    let z=((i/SIDE).to_f32()*cfg[2]+cfg[3]).to_u64()%SIDE
+    let u=t[z*SIDE+x].to_bits()
+    let v=t[(z+cfg[0].to_u64())%SIDE*SIDE+x].to_bits()+cfg[1].to_u32()
+    out[i-start]=std.f32.from_bits(if v>u { v } else { u })
+}
+// Continents and ridges of both stacks every 32 blocks, four samples to a
+// word. Words alternate between the two. Each sample is a number of seven
+// bits. The samples of both stacks add up to 128 or more where continents
+// are above the coast or ridges are above zero. The second stack follows the
+// first. cfg[0] is half the height of the coast.
+pub const FULL: u64 = 134217728;
+@inline(always) @overflow(wrap)
+pub fn k_full(i: u64,start: u64,mut out: [f32],cfg: [f32],broad: [f32],t: [f32]) {
+    let z=i%FULL/8192
+    let base=i/FULL*LOOP*LOOP
+    let word=0u32
+    for k in 0u64..4 {
+        let x=i%8192/2*4+k
+        let at=base+(z&4095)*4096+(x&4095)
+        let v=if i%2==1 { t[2*LOOP*LOOP+at]*100.0 } else {
+            (between(broad,base,LOOP,x.to_f32()*0.25,z.to_f32()*0.25)+t[at]-cfg[0])*80.0
+        }
+        v+=64.5
+        if v<4.0 { v=4.0 }
+        if v>123.0 { v=123.0 }
+        word|=v.to_u32()<<(8*k).to_u32()
+    }
+    out[i-start]=std.f32.from_bits(word)
+}
+// Two tables in one.
+@inline(always) @overflow(wrap)
+pub fn k_chain(i: u64,start: u64,mut out: [f32],cfg: [f32],a: [f32],b: [f32]) {
+    let n=cfg[0].to_u64()
+    out[i-start]=if i<n { a[i] } else { b[i-n] }
+}
+// Half the width of a river in hundredths of a ridge.
+const RIVER: u32 = 6;
+pub const GROUP: u64 = 8;
+// Draw the walls of a group of places of the first map in 192 cells and
+// return the best. The folded map has the best north-south repeat of every
+// place. The drawing leaves out erosion. costs holds the cost of all 16
+// cases for each group of four cells, then the order of the rows. world
+// holds the means of both stacks and both temperatures. cfg holds the offset
+// of the packed scores, the wanted mean, the lowest temperature, the lowest
+// match, the place of repeat 0, 337/331 and the highest cost. The result
+// packs 15 bits of cost, three of place and both repeats.
+@inline(always) @overflow(wrap)
+pub fn k_sift(i: u64,start: u64,mut out: [f32],cfg: [f32],first: [f32],folded: [f32],full: [f32],costs: [f32],world: [f32]) {
+    let best=cfg[6]
+    let found=0u32
+    let step=(337*FINE).to_f32()/4096.0
+    let hz=i/(LOOP/GROUP)
+    for h in 0u64..GROUP {
+        let hx=i%(LOOP/GROUP)*GROUP+h
+        let sa=first[hz*LOOP+hx]-cfg[0]
+        let col=((hx.to_f32()+0.5)*step+cfg[4]).to_u64()
+        for kx in 0u64..REPEATS {
+            let v=folded[hz*SIDE+(col+6*FINE*kx)%SIDE].to_bits()
+            if sa+(v>>14).to_f32()/16384.0<cfg[3] { continue }
+            let kz=(v&127).to_u64()
+            // Places of 64 blocks in the second stack, past any wrap.
+            let px=(hx.to_f32()+0.5)*2.0362538+(kx.to_f32()-57.0)*8340.4955+1048576.0
+            let pz=hz.to_f32()*2.0362538+(kz.to_f32()-57.0)*8340.4955+1048576.0
+            let m=world[hz*LOOP+hx]+world[LOOP*LOOP+((pz*0.5+0.5).to_u64()&4095)*4096+((px*0.5).to_u64()&4095)]
+            if (m-cfg[1]).abs()>0.12 { continue }
+            if cfg[2]> -5.0 {
+                let tx=(hx/2+kx*2048+2048)&4095
+                let tz=(hz/2+kz*2048+2048)&4095
+                let heat=world[2*LOOP*LOOP+tz*4096+tx]+world[3*LOOP*LOOP+((pz*0.25+0.5).to_u64()&4095)*4096+((px*0.25+0.5).to_u64()&4095)]
+                if heat<cfg[2] { continue }
+            }
+            let ax=4*hx.to_u32()+16384-6
+            let az=4*hz.to_u32()+16384-6
+            // One repeat is 16384 × 6/331 samples farther in the second stack.
+            let bx=((4*hx+2).to_f32()*cfg[5]+(kx+331-57).to_f32()*296.99094).to_u32()+16384-7
+            let bz=(4*hz).to_f32()*cfg[5]+(kz+331-57).to_f32()*296.99094+0.5
+            let cost=0.0f32
+            for q in 0u32..12 {
+                // The rows that matter most come first.
+                let r=costs[768+q.to_u64()].to_u32()
+                let ra=((az+r)&16383).to_u64()*8192
+                let rb=FULL+((bz+(r.to_f32()-5.5)*cfg[5]).to_u32()&16383).to_u64()*8192
+                let a0=full[ra+(2*((ax>>2)&4095)).to_u64()].to_bits().to_u64()
+                let a1=full[ra+(2*((ax>>2)&4095)).to_u64()+1].to_bits().to_u64()
+                let b0=full[rb+(2*((bx>>2)&4095)).to_u64()].to_bits().to_u64()
+                let b1=full[rb+(2*((bx>>2)&4095)).to_u64()+1].to_bits().to_u64()
+                let sa4=(ax&3)*8
+                let sb4=(bx&3)*8
+                for c in 0u32..4 {
+                    let na=ra+(2*(((ax>>2)+c+1)&4095)).to_u64()
+                    let nb=rb+(2*(((bx>>2)+c+1)&4095)).to_u64()
+                    a0|=full[na].to_bits().to_u64()<<32
+                    a1|=full[na+1].to_bits().to_u64()<<32
+                    b0|=full[nb].to_bits().to_u64()<<32
+                    b1|=full[nb+1].to_bits().to_u64()<<32
+                    let sum=(a0>>sa4).to_u32()+(b0>>sb4).to_u32()
+                    // A river runs where ridges are close to zero.
+                    let ridge=(a1>>sa4).to_u32()+(b1>>sb4).to_u32()
+                    let land=sum&~((ridge+16843009*RIVER)&~(ridge-16843009*RIVER))
+                    cost+=costs[((4*r+c)*16+((((land>>7)&16843009)*16909320)>>24&15)).to_u64()]
+                    a0>>=32
+                    a1>>=32
+                    b0>>=32
+                    b1>>=32
+                }
+                if cost>=best { break }
+            }
+            if cost<best {
+                best=cost
+                found=(h.to_u32()<<14)|(kx.to_u32()<<7)|kz.to_u32()
+            }
+        }
+    }
+    out[i-start]=std.f32.from_bits(if best<cfg[6] { ((best*128.0).to_u32()<<17)|found } else { 0 })
+}
+// Draw half a row of a wall in 64 × 48 cells, rivers included, as 32 bits.
+// A view holds its center in samples of each stack.
+@inline(always) @overflow(wrap)
+pub fn k_check(i: u64,start: u64,mut out: [f32],cfg: [f32],views: [f32],broad: [f32],t: [f32],depth: [f32]) {
+    let full=LOOP*LOOP
+    let v=i/96*4
+    let z=((i%96/2).to_f32()-23.5)*0.25
+    let az=views[v+1]+z
+    let bz=views[v+3]+z*cfg[0]
+    let bits=0u32
+    for k in 0u32..32 {
+        let x=(k.to_f32()+(i%2).to_f32()*32.0-31.5)*0.25
+        let ax=views[v]+x
+        let bx=views[v+2]+x*cfg[0]
+        let c=between(broad,0,LOOP,ax*0.25,az*0.25)+between(broad,full,LOOP,bx*0.25,bz*0.25)
+        c+=between(t,0,LOOP,ax,az)+between(t,full,LOOP,bx,bz)
+        if c> -0.19 {
+            let r=between(t,2*full,LOOP,ax,az)+between(t,3*full,LOOP,bx,bz)
+            let e=between(broad,2*full,LOOP,ax*0.25,az*0.25)+between(broad,3*full,LOOP,bx*0.25,bz*0.25)
+            e+=between(t,4*full,2048,ax,az)+between(t,4*full+full/4,2048,bx,bz)
+            if lookup_depth(depth,c,e,r)>cfg[1] { bits|=1u32<<k }
+        }
+    }
+    out[i-start]=std.f32.from_bits(bits)
+}

@@ -48,6 +48,7 @@ pub fn cli(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std
             "world-scan" => { world_scan(rest)?; return },
             "world-judge" => { world_judge(rest)?; return },
             "world-draw" => { world_draw(rest)?; return },
+            "film-deep" => { film_deep(rest)?; return },
             "film-scan" => { film_scan(rest)?; return },
             "film-match" => { film_match(rest)?; return },
             "film-refine" => { film_refine(rest)?; return },

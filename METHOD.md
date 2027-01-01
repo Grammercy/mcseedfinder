@@ -183,6 +183,20 @@ build/earthfinder world-draw run/views.tsv run/maps
 
 The arguments are the first seed, the number of seeds, places per width, and views to keep per seed. The output lists cost, seed, center X, center Z and width, and a lower cost is better. `world-draw` draws the maps without running Minecraft. It needs the tables from `verify/run.sh draw-tables` once.
 
+## Look at every wall in a world
+
+`film-deep` compares a picture with every wall of a world in about a fifth of a second. Two facts make that possible.
+
+Land depends mostly on continent noise, which adds two stacks. The first stack repeats every 524,288 blocks. The second is the same kind of noise shrunk by 331/337, so it repeats a little sooner. If a picture is matched by a weighted sum over 16 × 12 cells, the match of a wall is the match in the first stack plus the match in the second. Each part needs one table that covers the whole world.
+
+The world holds 115 repeats of the first stack in each direction. Moving one repeat in the first stack always moves the same distance in the second. So for each row, the best of the 115 north-south repeats can be worked out once. [The kernels](src/deep_kernel.blood) do this by joining the table with a moved copy of itself, which doubles the number of repeats covered each time. After seven steps, each place holds the best score and the repeat it came from. That leaves 115 lookups for every place in the first table.
+
+Walls with a good match are drawn with 16 × 12 cells, rivers included, and compared with the frame. Up to 16,384 of them are drawn again with 64 × 48 cells from the full terrain estimate. Those drawings get the same score as in `film-match`.
+
+Some walls are missed. The fold keeps only the best of the 115 north-south repeats in each column. The rough drawing leaves out erosion.
+
+A plain sum of land minus water would mostly measure large shapes, because neighboring cells say nearly the same thing. [The picture code](src/deep_picture.blood) solves for weights with the known covariance of the noise, so an arm beside a body also counts. Cells with narrow parts get more trust.
+
 ## Search complete map walls
 
 A level-zero map covers 128 × 128 blocks. Its northwest corner lies at −64 plus an integer multiple of 128 on each axis. A two-to-one rectangle of whole maps therefore has a width divisible by 256.

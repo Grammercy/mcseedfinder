@@ -148,6 +148,7 @@ earthfinder film-search GUIDE.gray SEED START REGIONS KEEP OUT.json
 earthfinder film-probe CENTERS.tsv OUT.gray
 earthfinder film-pick GUIDE.gray SEARCH.json SHOTS.tsv
 earthfinder film-scan GUIDE.mono FIRST_SEED SEEDS REGIONS KEEP HITS.bin
+earthfinder film-deep [--pictures PICTURES.bin] GUIDE.mono FIRST_SEED TRIES SHARE BESIDE KEEP any|hot HITS.bin
 earthfinder film-match [--desert PERCENT] GUIDE.mono SHOTS.tsv HITS.bin ...
 earthfinder film-draw SHOTS.tsv OUT_DIR [TABLES_DIR [bare]]
 earthfinder film-sites SHOTS.tsv TABLES_DIR [MARGIN_CHUNKS]

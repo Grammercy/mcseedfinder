@@ -1,7 +1,7 @@
 namespace earthfinder;
 
 @derive(Copy,Eq)
-pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea, Scan, Period, Shore, Broad, Globe }
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea, Scan, Period, Shore, Broad, Globe, Warm, Lean, Wide, Sift, Check, Pack, Fold, Full, Chain }
 pub fn Kernel.stride(k: Kernel) -> u64 {
     if k==.Expand || k==.Gather { 4 } else { 1 }
 }
@@ -107,6 +107,15 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Shore => { for i in base..stop { k_shore(i,base,mut dst,a,b,c,d,e,f) } },
             .Broad => { for i in base..stop { k_broad(i,base,mut dst,a,b,c) } },
             .Globe => { for i in base..stop { k_globe(i,base,mut dst,a,b,c,d,e) } },
+            .Warm => { for i in base..stop { k_warm(i,base,mut dst,a,b,c) } },
+            .Lean => { for i in base..stop { k_lean(i,base,mut dst,a,b,c) } },
+            .Wide => { for i in base..stop { k_wide(i,base,mut dst,a,b,c,d) } },
+            .Sift => { for i in base..stop { k_sift(i,base,mut dst,a,b,c,d,e,f) } },
+            .Check => { for i in base..stop { k_check(i,base,mut dst,a,b,c,d,e) } },
+            .Pack => { for i in base..stop { k_pack(i,base,mut dst,a,b,c) } },
+            .Fold => { for i in base..stop { k_fold(i,base,mut dst,a,b,c) } },
+            .Full => { for i in base..stop { k_full(i,base,mut dst,a,b,c) } },
+            .Chain => { for i in base..stop { k_chain(i,base,mut dst,a,b,c) } },
             .Sketch => { for i in base..stop { k_sketch(i,base,mut dst,a,b,c,d,e) } },
         }
     })

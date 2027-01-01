@@ -1,0 +1,74 @@
+namespace earthfinder;
+
+// The pictures that film-deep looks for. Terrain is smooth, so nearby cells
+// say nearly the same thing and a plain sum of land minus water would mostly
+// measure large shapes. Solving against the covariance of the noise gives
+// weights that also follow an arm beside a body.
+pub const DEEP_FRAME: u64 = 385;
+// A wall far out in the tail of a whole world matches this well.
+priv const STRONG: f64 = 6.5;
+// Mistrust of every cell, and how much more a cell full of thin parts counts.
+priv const DOUBT: f64 = 0.05;
+priv const THIN: f64 = 3.0;
+
+// Covariance of continents between the 16 × 12 cells of a wall.
+pub fn deep_covariance() -> Vec<f64> {
+    let c=covariance(factors(),24,32.0)
+    let wide=c.matrix(mean_design())
+    let at=[i/16*24+i%16 for i in 0u64..192]
+    [wide[at[i/192]*c.n+at[i%192]] for i in 0u64..36864]
+}
+
+// One picture is 192 match weights, the wanted mean and 192 signed
+// importances, land above zero. The weights ignore the mean of a wall and
+// give random terrain a variance of one. The importances average one.
+pub fn deep_picture(cov: [f64],g: ShapeGuide) -> Vec<f32> fails { Problem } {
+    let want=[v.to_f64()/1024.0 for v in g.share]
+    // No wall matches a blank picture better than another. Ask for a middle
+    // that stands out, which keeps the coast away from it.
+    let blank=true
+    for v in want { if v!=want[0] { blank=false } }
+    if blank {
+        for i in 0u64..192 {
+            let x=((i%16).to_f64()-7.5)/8.0
+            let y=((i/16).to_f64()-5.5)/6.0
+            want[i]*=1.0-0.25*(x*x+y*y)
+        }
+    }
+    let care=[0.15+v.abs() for v in want]
+    for part in g.parts {
+        for c in part.cells { care[c.at/64/4*16+c.at%64/4]+=THIN*c.mass.to_f64()/1024.0 }
+    }
+    let m=[v for v in cov]
+    for i in 0u64..192 { m[193*i]+=DOUBT/care[i] }
+    cholesky(mut m,192)?
+    let w=want.clone()
+    substitute(m,mut w)
+    let level=Vec.filled(192,1.0f64)
+    substitute(m,mut level)
+    let sums=matvec(cov,Vec.filled(192,1.0f64))
+    let up=0.0f64
+    let down=0.0f64
+    for i in 0u64..192 { up+=sums[i]*w[i]; down+=sums[i]*level[i] }
+    for i in 0u64..192 { w[i]-=up/down*level[i] }
+    let seen=matvec(cov,w)
+    let power=0.0f64
+    for i in 0u64..192 { power+=seen[i]*w[i] }
+    let size=power.sqrt()
+    // Try every mean and keep the one that puts the coast of a good match
+    // where the picture has it.
+    let mean=0.0f64
+    let least=1.0e9f64
+    for k in 0u64..53 {
+        let v=k.to_f64()*0.02-0.6
+        let loss=0.0f64
+        for i in 0u64..192 { loss+=care[i]*(0.03-want[i]*(seen[i]/size*STRONG+v+0.17)).max(0.0) }
+        if loss<least { least=loss; mean=v }
+    }
+    let total=0i64
+    for v in g.pull { total+=v.abs() }
+    let out=[(v/size).to_f32() for v in w]
+    out.push(mean.to_f32())
+    for v in g.pull { out.push((v.to_f64()*192.0/std.num.max(total,1i64).to_f64()).to_f32()) }
+    out
+}

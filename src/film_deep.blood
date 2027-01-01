@@ -1,0 +1,275 @@
+namespace earthfinder;
+
+// Search every wall of a whole world for one picture. About two hundred
+// billion walls per world come down to sums of two map lookups.
+
+// Twelve 128-block sums follow the 192 cells.
+priv fn with_blocks(w: [f32]) -> Vec<f32> {
+    let out=[v for v in w]
+    for b in 0u64..12 {
+        let s=0.0f32
+        for k in 0u64..16 { s+=w[(b/4*4+k/4)*16+b%4*4+k%4] }
+        out.push(s)
+    }
+    out
+}
+pub struct DeepWorld { pub tables: WorldTables,pub sides: Buffer,pub full: Buffer }
+pub fn DeepWorld.close(w: DeepWorld,h: Engine) needs { CudaApi } { w.tables.close(h); h.release(w.sides); h.release(w.full) }
+priv const STRETCH: f64 = 337.0/331.0;
+
+// Match a picture with the first stack at every map position.
+priv fn first_map(t: WorldTables,h: Engine,w: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let a=h.upload([1024.0f32,4.0,1.0,-6.0,-6.0,0.0])?
+    defer h.release(a)
+    let fine=h.calculate(.Lean,1048576,a,w,t.periods.table,none,none,none)?
+    defer h.release(fine)
+    let b=h.upload([0.0f32,1.0])?
+    defer h.release(b)
+    h.calculate(.Wide,LOOP*LOOP,b,w,t.broad,fine,none,none)?
+}
+priv fn second_near(t: WorldTables,h: Engine,w: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let k=STRETCH.to_f32()
+    let n=SIDE/4
+    let a=h.upload([n.to_f32(),4096.0/n.to_f32(),k,-7.5*k,-5.5*k,16777216.0])?
+    defer h.release(a)
+    h.calculate(.Lean,n*n,a,w,t.periods.table,none,none,none)?
+}
+// The second stack's blocks sit half a block east of its samples.
+priv fn second_far(t: WorldTables,h: Engine,w: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let a=h.upload([16777216.0f32,0.0])?
+    defer h.release(a)
+    h.calculate(.Wide,LOOP*LOOP,a,w,t.broad,none,none,none)?
+}
+pub fn deep_world(h: Engine,b: Basis,seed: i64) -> DeepWorld needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let t=world_tables(h,b,seed)?
+    errdefer t.close(h)
+    let none=Buffer {}
+    let c=h.upload(period_phases(b,t.periods.world))?
+    defer h.release(c)
+    let warm=h.calculate(.Warm,WARM,c,t.periods.perm,t.periods.grad,none,none,none)?
+    defer h.release(warm)
+    let w=h.upload(with_blocks(Vec.filled(192,1.0f32/192.0)))?
+    defer h.release(w)
+    let level_a=first_map(t,h,w)?
+    defer h.release(level_a)
+    let level_b=second_far(t,h,w)?
+    defer h.release(level_b)
+    let one=h.upload([(LOOP*LOOP).to_f32()])?
+    defer h.release(one)
+    let level=h.calculate(.Chain,2*LOOP*LOOP,one,level_a,level_b,none,none,none)?
+    defer h.release(level)
+    let two=h.upload([(2*LOOP*LOOP).to_f32()])?
+    defer h.release(two)
+    let sides=h.calculate(.Chain,4*LOOP*LOOP,two,level,warm,none,none,none)?
+    errdefer h.release(sides)
+    let coast=h.upload([-0.08f32])?
+    defer h.release(coast)
+    let full=h.calculate(.Full,2*FULL,coast,t.broad,t.periods.table,none,none,none)?
+    DeepWorld { tables:move t,sides,full }
+}
+
+@derive(Copy)
+pub struct DeepHit { pub cost: f32,pub seed: i64,pub x: i64,pub z: i64 }
+
+// The place of repeat 0, which is 57 repeats west or north of the center.
+priv const WEST: u64 = 57*(SIDE-6*FINE)%SIDE;
+// The best of all north-south repeats for every row of the first map and
+// column of the second. Six doublings cover 64 repeats and the last move of
+// 51 makes them 115.
+priv fn folded(h: Engine,move base: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let map=base
+    for j in 0u64..7 {
+        let last=j==6
+        let jump=if last { REPEATS-64 } else { 1u64<<j }
+        let cfg=h.upload([(6*FINE*jump%SIDE).to_f32(),jump.to_f32(),
+            if last { (337*FINE).to_f32()/4096.0 } else { 1.0f32 },if last { WEST.to_f32()+0.5 } else { 0.5f32 }])?
+        defer h.release(cfg)
+        let next=h.calculate(.Fold,if last { SIDE*LOOP } else { SIDE*SIDE },cfg,map,none,none,none,none)?
+        h.release(map)
+        map=next
+    }
+    map
+}
+
+// The cost of all 16 cases of land and water in each group of four cells,
+// then the rows from the most to the least important.
+priv fn cases(weights: [f32]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(768)
+    for g in 0u64..48 {
+        for m in 0u64..16 {
+            let sum=0.0f32
+            for k in 0u64..4 {
+                let v=weights[4*g+k]
+                if ((m>>k)&1==1)!=(v>0.0) { sum+=v.abs() }
+            }
+            out.push(sum)
+        }
+    }
+    let rows=[0.0f32 for _ in 0u64..12]
+    for i in 0u64..192 { rows[i/16]+=weights[i].abs() }
+    for r in top_ids(rows,12) { out.push(r.to_f32()) }
+    out
+}
+
+// The center of the wall that a mark of the rough drawing stands for.
+@overflow(wrap)
+priv fn marked_wall(i: u64,mark: u64) -> (i64,i64) {
+    (((i%(LOOP/GROUP)*GROUP+((mark>>14)&7))*128+64).to_i64()+524288*(((mark>>7)&127).to_i64()-57),
+        (i/(LOOP/GROUP)*128).to_i64()+524288*((mark&127).to_i64()-57))
+}
+
+// Walls drawn with rivers for each picture.
+priv const CHECKS: u64 = 16384;
+// Walls kept for a frame from any one world.
+priv const WORLD_KEEP: u64 = 24;
+// The lowest match that is worth drawing, in standard deviations.
+priv const FLOOR: f32 = 3.8;
+// Above every cost that the rough drawing can give.
+priv const NO_LIMIT: f32 = 255.0;
+// A crowded world stops the next one early. A sparse one lifts the limit
+// again, so that a lucky world does not shut out the rest of the search.
+priv fn next_limit(now: f32,count: u64,worst: f32) -> f32 {
+    if count>CHECKS*3/4 { (worst*1.05+1.0).min(NO_LIMIT) } else if count<CHECKS/4 { NO_LIMIT } else { now }
+}
+
+// The walls that match picture F are also graded for the pictures up to
+// BESIDE before and after it, because neighbors in a film look alike.
+// Returns the cost of the best wall for F, if any matched.
+pub fn DeepWorld.find(d: DeepWorld,h: Engine,depth: Buffer,data: [f32],guides: [ShapeGuide],f: u64,beside: u64,heat: f32,keep: u64,seed: i64,mut limits: Vec<f32>,mut found: Vec<Vec<DeepHit>>) -> Option<f32>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let picture=data[DEEP_FRAME*f..DEEP_FRAME*(f+1)]
+    let w=h.upload(with_blocks(picture[0..192]))?
+    defer h.release(w)
+    let first=first_map(d.tables,h,w)?
+    defer h.release(first)
+    let near=second_near(d.tables,h,w)?
+    defer h.release(near)
+    let far=second_far(d.tables,h,w)?
+    defer h.release(far)
+    let lift=h.upload([8.0f32])?
+    defer h.release(lift)
+    let map=folded(h,h.calculate(.Pack,SIDE*SIDE,lift,near,far,none,none,none)?)?
+    defer h.release(map)
+    let costs=h.upload(cases(picture[193..DEEP_FRAME]))?
+    defer h.release(costs)
+    let cfg=h.upload([8.0f32,picture[192],heat,FLOOR,WEST.to_f32()+0.5,STRETCH.to_f32(),limits[f]])?
+    defer h.release(cfg)
+    let sifted=h.calculate(.Sift,LOOP*LOOP/GROUP,cfg,first,map,d.full,costs,d.sides)?
+    defer h.release(sifted)
+    let marks=h.download(sifted)?
+    let rows: Vec<f32> = Vec.with_capacity(4*CHECKS)
+    let places: Vec<DeepHit> = []
+    for i in top_ids([if v.to_bits()==0 { -1.0e9f32 } else { 0.0f32-(v.to_bits()>>17).to_f32() } for v in marks],CHECKS) {
+        let v=marks[i].to_bits().to_u64()
+        if v==0 { continue }
+        let (x,z)=marked_wall(i,v)
+        if !panel_bounds(x,z) { continue }
+        places.push(DeepHit { cost:(v>>17).to_f32()/128.0,seed,x,z })
+        stack_view(x.to_f64(),z.to_f64(),mut rows)
+    }
+    limits[f]=next_limit(limits[f],places.len(),if places.is_empty() { 0.0 } else { places[places.len()-1].cost })
+    if places.is_empty() { return .None }
+    let a=h.upload([STRETCH.to_f32(),-0.03f32])?
+    defer h.release(a)
+    let u=h.upload(move rows)?
+    defer h.release(u)
+    let real=h.calculate(.Check,96*places.len(),a,u,d.tables.broad,d.tables.periods.table,depth,none)?
+    defer h.release(real)
+    let halves=h.download(real)?
+    let walls=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> Vec<u64> { drawn_wall(halves[96*i..96*(i+1)]) })
+    let answer=0.0f32
+    for g in std.num.max(f,beside)-beside..std.num.min(f+beside+1,found.len()) {
+        let guide=guides[g]
+        let judged=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> f32 { shape_cost(guide,walls[i]) })
+        let ids=top_ids([0.0-c for c in judged],keep)
+        if g==f { answer=judged[ids[0]] }
+        for i in ids { found[g].push(DeepHit { cost:judged[i],seed,x:places[i].x,z:places[i].z }) }
+    }
+    .Some(answer)
+}
+priv fn drawn_wall(halves: [f32]) -> Vec<u64> {
+    [halves[2*y].to_bits().to_u64()|(halves[2*y+1].to_bits().to_u64()<<32) for y in 0u64..48]
+}
+
+// Pictures made elsewhere, as little-endian floats.
+priv fn read_pictures(raw: [u8],count: u64) -> Vec<f32> fails { Problem } {
+    if raw.len()!=4*DEEP_FRAME*count { fail Problem { message:"The pictures need $DEEP_FRAME floats for each of the $count frames in the guide" } }
+    let out=[std.f32.from_bits(std.bytes.load_u32_le(raw,4*i)) for i in 0u64..raw.len()/4]
+    for v in out { if !v.is_finite() { fail Problem { message:"The pictures contain a number that is not finite" } } }
+    out
+}
+
+// Each frame looks through TRIES worlds and every world serves SHARE frames.
+pub fn film_deep(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
+    let given=args.len()>1 && args[0]=="--pictures"
+    let pictures=if given { args[1].clone() } else { "" }
+    let args=if given { args[2..args.len()] } else { args }
+    if args.len()!=8 { fail Problem { message:"Use film-deep [--pictures PICTURES.bin] GUIDE.mono FIRST_SEED TRIES SHARE BESIDE KEEP any|hot HITS.bin" } }
+    let first=arg_i64(args[1])?
+    let tries=arg_u64(args[2])?
+    let share=arg_u64(args[3])?
+    let beside=arg_u64(args[4])?
+    let keep=arg_u64(args[5])?
+    if tries<1 || tries>65536 || share<1 || beside>256 || keep<1 || keep>8192 { fail Problem { message:"Use 1 to 65,536 tries, at least one frame per world, up to 256 frames beside and 1 to 8,192 hits" } }
+    if args[6]!="any" && args[6]!="hot" { fail Problem { message:"Choose any or hot, not ${args[6]}" } }
+    let heat=if args[6]=="hot" { 0.60f32 } else { -9.0f32 }
+    let src=read_file(args[0])?
+    let count=shape_count(src)?
+    let guides=shape_guides(src,count)
+    let share=std.num.min(share,count)
+    let jobs=count*tries
+    check_seeds(first,(jobs+share-1)/share)?
+    let data: Vec<f32> = []
+    if given { data=read_pictures(read_file(pictures)?,count)? } else {
+        let cov=deep_covariance()
+        for one in std.tasks.par_map([i for i in 0u64..count],|i: u64| -> Vec<f32> { deep_picture(cov,guides[i]) ?? [] }) {
+            if one.is_empty() { fail Problem { message:"Cannot make a picture from the guide" } }
+            for v in one { data.push(v) }
+        }
+    }
+    let b=noise_basis()
+    let h=engine("cuda",6)?
+    defer h.close()
+    let depth=preview_table(h,true)?
+    defer h.release(depth)
+    let found: Vec<Vec<DeepHit>> = []
+    for _ in 0u64..count { found.push([]) }
+    let limits=Vec.filled(count,NO_LIMIT)
+    let begin=std.sys.Clock.now()
+    let job=0u64
+    let sum=0.0f32
+    let hits=0u64
+    let seed=first
+    while job<jobs {
+        let d=deep_world(h,b,seed)?
+        defer d.close(h)
+        for _ in 0u64..share {
+            if job==jobs { break }
+            if d.find(h,depth,data,guides,job%count,beside,heat,std.num.min(keep,WORLD_KEEP),seed,mut limits,mut found)? is .Some(best) { sum+=best; hits+=1 }
+            job+=1
+            if job%200==0 || job==jobs {
+                say("$job of $jobs searches, ${(std.sys.Clock.now()-begin)/1000000/job} ms each, $hits found a wall, mean best cost ${sum/std.num.max(hits,1).to_f32()}")
+            }
+        }
+        seed+=1
+    }
+    let out: Vec<u8> = Vec.with_capacity(32*keep*count)
+    let empty=0u64
+    for f in 0u64..count {
+        if found[f].is_empty() { empty+=1 }
+        found[f].sort_by(|a: DeepHit,b: DeepHit| -> std.Ordering { descending(b.cost,a.cost) })
+        for k in 0u64..keep {
+            if k<found[f].len() {
+                let v=found[f][k]
+                for n in [768u64,shifted(v.seed),shifted(v.x),shifted(v.z)] { out.push_u64_le(n) }
+            } else { for _ in 0u64..4 { out.push_u64_le(0) } }
+        }
+    }
+    write_file(args[7],out)?
+    if empty>0 { say("$empty of $count frames have no wall yet. Search more seeds for them.") }
+}
