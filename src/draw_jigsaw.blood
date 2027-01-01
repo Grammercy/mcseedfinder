@@ -1,0 +1,393 @@
+namespace earthfinder;
+
+// Jigsaw structures: pieces drawn from template pools and joined at jigsaw
+// blocks, in the game's order and with the game's random calls. Templates
+// and pools come from the player's own server jar.
+@derive(Copy)
+pub struct Cuboid { pub x0: i64,pub y0: i64,pub z0: i64,pub x1: i64,pub y1: i64,pub z1: i64 }
+pub struct Joint {
+    pub x: i64
+    pub y: i64
+    pub z: i64
+    // Directions as the game numbers them: down, up, north, south, west, east.
+    pub front: u8
+    pub top: u8
+    pub rollable: bool
+    pub order: i64
+    pub pick: i64
+    pub name: u64
+    pub target: u64
+    pub pool: u64
+}
+// Blocks of palette k start at first + k * count.
+pub struct Template { pub name: str,pub sx: i64,pub sy: i64,pub sz: i64,pub palettes: u64,pub first: u64,pub count: u64,pub joints: Vec<Joint> }
+pub const PART_EMPTY: u8 = 0;
+pub const PART_SINGLE: u8 = 1;
+pub const PART_FEATURE: u8 = 2;
+pub const PART_LIST: u8 = 3;
+pub struct PoolPart { pub kind: u8,pub template: u64,pub rigid: bool,pub legacy: bool,pub parts: Vec<u64>,pub processors: str,pub feature: str }
+// Parts repeat by weight, as in the game.
+pub struct PiecePool { pub parts: Vec<u64>,pub fallback: u64,pub tallest: i64 }
+pub struct Jigsaws {
+    pub templates: Vec<Template>
+    pub template_at: std.Map<str,u64>
+    pub blocks: Vec<u8>
+    pub names: std.Map<str,u64>
+    pub parts: Vec<PoolPart>
+    pub pools: Vec<PiecePool>
+    pub pool_at: std.Map<str,u64>
+}
+pub const NO_POOL: u64 = 0xffffffff;
+// A jigsaw without a name, as feature parts have.
+pub const NO_NAME: u64 = 0xfffffffe;
+pub struct JigLink { pub x: i64,pub y: i64,pub z: i64,pub dy: i64,pub rigid: bool }
+pub struct JigPiece {
+    pub part: u64
+    pub x: i64
+    pub y: i64
+    pub z: i64
+    pub turn: u8
+    pub place: Cuboid
+    pub ground: i64
+    pub rigid: bool
+    pub links: Vec<JigLink>
+}
+
+priv fn Jigsaws.name_id(mut j: Jigsaws,text: str) -> u64 {
+    let key=if text.contains(":") { text.clone() } else { "minecraft:$text" }
+    if j.names.lookup(key) is .Some(i) { return i }
+    let i=j.names.len()
+    j.names.insert(key,i)
+    i
+}
+priv fn Jigsaws.pool_id(mut j: Jigsaws,text: str) -> u64 {
+    let key=bare(text)
+    if j.pool_at.lookup(key) is .Some(i) { return i }
+    let i=j.pools.len()
+    j.pool_at.insert(key,i)
+    j.pools.push(PiecePool { parts:[],fallback:NO_POOL,tallest:0 })
+    i
+}
+pub fn load_jigsaws(d: DrawData,dir: str) -> Jigsaws needs { std.sys.Fs } fails { Problem } {
+    let j=Jigsaws { templates:[],template_at:std.Map.new(),blocks:read_file("$dir/template_blocks.bin")?,names:std.Map.new(),
+        parts:[],pools:[],pool_at:std.Map.new() }
+    for line in std.text.lines(read_text("$dir/templates.txt")?) {
+        let v=line.split("\t")
+        if v.len()<7 { continue }
+        let joints: Vec<Joint> = []
+        for i in 7u64..v.len() {
+            let f=v[i].split(",")
+            if f.len()!=12 { fail Problem { message:"Unexpected jigsaw in template ${v[0]}" } }
+            joints.push(Joint { x:arg_i64(f[0])?,y:arg_i64(f[1])?,z:arg_i64(f[2])?,front:arg_u64(f[3])?.to_u8(),top:arg_u64(f[4])?.to_u8(),
+                rollable:f[5]=="rollable",order:arg_i64(f[6])?,pick:arg_i64(f[7])?,
+                name:if f[9].is_empty() { NO_NAME } else { j.name_id(f[9]) },target:j.name_id(f[10]),pool:j.pool_id(f[11]) })
+        }
+        j.template_at.insert(v[0].clone(),j.templates.len())
+        j.templates.push(Template { name:v[0].clone(),sx:arg_i64(v[1])?,sy:arg_i64(v[2])?,sz:arg_i64(v[3])?,palettes:arg_u64(v[4])?,
+            first:arg_u64(v[5])?,count:arg_u64(v[6])?,joints:move joints })
+    }
+    for key in d.json_keys("worldgen/template_pool/") {
+        let name=key[23..key.len()].clone()
+        let at=j.pool_id(name)
+        let v=d.entry(key)?
+        let list: Vec<u64> = []
+        if v.get_view("elements") is .Some(all) {
+            for i in 0u64..all.len() {
+                let .Some(e)=all.at_view(i) else { continue }
+                let k=j.read_part(part(e,"element")?)?
+                for _ in 0i64..get_int(e,"weight")? { list.push(k) }
+            }
+        }
+        let fallback=j.pool_id(get_text(v,"fallback")?)
+        j.pools[at].parts=move list
+        j.pools[at].fallback=fallback
+    }
+    for i in 0u64..j.pools.len() {
+        let most=0i64
+        for k in j.pools[i].parts {
+            if j.parts[k].kind!=PART_EMPTY {
+                let b=j.part_box(k,0,0,0,0)
+                most=std.num.max(most,b.y1-b.y0+1)
+            }
+        }
+        j.pools[i].tallest=most
+    }
+    j
+}
+priv fn Jigsaws.read_part(mut j: Jigsaws,e: std.json.Value) -> u64 fails { Problem } {
+    let kind=bare(get_text(e,"element_type")?)
+    let p=PoolPart { kind:PART_EMPTY,template:0,rigid:true,legacy:false,parts:[],processors:"",feature:"" }
+    if e.get_view("projection") is .Some(r) { p.rigid=(r.as_str() ?? "")=="rigid" }
+    match kind {
+        "single_pool_element" | "legacy_single_pool_element" => {
+            p.kind=PART_SINGLE
+            p.legacy=kind=="legacy_single_pool_element"
+            let name=bare(get_text(e,"location")?)
+            // The game treats a missing template as an empty one.
+            if !j.template_at.contains(name) {
+                j.template_at.insert(name.clone(),j.templates.len())
+                j.templates.push(Template { name:name.clone(),sx:0,sy:0,sz:0,palettes:0,first:0,count:0,joints:[] })
+            }
+            p.template=j.template_at.get(name) catch { _ => 0u64 }
+            if e.get_view("processors") is .Some(list) { p.processors=list.as_str() ?? list.encode() }
+        },
+        "feature_pool_element" => {
+            p.kind=PART_FEATURE
+            if e.get_view("feature") is .Some(f) { p.feature=f.as_str() ?? f.encode() }
+        },
+        "list_pool_element" => {
+            p.kind=PART_LIST
+            let all=part(e,"elements")?
+            for i in 0u64..all.len() {
+                let .Some(x)=all.at_view(i) else { continue }
+                p.parts.push(j.read_part(x)?)
+            }
+            // The list gives its own projection to every element.
+            for i in p.parts { j.parts[i].rigid=p.rigid }
+        },
+        "empty_pool_element" => {},
+        _ => fail Problem { message:"Unknown pool element $kind" },
+    }
+    j.parts.push(move p)
+    j.parts.len()-1
+}
+
+// Turns are the game's rotations: none, 90, 180 and 270 degrees clockwise.
+pub fn turn_x(t: u8,x: i64,z: i64) -> i64 { if t==0 { x } else if t==1 { -z } else if t==2 { -x } else { z } }
+pub fn turn_z(t: u8,x: i64,z: i64) -> i64 { if t==0 { z } else if t==1 { x } else if t==2 { -z } else { -x } }
+priv const CLOCKWISE: [u8;6] = [0,1,5,4,2,3];
+pub fn turn_side(t: u8,d: u8) -> u8 {
+    let out=d
+    for _ in 0u8..t { out=CLOCKWISE[out.to_u64()] }
+    out
+}
+pub fn opposite_side(d: u8) -> u8 { d^1 }
+pub const SIDE_DX: [i64;6] = [0,0,0,0,-1,1];
+pub const SIDE_DY: [i64;6] = [-1,1,0,0,0,0];
+pub const SIDE_DZ: [i64;6] = [0,0,-1,1,0,0];
+
+pub fn Cuboid.inside(b: Cuboid,x: i64,y: i64,z: i64) -> bool { x>=b.x0 && x<=b.x1 && y>=b.y0 && y<=b.y1 && z>=b.z0 && z<=b.z1 }
+pub fn Cuboid.meets(a: Cuboid,b: Cuboid) -> bool { a.x0<=b.x1 && a.x1>=b.x0 && a.y0<=b.y1 && a.y1>=b.y0 && a.z0<=b.z1 && a.z1>=b.z0 }
+pub fn Cuboid.holds(a: Cuboid,b: Cuboid) -> bool { b.x0>=a.x0 && b.x1<=a.x1 && b.y0>=a.y0 && b.y1<=a.y1 && b.z0>=a.z0 && b.z1<=a.z1 }
+pub fn Cuboid.moved(b: Cuboid,dx: i64,dy: i64,dz: i64) -> Cuboid { Cuboid { x0:b.x0+dx,y0:b.y0+dy,z0:b.z0+dz,x1:b.x1+dx,y1:b.y1+dy,z1:b.z1+dz } }
+pub fn Cuboid.join(a: Cuboid,b: Cuboid) -> Cuboid {
+    Cuboid { x0:std.num.min(a.x0,b.x0),y0:std.num.min(a.y0,b.y0),z0:std.num.min(a.z0,b.z0),
+        x1:std.num.max(a.x1,b.x1),y1:std.num.max(a.y1,b.y1),z1:std.num.max(a.z1,b.z1) }
+}
+// The box a part fills when its corner is at x, y, z.
+pub fn Jigsaws.part_box(j: Jigsaws,k: u64,x: i64,y: i64,z: i64,t: u8) -> Cuboid {
+    let p=j.parts[k].view_of()
+    if p.kind==PART_SINGLE {
+        let m=j.templates[p.template].view_of()
+        let ax=turn_x(t,m.sx-1,m.sz-1)
+        let az=turn_z(t,m.sx-1,m.sz-1)
+        return Cuboid { x0:x+std.num.min(0,ax),y0:y+std.num.min(0,m.sy-1),z0:z+std.num.min(0,az),x1:x+std.num.max(0,ax),y1:y+std.num.max(0,m.sy-1),z1:z+std.num.max(0,az) }
+    }
+    if p.kind==PART_LIST {
+        let out=Cuboid { x0:0,y0:0,z0:0,x1:0,y1:0,z1:0 }
+        let first=true
+        for i in p.parts {
+            if j.parts[i].kind==PART_EMPTY { continue }
+            let b=j.part_box(i,x,y,z,t)
+            out=if first { b } else { out.join(b) }
+            first=false
+        }
+        return out
+    }
+    Cuboid { x0:x,y0:y,z0:z,x1:x,y1:y,z1:z }
+}
+pub fn PoolPart.view_of(p: PoolPart) -> view PoolPart { p }
+pub fn Template.view_of(t: Template) -> view Template { t }
+// Jigsaw blocks of a part, turned and moved, in the template's order.
+pub fn Jigsaws.joints(j: Jigsaws,k: u64,x: i64,y: i64,z: i64,t: u8) -> Vec<Joint> {
+    let p=j.parts[k].view_of()
+    if p.kind==PART_LIST { return j.joints(p.parts[0],x,y,z,t) }
+    if p.kind==PART_FEATURE {
+        return [Joint { x,y,z,front:0,top:3,rollable:true,order:0,pick:0,name:NO_NAME,target:j.names.lookup("minecraft:empty") ?? NO_NAME,
+            pool:j.pool_at.lookup("empty") ?? NO_POOL }]
+    }
+    let out: Vec<Joint> = []
+    if p.kind!=PART_SINGLE { return out }
+    for q in j.templates[p.template].joints {
+        out.push(Joint { x:x+turn_x(t,q.x,q.z),y:y+q.y,z:z+turn_z(t,q.x,q.z),front:turn_side(t,q.front),top:turn_side(t,q.top),
+            rollable:q.rollable,order:q.order,pick:q.pick,name:q.name,target:q.target,pool:q.pool })
+    }
+    out
+}
+// The game shuffles, then sorts by selection priority without reordering ties.
+pub fn Jigsaws.shuffled_joints(j: Jigsaws,k: u64,x: i64,y: i64,z: i64,t: u8,mut r: Dice) -> Vec<Joint> {
+    let p=j.parts[k].view_of()
+    if p.kind==PART_LIST { return j.shuffled_joints(p.parts[0],x,y,z,t,mut r) }
+    let v=j.joints(k,x,y,z,t)
+    if p.kind!=PART_SINGLE { return v }
+    let n=v.len()
+    let i=n
+    while i>1 {
+        let s=r.below(i)
+        v.swap(i-1,s)
+        i-=1
+    }
+    let a=1u64
+    while a<n {
+        let b=a
+        while b>0 && v[b-1].pick<v[b].pick {
+            v.swap(b-1,b)
+            b-=1
+        }
+        a+=1
+    }
+    v
+}
+pub fn shuffled_list(n: u64,mut r: Dice) -> Vec<u64> {
+    let v=[i for i in 0u64..n]
+    let i=n
+    while i>1 {
+        let s=r.below(i)
+        v.swap(i-1,s)
+        i-=1
+    }
+    v
+}
+pub fn Jigsaws.can_attach(j: Jigsaws,a: Joint,b: Joint) -> bool {
+    a.front==opposite_side(b.front) && (a.rollable || a.top==b.top) && (b.name==NO_NAME || a.target==b.name)
+}
+
+// Free space for new pieces: a box minus the pieces already in it.
+pub struct Room { pub outer: Cuboid,pub taken: Vec<Cuboid> }
+pub fn Room.fits(r: Room,b: Cuboid) -> bool {
+    if !r.outer.holds(b) { return false }
+    for t in r.taken { if t.meets(b) { return false } }
+    true
+}
+priv struct Waiting { piece: u64,room: u64,depth: i64,order: i64,seq: u64 }
+pub struct Assembly {
+    pub pieces: Vec<JigPiece>
+    pub rooms: Vec<Room>
+    queue: Vec<Waiting>
+    seq: u64
+}
+pub fn new_assembly() -> Assembly { Assembly { pieces:[],rooms:[],queue:[],seq:0 } }
+// Next piece to grow from: highest placement priority first, then in order.
+priv fn Assembly.next(mut a: Assembly) -> Option<Waiting> {
+    if a.queue.is_empty() { return .None }
+    let best=0u64
+    for i in 1u64..a.queue.len() {
+        let q=a.queue[i].view_of()
+        let b=a.queue[best].view_of()
+        if q.order>b.order || (q.order==b.order && q.seq<b.seq) { best=i }
+    }
+    .Some(a.queue.remove(best) catch { _ => return .None })
+}
+priv fn Waiting.view_of(w: Waiting) -> view Waiting { w }
+
+// Grow a jigsaw structure from its centre piece, as the game's placer does.
+pub fn Painter.assemble(p: Painter,mut w: Wall,mut r: Dice,mut a: Assembly,depth_max: i64,hack: bool) {
+    a.queue.push(Waiting { piece:0,room:0,depth:0,order:0,seq:0 })
+    a.seq=1
+    while a.next() is .Some(s) {
+        p.grow_from(mut w,mut r,mut a,s.piece,s.room,s.depth,depth_max,hack)
+    }
+}
+@overflow(wrap)
+priv fn Painter.grow_from(p: Painter,mut w: Wall,mut r: Dice,mut a: Assembly,at: u64,room: u64,depth: i64,depth_max: i64,hack: bool) {
+    let j=p.sites.jigs.view_of()
+    let src_part=a.pieces[at].part
+    let src_box=a.pieces[at].place
+    let src_rigid=a.pieces[at].rigid
+    let src_ground=a.pieces[at].ground
+    let box_y=src_box.y0
+    let own_room=NO_POOL
+    let list=j.shuffled_joints(src_part,a.pieces[at].x,a.pieces[at].y,a.pieces[at].z,a.pieces[at].turn,mut r)
+    for sj in list {
+        let tx=sj.x+SIDE_DX[sj.front.to_u64()]
+        let ty=sj.y+SIDE_DY[sj.front.to_u64()]
+        let tz=sj.z+SIDE_DZ[sj.front.to_u64()]
+        let local_y=sj.y-box_y
+        let base=std.i64.MIN
+        if sj.pool==NO_POOL || sj.pool>=j.pools.len() { continue }
+        let pool=j.pools[sj.pool].view_of()
+        if pool.parts.is_empty() && !j.is_empty_pool(sj.pool) { continue }
+        let fallback=pool.fallback
+        if fallback==NO_POOL || (j.pools[fallback].parts.is_empty() && !j.is_empty_pool(fallback)) { continue }
+        let inside=src_box.inside(tx,ty,tz)
+        let use_room=room
+        if inside {
+            if own_room==NO_POOL {
+                a.rooms.push(Room { outer:src_box,taken:[] })
+                own_room=a.rooms.len()-1
+            }
+            use_room=own_room
+        }
+        let targets: Vec<u64> = []
+        if depth!=depth_max {
+            for i in shuffled_list(pool.parts.len(),mut r) { targets.push(pool.parts[i]) }
+        }
+        let fb=j.pools[fallback].view_of()
+        for i in shuffled_list(fb.parts.len(),mut r) { targets.push(fb.parts[i]) }
+        let placed=false
+        for tp in targets {
+            if j.parts[tp].kind==PART_EMPTY { break }
+            for ti in shuffled_list(4,mut r) {
+                let t=ti.to_u8()
+                let tjs=j.shuffled_joints(tp,0,0,0,t,mut r)
+                let hack_box=j.part_box(tp,0,0,0,t)
+                let expand=0i64
+                if hack && hack_box.y1-hack_box.y0+1<=16 {
+                    for q in tjs {
+                        if !hack_box.inside(q.x+SIDE_DX[q.front.to_u64()],q.y+SIDE_DY[q.front.to_u64()],q.z+SIDE_DZ[q.front.to_u64()]) { continue }
+                        let most=0i64
+                        if q.pool!=NO_POOL && q.pool<j.pools.len() {
+                            most=j.pools[q.pool].tallest
+                            let f=j.pools[q.pool].fallback
+                            if f!=NO_POOL { most=std.num.max(most,j.pools[f].tallest) }
+                        }
+                        expand=std.num.max(expand,most)
+                    }
+                }
+                for tj in tjs {
+                    if !j.can_attach(sj,tj) { continue }
+                    let rx=tx-tj.x
+                    let ry=ty-tj.y
+                    let rz=tz-tj.z
+                    let raw=j.part_box(tp,rx,ry,rz,t)
+                    let t_rigid=j.parts[tp].rigid
+                    let t_local=tj.y
+                    let dy=local_y-t_local+SIDE_DY[sj.front.to_u64()]
+                    let box_ty=0i64
+                    if src_rigid && t_rigid { box_ty=box_y+dy } else {
+                        if base==std.i64.MIN { base=p.site_top(mut w,sj.x,sj.z,false)+1 }
+                        box_ty=base-t_local
+                    }
+                    let shift=box_ty-raw.y0
+                    let tb=raw.moved(0,shift,0)
+                    if expand>0 {
+                        let size=std.num.max(expand+1,tb.y1-tb.y0)
+                        tb.y1=std.num.max(tb.y1,tb.y0+size)
+                    }
+                    if !a.rooms[use_room].fits(tb) { continue }
+                    let t_ground=if t_rigid { src_ground-dy } else { 1i64 }
+                    a.rooms[use_room].taken.push(tb)
+                    let link_y=0i64
+                    if src_rigid { link_y=box_y+local_y } else if t_rigid { link_y=box_ty+t_local } else {
+                        if base==std.i64.MIN { base=p.site_top(mut w,sj.x,sj.z,false)+1 }
+                        link_y=base+dy/2
+                    }
+                    a.pieces[at].links.push(JigLink { x:tx,y:link_y-local_y+src_ground,z:tz,dy,rigid:t_rigid })
+                    a.pieces.push(JigPiece { part:tp,x:rx,y:ry+shift,z:rz,turn:t,place:tb,ground:t_ground,rigid:t_rigid,
+                        links:[JigLink { x:sj.x,y:link_y-t_local+t_ground,z:sj.z,dy:-dy,rigid:src_rigid }] })
+                    if depth+1<=depth_max {
+                        a.queue.push(Waiting { piece:a.pieces.len()-1,room:use_room,depth:depth+1,order:sj.order,seq:a.seq })
+                        a.seq+=1
+                    }
+                    placed=true
+                    break
+                }
+                if placed { break }
+            }
+            if placed { break }
+        }
+    }
+}
+pub fn Jigsaws.view_of(j: Jigsaws) -> view Jigsaws { j }
+priv fn PiecePool.view_of(q: PiecePool) -> view PiecePool { q }
+pub fn Jigsaws.is_empty_pool(j: Jigsaws,k: u64) -> bool { (j.pool_at.lookup("empty") ?? NO_POOL)==k }

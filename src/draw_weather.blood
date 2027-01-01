@@ -1,0 +1,89 @@
+namespace earthfinder;
+
+// Cold air for snow and ice. These noises are the same in every world.
+pub struct Simplex { pub p: Vec<u8> }
+pub struct Weather {
+    pub height: Simplex
+    pub wide: Vec<Simplex>
+    pub edge: Simplex
+    pub warmth: Vec<f32>
+    pub patchy: Vec<bool>
+    pub rains: Vec<bool>
+}
+priv fn simplex(mut d: Dice) -> Simplex {
+    for _ in 0u64..3 { let _=d.double() }
+    let p=[i.to_u8() for i in 0u64..256]
+    for i in 0u64..256 {
+        let j=i+d.below(256-i)
+        let old=p[i]
+        p[i]=p[j]
+        p[j]=old
+    }
+    Simplex { p }
+}
+pub fn load_weather(data: DrawData) -> Weather fails { Problem } {
+    let a=dice(1234,true)
+    let b=dice(3456,true)
+    let c=dice(2345,true)
+    let warmth: Vec<f32> = []
+    let patchy: Vec<bool> = []
+    let rains: Vec<bool> = []
+    for name in data.biomes {
+        let v=data.entry("worldgen/biome/$name")?
+        warmth.push(get_float(v,"temperature")?.to_f32())
+        patchy.push(v.get_view("temperature_modifier").is_some() && get_text(v,"temperature_modifier")?=="frozen")
+        rains.push(if v.get_view("has_precipitation") is .Some(r) { r.as_bool() ?? true } else { true })
+    }
+    let height=simplex(mut a)
+    let w1=simplex(mut b)
+    let w2=simplex(mut b)
+    let w3=simplex(mut b)
+    Weather { height,wide:[w1,w2,w3],edge:simplex(mut c),warmth,patchy,rains }
+}
+priv const SX: [f64;12] = [1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0,0.0,0.0];
+priv const SY: [f64;12] = [1.0,1.0,-1.0,-1.0,0.0,0.0,0.0,0.0,1.0,-1.0,1.0,-1.0];
+priv fn simplex_part(i: u64,x: f64,y: f64) -> f64 {
+    let t=0.5-x*x-y*y
+    if t<0.0 { return 0.0 }
+    let q=t*t
+    q*q*(SX[i]*x+SY[i]*y)
+}
+@overflow(wrap)
+pub fn Simplex.at(s: Simplex,x: f64,y: f64) -> f32 {
+    let root=3.0f64.sqrt()
+    let f2=0.5*(root-1.0)
+    let g2=(3.0-root)/6.0
+    let k=(x+y)*f2
+    let i=(x+k).floor().to_i64()
+    let j=(y+k).floor().to_i64()
+    let t=(i+j).to_f64()*g2
+    let x0=x-(i.to_f64()-t)
+    let y0=y-(j.to_f64()-t)
+    let i1=if x0>y0 { 1u64 } else { 0u64 }
+    let j1=1-i1
+    let a=(i&255).cast_unsigned()
+    let b=(j&255).cast_unsigned()
+    let g0=s.p[(a+s.p[b].to_u64())&255].to_u64()%12
+    let g1=s.p[(a+i1+s.p[(b+j1)&255].to_u64())&255].to_u64()%12
+    let g3=s.p[(a+1+s.p[(b+1)&255].to_u64())&255].to_u64()%12
+    (70.0*(simplex_part(g0,x0,y0)+simplex_part(g1,x0-i1.to_f64()+g2,y0-j1.to_f64()+g2)+simplex_part(g3,x0-1.0+2.0*g2,y0-1.0+2.0*g2))).to_f32()
+}
+pub fn Weather.temperature(w: Weather,biome: u64,x: i64,y: i64,z: i64) -> f32 {
+    let t=w.warmth[biome]
+    if w.patchy[biome] {
+        let fx=x.to_f64()
+        let fz=z.to_f64()
+        let sum=0.0f32
+        sum+=0.14285715f32*w.wide[0].at(fx*0.05,fz*0.05)
+        sum+=0.2857143f32*w.wide[1].at(fx*0.05*0.5,fz*0.05*0.5)
+        sum+=0.5714286f32*w.wide[2].at(fx*0.05*0.25,fz*0.05*0.25)
+        let patches=(sum*7.0).to_f64()+w.edge.at(fx*0.2,fz*0.2).to_f64()
+        if patches<0.3 && w.edge.at(fx*0.09,fz*0.09).to_f64()<0.8 { t=0.2 }
+    }
+    if y>SEA+17 {
+        let v=w.height.at((x.to_f32()/8.0).to_f64(),(z.to_f32()/8.0).to_f64())*8.0
+        t=t-(v+y.to_f32()-(SEA+17).to_f32())*0.05/40.0
+    }
+    t
+}
+pub fn Painter.melts(p: Painter,biome: u64,x: i64,z: i64) -> bool { p.weather.temperature(biome,x,SEA,z)>0.1 }

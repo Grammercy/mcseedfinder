@@ -1,0 +1,180 @@
+namespace earthfinder;
+
+// Tables that verify/run.sh draw-tables reads from the player's own server
+// jar. Nothing from the game is kept in this repository.
+pub struct BlockKind { pub name: str,pub first: u64,pub count: u64,pub usual: u64,pub fields: Vec<BlockField> }
+pub struct BlockField { pub name: str,pub stride: u64,pub values: Vec<str> }
+pub struct DrawData {
+    pub json: std.json.Value
+    pub palette: Vec<u8>
+    // Three bytes per state: map color and sixteen flags.
+    pub colors: Vec<u8>
+    pub flags: Vec<u32>
+    pub kinds: Vec<BlockKind>
+    pub kind_of: Vec<u16>
+    pub named: std.Map<str,u64>
+    pub biomes: Vec<str>
+    pub climate: Vec<i32>
+    pub features: Vec<(u64,str)>
+}
+pub const IS_AIR: u32 = 1;
+pub const HAS_WATER: u32 = 2;
+pub const HAS_LAVA: u32 = 4;
+pub const HAS_FLUID: u32 = 6;
+pub const IS_SOURCE: u32 = 8;
+pub const STURDY_TOP: u32 = 16;
+pub const SWAYS: u32 = 32;
+pub const REPLACEABLE: u32 = 64;
+pub const OCCLUDES: u32 = 128;
+pub const FULL_BLOCK: u32 = 256;
+pub const SOLID_RENDER: u32 = 512;
+pub const IS_SOLID: u32 = 1024;
+pub const GLOWS: u32 = 2048;
+pub const STURDY_BOTTOM: u32 = 4096;
+pub const STURDY_CENTER: u32 = 8192;
+// Flags from block tags start here.
+pub const BLOCKS_MOTION: u32 = 0x10000;
+pub const BLOCKS_MOTION_BARE: u32 = 0x20000;
+pub const IS_LEAVES: u32 = 0x40000;
+pub const IS_LOG: u32 = 0x80000;
+pub const IS_DIRT: u32 = 0x100000;
+pub const UNCARVABLE: u32 = 0x200000;
+
+pub fn bare(name: str) -> str {
+    if name.starts_with("minecraft:") { name[10..name.len()].clone() } else { name.clone() }
+}
+pub fn DrawData.kind(d: DrawData,name: str) -> u64 fails { Problem } {
+    d.named.get(bare(name)) catch { _ => fail Problem { message:"Unknown block $name" } }
+}
+pub fn DrawData.state(d: DrawData,name: str) -> u16 fails { Problem } { d.kinds[d.kind(name)?].usual.to_u16() }
+pub fn DrawData.with(d: DrawData,state: u16,field: str,value: str) -> u16 {
+    let k=d.kinds[d.kind_of[state.to_u64()].to_u64()].view_of()
+    d.with_field(k,state,field,value)
+}
+priv fn BlockKind.view_of(k: BlockKind) -> view BlockKind { k }
+priv fn DrawData.with_field(_d: DrawData,k: BlockKind,state: u16,field: str,value: str) -> u16 {
+    for f in k.fields {
+        if f.name!=field { continue }
+        for i in 0u64..f.values.len() {
+            if f.values[i]==value {
+                let at=state.to_u64()-k.first
+                let old=at/f.stride%f.values.len()
+                return (k.first+at-old*f.stride+i*f.stride).to_u16()
+            }
+        }
+    }
+    state
+}
+// A block state written as JSON, either a plain name or a name with fields.
+pub fn DrawData.json_state(d: DrawData,v: std.json.Value) -> u16 fails { Problem } {
+    if v.as_str() is .Some(name) { return d.state(name)? }
+    let .Some(n)=v.get_view("id") else {
+        let .Some(old)=v.get_view("Name") else { fail Problem { message:"A block state has no name: ${v.encode()}" } }
+        return d.json_fields(old.as_str() ?? "",v.get_view("Properties"))?
+    }
+    d.json_fields(n.as_str() ?? "",v.get_view("properties"))?
+}
+priv fn DrawData.json_fields(d: DrawData,name: str,fields: Option<view std.json.Value>) -> u16 fails { Problem } {
+    let s=d.state(name)?
+    let .Some(p)=fields else { return s }
+    let k=d.kind(name)?
+    for f in d.kinds[k].fields {
+        if p.get_view(f.name) is .Some(v) { s=d.with(s,f.name,v.as_str() ?? v.encode()) }
+    }
+    s
+}
+pub fn DrawData.entry(d: DrawData,key: str) -> view std.json.Value from { d } fails { Problem } {
+    let .Some(v)=d.json.get_view(key) else { fail Problem { message:"The game data has no $key" } }
+    v
+}
+// All members of a tag, following tags inside it.
+pub fn DrawData.tag(d: DrawData,folder: str,name: str,mut out: Vec<str>) fails { Problem } {
+    let v=d.entry("tags/$folder/${bare(name)}")?
+    let .Some(list)=v.get_view("values") else { return }
+    for i in 0u64..list.len() {
+        let .Some(e)=list.at_view(i) else { continue }
+        let text=e.as_str() ?? ""
+        if text.is_empty() {
+            if e.get_view("id") is .Some(id) { text=id.as_str() ?? "" }
+        }
+        if text.starts_with("#") { d.tag(folder,text[1..text.len()].clone(),mut out)? } else { out.push(bare(text)) }
+    }
+}
+// A name, a list of names or a tag.
+pub fn DrawData.members(d: DrawData,folder: str,v: std.json.Value) -> Vec<str> fails { Problem } {
+    let out: Vec<str> = []
+    if v.as_str() is .Some(name) {
+        if name.starts_with("#") { d.tag(folder,name[1..name.len()].clone(),mut out)? } else { out.push(bare(name)) }
+        return out
+    }
+    for i in 0u64..v.len() {
+        let .Some(e)=v.at_view(i) else { continue }
+        for name in d.members(folder,e)? { out.push(name.clone()) }
+    }
+    out
+}
+pub fn DrawData.biome_set(d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    let mask=0u64
+    for name in d.members("worldgen/biome",v)? {
+        for i in 0u64..d.biomes.len() {
+            if d.biomes[i]==name { mask|=1u64<<i }
+        }
+    }
+    mask
+}
+pub fn DrawData.biome(d: DrawData,name: str) -> u64 {
+    for i in 0u64..d.biomes.len() { if d.biomes[i]==name { return i } }
+    63
+}
+priv fn DrawData.mark(mut d: DrawData,tag: str,flag: u32) fails { Problem } {
+    let names: Vec<str> = []
+    d.tag("block",tag,mut names)?
+    for name in names {
+        let k=d.kind(name)?
+        for s in d.kinds[k].first..(d.kinds[k].first+d.kinds[k].count) { d.flags[s]|=flag }
+    }
+}
+pub fn load_draw_data(dir: str) -> DrawData needs { std.sys.Fs } fails { Problem } {
+    let raw=read_file("$dir/states.bin")?
+    let colors: Vec<u8> = []
+    let flags: Vec<u32> = []
+    for i in 0u64..raw.len()/3 {
+        colors.push(raw[i*3])
+        flags.push(raw[i*3+1].to_u32()+256*raw[i*3+2].to_u32())
+    }
+    let kinds: Vec<BlockKind> = []
+    let kind_of=Vec.filled(colors.len(),0u16)
+    let named: std.Map<str,u64> = std.Map.new()
+    for line in std.text.lines(read_text("$dir/blocks.tsv")?) {
+        let part=line.split("\t")
+        if part.len()<4 { continue }
+        let fields: Vec<BlockField> = []
+        for i in 4u64..part.len() {
+            let at=part[i].find("=") ?? 0
+            let values=part[i][at+1..part[i].len()].clone().split(",")
+            let stride=arg_u64(values[0])?
+            fields.push(BlockField { name:part[i][0..at].clone(),stride,values:[values[j].clone() for j in 1u64..values.len()] })
+        }
+        let first=arg_u64(part[1])?
+        let count=arg_u64(part[2])?
+        for s in first..(first+count) { kind_of[s]=kinds.len().to_u16() }
+        named.insert(part[0].clone(),kinds.len())
+        kinds.push(BlockKind { name:part[0].clone(),first,count,usual:arg_u64(part[3])?,fields:move fields })
+    }
+    let tree=read_file("$dir/climate.bin")?
+    let climate=[std.bytes.load_u32_be(tree,i*4).cast_signed() for i in 0u64..tree.len()/4]
+    let features: Vec<(u64,str)> = []
+    for line in std.text.lines(read_text("$dir/features.tsv")?) {
+        let part=line.split("\t")
+        if part.len()==2 { features.push((arg_u64(part[0])?,part[1].clone())) }
+    }
+    let d=DrawData { json:json_file("$dir/worldgen.json")?,palette:read_file("$dir/palette.bin")?,colors,flags,kinds,kind_of,named,
+        biomes:std.text.lines(read_text("$dir/biomes.txt")?),climate,features }
+    d.mark("blocks_motion_in_heightmap",BLOCKS_MOTION)?
+    d.mark("blocks_motion_in_heightmap_no_leaves",BLOCKS_MOTION_BARE)?
+    d.mark("leaves",IS_LEAVES)?
+    d.mark("logs",IS_LOG)?
+    d.mark("dirt",IS_DIRT)?
+    d.mark("uncarvable",UNCARVABLE)?
+    d
+}

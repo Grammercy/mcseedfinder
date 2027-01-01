@@ -1,0 +1,590 @@
+namespace earthfinder;
+
+// Structure blocks. During the feature pass each chunk places the pieces of
+// the structures that reach it, clipped to the chunk, with the game's block
+// processors, rotation and water handling. Structures of one generation step
+// go before the features of that step.
+pub const PROC_NONE: u8 = 0;
+pub const PROC_RULE: u8 = 1;
+pub const PROC_ROT: u8 = 2;
+pub const PROC_GRAVITY: u8 = 3;
+pub const PROC_IGNORE: u8 = 4;
+pub const TEST_ALWAYS: u8 = 0;
+pub const TEST_BLOCK: u8 = 1;
+pub const TEST_STATE: u8 = 2;
+pub const TEST_TAG: u8 = 3;
+// Tests this program does not know never match.
+pub const TEST_NEVER: u8 = 4;
+pub const ANY_BLOCK: u64 = 0xffffffff;
+@derive(Copy)
+pub struct StampTest { pub kind: u8,pub block: u64,pub state: u16,pub set: u64,pub chance: f32,pub random: bool }
+@derive(Copy)
+pub struct StampRule { pub input: StampTest,pub place: StampTest,pub out: u16 }
+pub struct StampProc { pub kind: u8,pub rules: Vec<StampRule>,pub chance: f32,pub set: u64,pub map: u64,pub offset: i64 }
+pub struct StampBook {
+    // Each state turned a quarter clockwise, mirrored left-right and front-back.
+    pub turns: Vec<u16>
+    pub lists: Vec<Vec<StampProc>>
+    pub list_at: std.Map<str,u64>
+    // Processor list and placed feature of each pool part, and the block
+    // choice of parts that are block piles.
+    pub list_of: Vec<u64>
+    pub feature_of: Vec<u64>
+    pub pile_of: Vec<u64>
+    pub path: u64
+    // Block kinds in each set, one byte per kind.
+    pub sets: Vec<u8>
+    pub width: u64
+    pub air: u16
+    // States whose placing draws a loot seed from the chunk's random.
+    pub loot: Vec<bool>
+    // Blocks that ruined portals use or test.
+    pub gold: u64
+    pub lava: u64
+    pub netherrack: u64
+    pub obsidian: u64
+    pub vine: u64
+    pub magma: u16
+    pub rack: u16
+    pub leaves: u16
+    pub guarded: u64
+    pub ice: u64
+}
+pub const NO_FEATURE: u64 = 0xffffffff;
+@derive(Copy)
+pub struct StampBlock { pub x: i64,pub y: i64,pub z: i64,pub state: u16,pub loot: bool }
+
+pub fn load_stamps(d: DrawData,dir: str,j: Jigsaws,mut garden: Garden) -> StampBook needs { std.sys.Fs } fails { Problem } {
+    let raw=read_file("$dir/state_turns.bin")?
+    let n=d.kind_of.len()
+    if raw.len()!=n*16 { fail Problem { message:"The tables have no block turns; run the table setup again" } }
+    let b=StampBook { turns:[std.bytes.load_u32_be(raw,(i/3*4+i%3)*4).to_u16() for i in 0u64..n*3],lists:[[]],list_at:std.Map.new(),
+        list_of:[],feature_of:[],pile_of:[],path:d.kind("dirt_path")?,sets:[],width:d.kinds.len(),air:d.state("air")?,loot:[std.bytes.load_u32_be(raw,i*16+12)!=0 for i in 0u64..n],
+        gold:d.kind("gold_block")?,lava:d.kind("lava")?,netherrack:d.kind("netherrack")?,obsidian:d.kind("obsidian")?,vine:d.kind("vine")?,
+        magma:d.state("magma_block")?,rack:d.state("netherrack")?,leaves:d.with(d.state("jungle_leaves")?,"persistent","true"),guarded:0,ice:0 }
+    b.ice=b.add_set(d,d.members("block",std.json.Value.Str("#minecraft:ice"))?)?
+    b.guarded=b.add_set(d,d.members("block",std.json.Value.Str("#minecraft:features_cannot_replace"))?)?
+    for pp in j.parts {
+        // Features this program cannot place are left out.
+        let pile=if pp.kind==PART_FEATURE { pile_giver(d,mut garden,pp.feature) } else { NO_FEATURE }
+        let f=if pile==NO_FEATURE && pp.kind==PART_FEATURE && !pp.feature.starts_with("{") {
+            garden.place(d,std.json.Value.Str(pp.feature.clone())) catch { _ => NO_FEATURE }
+        } else { NO_FEATURE }
+        b.feature_of.push(f)
+        b.pile_of.push(pile)
+        let text=pp.processors.clone()
+        if text.is_empty() { b.list_of.push(0); continue }
+        if b.list_at.lookup(text) is .Some(at) { b.list_of.push(at); continue }
+        let list=if text.starts_with("{") {
+            let v=std.json.Value.parse(text) catch { _ => fail Problem { message:"Unexpected block processors $text" } }
+            b.read_list(d,v)?
+        } else { b.read_list(d,d.entry("worldgen/processor_list/${bare(text)}")?)? }
+        let at=b.lists.len()
+        b.lists.push(move list)
+        b.list_at.insert(text,at)
+        b.list_of.push(at)
+    }
+    b
+}
+// Villages place piles of hay, melons and the like, which no biome places.
+priv fn pile_giver(d: DrawData,mut garden: Garden,name: str) -> u64 {
+    if name.starts_with("{") { return NO_FEATURE }
+    let .Some(placed)=d.json.get_view("worldgen/placed_feature/${bare(name)}") else { return NO_FEATURE }
+    let .Some(steps)=placed.get_view("placement") else { return NO_FEATURE }
+    if steps.len()!=0 { return NO_FEATURE }
+    let .Some(f)=placed.get_view("feature") else { return NO_FEATURE }
+    let .Some(fname)=f.as_str() else { return NO_FEATURE }
+    let .Some(feature)=d.json.get_view("worldgen/feature/${bare(fname)}") else { return NO_FEATURE }
+    if (feature.get_view("type") is .Some(t)) && bare(t.as_str() ?? "")=="block_pile" {
+        let .Some(giver)=feature.get_view("state_provider") else { return NO_FEATURE }
+        return garden.giver(d,giver) catch { _ => NO_FEATURE }
+    }
+    NO_FEATURE
+}
+priv fn StampBook.read_list(mut b: StampBook,d: DrawData,v: std.json.Value) -> Vec<StampProc> fails { Problem } {
+    let out: Vec<StampProc> = []
+    let list=part(v,"processors")?
+    for i in 0u64..list.len() {
+        let .Some(e)=list.at_view(i) else { continue }
+        let one=StampProc { kind:PROC_NONE,rules:[],chance:1.0,set:ANY_BLOCK,map:0,offset:0 }
+        match bare(get_text(e,"processor_type")?) {
+            "rule" => {
+                one.kind=PROC_RULE
+                let rules=part(e,"rules")?
+                for k in 0u64..rules.len() {
+                    let .Some(r)=rules.at_view(k) else { continue }
+                    let input=b.read_test(d,part(r,"input_predicate")?)?
+                    let place=b.read_test(d,part(r,"location_predicate")?)?
+                    if r.get_view("position_predicate") is .Some(q) {
+                        // Only the test that always holds is known.
+                        if bare(get_text(q,"predicate_type")?)!="always_true" { input.kind=TEST_NEVER }
+                    }
+                    one.rules.push(StampRule { input,place,out:d.json_state(part(r,"output_state")?)? })
+                }
+            },
+            "block_rot" => {
+                one.kind=PROC_ROT
+                one.chance=get_float(e,"integrity")?.to_f32()
+                if e.get_view("rottable_blocks") is .Some(s) { one.set=b.add_set(d,d.members("block",s)?)? }
+            },
+            "gravity" => {
+                one.kind=PROC_GRAVITY
+                one.map=if (e.get_view("heightmap") is .Some(m)) && (m.as_str() ?? "")!="WORLD_SURFACE_WG" { 2u64 } else { 0u64 }
+                one.offset=opt_int(e,"offset",0)?
+            },
+            "block_ignore" => {
+                one.kind=PROC_IGNORE
+                let names: Vec<str> = []
+                let blocks=part(e,"blocks")?
+                for k in 0u64..blocks.len() {
+                    let .Some(s)=blocks.at_view(k) else { continue }
+                    names.push(bare(get_text(s,"Name")?))
+                }
+                one.set=b.add_set(d,names)?
+            },
+            _ => {},
+        }
+        out.push(move one)
+    }
+    out
+}
+priv fn StampBook.read_test(mut b: StampBook,d: DrawData,v: std.json.Value) -> StampTest fails { Problem } {
+    let t=StampTest { kind:TEST_NEVER,block:0,state:0,set:0,chance:1.0,random:false }
+    match bare(get_text(v,"predicate_type")?) {
+        "always_true" => { t.kind=TEST_ALWAYS },
+        "block_match" => { t.kind=TEST_BLOCK; t.block=d.kind(get_text(v,"block")?)? },
+        "random_block_match" => { t.kind=TEST_BLOCK; t.block=d.kind(get_text(v,"block")?)?; t.random=true; t.chance=get_float(v,"probability")?.to_f32() },
+        "blockstate_match" => { t.kind=TEST_STATE; t.state=d.json_state(part(v,"block_state")?)? },
+        "random_blockstate_match" => { t.kind=TEST_STATE; t.state=d.json_state(part(v,"block_state")?)?; t.random=true; t.chance=get_float(v,"probability")?.to_f32() },
+        "tag_match" => { t.kind=TEST_TAG; t.set=b.add_set(d,d.members("block",std.json.Value.Str("#${get_text(v,"tag")?}"))?)? },
+        _ => {},
+    }
+    t
+}
+priv fn StampBook.add_set(mut b: StampBook,d: DrawData,names: Vec<str>) -> u64 fails { Problem } {
+    let at=b.sets.len()/b.width
+    for _ in 0u64..b.width { b.sets.push(0) }
+    for name in names { b.sets[at*b.width+d.kind(name)?]=1 }
+    at
+}
+priv fn StampBook.holds(b: StampBook,d: DrawData,set: u64,state: u16) -> bool {
+    set==ANY_BLOCK || b.sets[set*b.width+d.kind_of[state.to_u64()].to_u64()]!=0
+}
+priv fn StampBook.passes(b: StampBook,d: DrawData,t: StampTest,state: u16,mut r: Dice) -> bool {
+    let hit=if t.kind==TEST_ALWAYS { true } else if t.kind==TEST_BLOCK { d.kind_of[state.to_u64()].to_u64()==t.block }
+        else if t.kind==TEST_STATE { state==t.state } else if t.kind==TEST_TAG { b.holds(d,t.set,state) } else { false }
+    if !hit { return false }
+    !t.random || r.real()<t.chance
+}
+// The game's random seed for one block position.
+@overflow(wrap)
+pub fn pos_seed(x: i64,y: i64,z: i64) -> u64 {
+    let a=((x*3129871)<<32)>>32
+    let s=a^(z*116129781)^y
+    s=s*s*42317861+s*11
+    (s>>16).cast_unsigned()
+}
+
+// Place the structures of generation steps up to `step` in the chunk with
+// corner x, z, each step once per chunk.
+pub fn Painter.stamp_steps(p: Painter,mut l: Land,x: i64,z: i64,step: u64) {
+    if l.w.shaper.found.is_empty() { return }
+    if l.w.shaper.stamp_x!=x || l.w.shaper.stamp_z!=z {
+        l.w.shaper.stamp_x=x
+        l.w.shaper.stamp_z=z
+        l.w.shaper.stamp_step=0
+    }
+    while l.w.shaper.stamp_step<=step {
+        let s=l.w.shaper.stamp_step
+        l.w.shaper.stamp_step+=1
+        for k in 0u64..p.sites.kinds.len() {
+            if p.sites.kinds[k].step!=s { continue }
+            // Each structure restarts the chunk's random; pieces that place
+            // features or loot draw from it in order.
+            let seeded=false
+            for gi in 0u64..l.w.shaper.found.len() {
+                if l.w.shaper.found[gi].kind!=k || !p.reaches(l.w.shaper.found[gi],x,z) { continue }
+                if !seeded {
+                    l.dice.again(decoration_seed(l.w.seed.cast_unsigned(),x,z)+p.sites.kinds[k].rank+10000*s)
+                    seeded=true
+                }
+                p.stamp_start(mut l,gi,x,z)
+            }
+        }
+    }
+}
+// Does the game place this start in the chunk with corner x, z?
+@overflow(wrap)
+priv fn Painter.reaches(p: Painter,g: Begun,x: i64,z: i64) -> bool {
+    let kind=p.sites.kinds[g.kind].kind
+    if (g.cx-(x>>4)).abs()>8 || (g.cz-(z>>4)).abs()>8 || (g.pieces.is_empty() && kind!=SITE_PORTAL && kind!=SITE_WRECK && kind!=SITE_RUIN) { return false }
+    let grow=if p.sites.kinds[g.kind].shape==SHAPE_NONE { 0i64 } else { 12i64 }
+    let b=g.whole
+    b.x1+grow>=x && b.x0-grow<=x+15 && b.z1+grow>=z && b.z0-grow<=z+15
+}
+@overflow(wrap)
+priv fn Painter.stamp_start(p: Painter,mut l: Land,gi: u64,x: i64,z: i64) {
+    // Ocean monuments are found but not built. They have no pieces to place.
+    let kind=p.sites.kinds[l.w.shaper.found[gi].kind].kind
+    if kind==SITE_PORTAL { p.stamp_portal(mut l,gi,x,z); return }
+    if kind==SITE_WRECK { p.stamp_wreck(mut l,gi,x,z); return }
+    if kind==SITE_RUIN {
+        for si in 0u64..l.w.shaper.found[gi].stones.len() {
+            let st=l.w.shaper.found[gi].stones[si]
+            if st.place.x1>=x && st.place.x0<=x+15 && st.place.z1>=z && st.place.z0<=z+15 { p.stamp_ruin(mut l,st,x,z) }
+        }
+        return
+    }
+    for pi in 0u64..l.w.shaper.found[gi].pieces.len() {
+        let q=l.w.shaper.found[gi].pieces[pi].place
+        if q.x1<x || q.x0>x+15 || q.z1<z || q.z0>z+15 { continue }
+        let part=l.w.shaper.found[gi].pieces[pi].part
+        let px=l.w.shaper.found[gi].pieces[pi].x
+        let py=l.w.shaper.found[gi].pieces[pi].y
+        let pz=l.w.shaper.found[gi].pieces[pi].z
+        let turn=l.w.shaper.found[gi].pieces[pi].turn
+        p.stamp_part(mut l,part,px,py,pz,turn,x,z)
+    }
+}
+@overflow(wrap)
+priv fn Painter.stamp_part(p: Painter,mut l: Land,part: u64,px: i64,py: i64,pz: i64,turn: u8,x: i64,z: i64) {
+    let j=p.sites.jigs.view_of()
+    let pp=j.parts[part].view_of()
+    if pp.kind==PART_LIST {
+        for sub in pp.parts { p.stamp_part(mut l,sub,px,py,pz,turn,x,z) }
+        return
+    }
+    if pp.kind==PART_FEATURE {
+        if p.sites.stamps.pile_of[part]!=NO_FEATURE { p.pile(mut l,p.sites.stamps.pile_of[part],px,py,pz); return }
+        let at=p.sites.stamps.feature_of[part]
+        if at==NO_FEATURE { return }
+        l.mask=0xffffffffffffffff
+        let _=p.place(mut l,at,Voxel { x:px,y:py,z:pz })
+        return
+    }
+    if pp.kind!=PART_SINGLE { return }
+    let t=j.templates[pp.template].view_of()
+    if t.sx<1 || t.sy<1 || t.sz<1 || t.count==0 { return }
+    let book=p.sites.stamps.view_of()
+    let list=book.lists[book.list_of[part]].view_of()
+    let first=t.first
+    if t.palettes>1 {
+        let r=dice(pos_seed(px,py,pz),true)
+        first+=r.below(t.palettes)*t.count
+    }
+    // The game works out every block of the piece before it places any.
+    l.w.shaper.stamp_buf.clear()
+    for n in 0u64..t.count {
+        let at=(first+n)*8
+        let raw=std.bytes.load_u32_be(j.blocks,at).to_i64()
+        let s=std.bytes.load_u32_be(j.blocks,at+4).to_u16()
+        let loot=(raw>>30)&1!=0
+        let rx=raw&1023
+        let ry=(raw>>10)&1023
+        let rz=(raw>>20)&1023
+        let bx=px+turn_x(turn,rx,rz)
+        let bz=pz+turn_z(turn,rx,rz)
+        let by=py+ry
+        if bx<x || bx>x+15 || bz<z || bz>z+15 || by< -64 || by>319 { continue }
+        if pp.legacy && s==book.air { continue }
+        let keep=true
+        for k in 0u64..list.len() {
+            let pr=list[k].view_of()
+            if pr.kind==PROC_RULE {
+                let r=dice(pos_seed(bx,by,bz),true)
+                let here=l.at(bx,by,bz)
+                for rule in pr.rules {
+                    if book.passes(p.data,rule.input,s,mut r) && book.passes(p.data,rule.place,here,mut r) { s=rule.out; break }
+                }
+            } else if pr.kind==PROC_ROT {
+                let r=dice(pos_seed(bx,by,bz),true)
+                if book.holds(p.data,pr.set,s) && !(r.real()<=pr.chance) { keep=false; break }
+            } else if pr.kind==PROC_IGNORE {
+                if book.holds(p.data,pr.set,s) { keep=false; break }
+            } else if pr.kind==PROC_GRAVITY {
+                by=l.top(pr.map,bx,bz)+pr.offset+ry
+            }
+        }
+        if !pp.rigid { by=l.top(0,bx,bz)-1+ry }
+        if keep { l.w.shaper.stamp_buf.push(StampBlock { x:bx,y:by,z:bz,state:s,loot:loot && book.loot[s.to_u64()] }) }
+    }
+    for n in 0u64..l.w.shaper.stamp_buf.len() {
+        let b=l.w.shaper.stamp_buf[n]
+        if b.y< -64 || b.y>319 { continue }
+        let s=b.state
+        for _ in 0u8..turn { s=book.turns[s.to_u64()*3] }
+        let old=p.data.flags[l.at(b.x,b.y,b.z).to_u64()]
+        let new=p.data.flags[s.to_u64()]
+        // Blocks that can hold water take it from the water they replace.
+        if old&HAS_WATER!=0 && old&IS_SOURCE!=0 && !(new&HAS_WATER!=0 && new&IS_SOURCE!=0) { s=p.data.with(s,"waterlogged","true") }
+        p.put(mut l,b.x,b.y,b.z,s)
+        if b.loot { let _=l.dice.long() }
+    }
+}
+priv fn StampBook.view_of(b: StampBook) -> view StampBook { b }
+priv fn StampProc.view_of(pr: StampProc) -> view StampProc { pr }
+// The game's block pile: a rough disc two blocks high, on sturdy ground or
+// now and then on a path.
+@overflow(wrap)
+priv fn Painter.pile(p: Painter,mut l: Land,giver: u64,x: i64,y: i64,z: i64) {
+    if y< -64+5 { return }
+    let xr=2+l.dice.below(2).to_i64()
+    let zr=2+l.dice.below(2).to_i64()
+    for dz in -zr..zr+1 {
+        for dy in 0i64..2 {
+            for dx in -xr..xr+1 {
+                let near=(dx*dx+dz*dz).to_f32()
+                let a=l.dice.real()
+                let b=l.dice.real()
+                if near<=a*10.0-b*6.0 || l.dice.real().to_f64()<0.031 { p.pile_block(mut l,giver,x+dx,y+dy,z+dz) }
+            }
+        }
+    }
+}
+priv fn Painter.pile_block(p: Painter,mut l: Land,giver: u64,x: i64,y: i64,z: i64) {
+    if !p.airy(l,x,y,z) { return }
+    let below=l.at(x,y-1,z)
+    let ok=if p.data.kind_of[below.to_u64()].to_u64()==p.sites.stamps.path { l.dice.flip() } else { p.data.flags[below.to_u64()]&STURDY_TOP!=0 }
+    if !ok { return }
+    let s=p.gift(mut l,giver,Voxel { x,y,z })
+    if s>=0 { p.put(mut l,x,y,z,s.to_u16()) }
+}
+
+// A ruined portal goes down whole in the chunk that holds the middle of its
+// box, then spreads netherrack around and below it.
+@overflow(wrap)
+priv fn Painter.stamp_portal(p: Painter,mut l: Land,gi: u64,x: i64,z: i64) {
+    let b=l.w.shaper.found[gi].whole
+    let mx=b.x0+(b.x1-b.x0+1)/2
+    let mz=b.z0+(b.z1-b.z0+1)/2
+    if mx<x || mx>x+15 || mz<z || mz>z+15 { return }
+    let book=p.sites.stamps.view_of()
+    let kind=l.w.shaper.found[gi].kind
+    let si=l.w.shaper.found[gi].setup
+    let place=p.sites.kinds[kind].setups[si].place
+    let overgrown=p.sites.kinds[kind].setups[si].overgrown
+    let vines=p.sites.kinds[kind].setups[si].vines
+    let floor=place==PORTAL_FLOOR
+    let cold=l.w.shaper.found[gi].cold
+    let t=p.sites.jigs.templates[l.w.shaper.found[gi].template].view_of()
+    let px=t.sx/2
+    let pz=t.sz/2
+    let turn=l.w.shaper.found[gi].turn
+    let flip=l.w.shaper.found[gi].flip
+    let ox=l.w.shaper.found[gi].x
+    let oy=l.w.shaper.found[gi].y
+    let oz=l.w.shaper.found[gi].z
+    let pocket=l.w.shaper.found[gi].pocket
+    let first=t.first
+    if t.palettes>1 {
+        let r=dice(pos_seed(ox,oy,oz),true)
+        first+=r.below(t.palettes)*t.count
+    }
+    l.w.shaper.stamp_buf.clear()
+    for n in 0u64..t.count {
+        let at=(first+n)*8
+        let raw=std.bytes.load_u32_be(p.sites.jigs.blocks,at).to_i64()
+        let s=std.bytes.load_u32_be(p.sites.jigs.blocks,at+4).to_u16()
+        let loot=(raw>>30)&1!=0
+        let rx=raw&1023
+        let rz=(raw>>20)&1023
+        let bx=ox+portal_x(rx,rz,px,pz,turn,flip)
+        let bz=oz+portal_z(rx,rz,px,pz,turn,flip)
+        let by=oy+((raw>>10)&1023)
+        if !pocket && s==book.air { continue }
+        let was=p.data.kind_of[s.to_u64()].to_u64()
+        let r=dice(pos_seed(bx,by,bz),true)
+        if was==book.gold && r.real()<0.3 { s=book.air }
+        else if was==book.lava && (floor || cold || r.real()<0.2) { s=if floor || !cold { book.magma } else { book.rack } }
+        else if !cold && was==book.netherrack && r.real()<0.07 { s=book.magma }
+        let here=l.at(bx,by,bz)
+        if book.holds(p.data,book.guarded,here) { continue }
+        if p.data.kind_of[here.to_u64()].to_u64()==book.lava && p.data.flags[s.to_u64()]&FULL_BLOCK==0 { s=p.lava }
+        l.w.shaper.stamp_buf.push(StampBlock { x:bx,y:by,z:bz,state:s,loot:loot && book.loot[s.to_u64()] })
+    }
+    for n in 0u64..l.w.shaper.stamp_buf.len() {
+        let e=l.w.shaper.stamp_buf[n]
+        if e.y< -64 || e.y>319 { continue }
+        let s=e.state
+        if flip { s=book.turns[s.to_u64()*3+2] }
+        for _ in 0u8..turn { s=book.turns[s.to_u64()*3] }
+        let old=p.data.flags[l.at(e.x,e.y,e.z).to_u64()]
+        let new=p.data.flags[s.to_u64()]
+        if old&HAS_WATER!=0 && old&IS_SOURCE!=0 && !(new&HAS_WATER!=0 && new&IS_SOURCE!=0) { s=p.data.with(s,"waterlogged","true") }
+        p.put(mut l,e.x,e.y,e.z,s)
+        if e.loot { let _=l.dice.long() }
+    }
+    // Netherrack around the portal, thinning out with distance.
+    let chance: [f32;14]=[1.0,1.0,1.0,1.0,1.0,1.0,1.0,0.9,0.9,0.8,0.7,0.6,0.4,0.2]
+    let follow=place==PORTAL_LAND || floor
+    let cy=b.y0+(b.y1-b.y0+1)/2
+    let wide=((b.x1-b.x0+1)+(b.z1-b.z0+1))/2
+    let shift=l.dice.below(std.num.max(1i64,8-wide/2).to_u64()).to_i64()
+    let _=cy
+    for ax in mx-14..mx+15 {
+        for az in mz-14..mz+15 {
+            let far=std.num.max(0i64,(ax-mx).abs()+(az-mz).abs()+shift)
+            if far>=14 { continue }
+            if !(l.dice.double()<chance[far.to_u64()].to_f64()) { continue }
+            let surface=l.top(if floor { 2u64 } else { 0u64 },ax,az)-1
+            let ay=if follow { surface } else { std.num.min(b.y0,surface) }
+            if (ay-b.y0).abs()<=3 && p.rack_fits(l,ax,ay,az) {
+                p.rack_or_magma(mut l,ax,ay,az,cold)
+                if overgrown { p.rack_leaves(mut l,ax,ay,az) }
+                p.rack_drip(mut l,ax,ay-1,az,cold)
+            }
+        }
+    }
+    for ax in b.x0+1..b.x1 {
+        for az in b.z0+1..b.z1 {
+            if p.data.kind_of[l.at(ax,b.y0,az).to_u64()].to_u64()==book.netherrack { p.rack_drip(mut l,ax,b.y0-1,az,cold) }
+        }
+    }
+    if !vines && !overgrown { return }
+    for az in b.z0..b.z1+1 {
+        for ay in b.y0..b.y1+1 {
+            for ax in b.x0..b.x1+1 {
+                if vines { p.rack_vines(mut l,ax,ay,az) }
+                if overgrown { p.rack_leaves(mut l,ax,ay,az) }
+            }
+        }
+    }
+}
+priv fn Painter.rack_fits(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool {
+    let s=l.at(x,y,z)
+    let k=p.data.kind_of[s.to_u64()].to_u64()
+    let b=p.sites.stamps.view_of()
+    s!=b.air && k!=b.obsidian && !b.holds(p.data,b.guarded,s) && k!=b.lava
+}
+priv fn Painter.rack_or_magma(p: Painter,mut l: Land,x: i64,y: i64,z: i64,cold: bool) {
+    if !p.rack_fits(l,x,y,z) { return }
+    let s=if !cold && l.dice.real()<0.07 { p.sites.stamps.magma } else { p.sites.stamps.rack }
+    p.put(mut l,x,y,z,s)
+}
+priv fn Painter.rack_drip(p: Painter,mut l: Land,x: i64,y: i64,z: i64,cold: bool) {
+    p.rack_or_magma(mut l,x,y,z,cold)
+    let left=8i64
+    let at=y
+    while left>0 && l.dice.real()<0.5 {
+        at-=1
+        left-=1
+        p.rack_or_magma(mut l,x,at,z,cold)
+    }
+}
+priv fn Painter.rack_leaves(p: Painter,mut l: Land,x: i64,y: i64,z: i64) {
+    if l.dice.real()<0.5 && p.data.kind_of[l.at(x,y,z).to_u64()].to_u64()==p.sites.stamps.netherrack && p.airy(l,x,y+1,z) {
+        p.put(mut l,x,y+1,z,p.sites.stamps.leaves)
+    }
+}
+// Vines hang on a random side when that side is open.
+priv fn Painter.rack_vines(p: Painter,mut l: Land,x: i64,y: i64,z: i64) {
+    let s=l.at(x,y,z)
+    if p.airy(l,x,y,z) || p.data.kind_of[s.to_u64()].to_u64()==p.sites.stamps.vine { return }
+    let side=l.dice.below(4)
+    let dx=SIDE_X[side]
+    let dz=SIDE_Z[side]
+    if !p.airy(l,x+dx,y,z+dz) || p.data.flags[s.to_u64()]&FULL_BLOCK==0 { return }
+    let face=if side==0 { "south" } else if side==1 { "west" } else if side==2 { "north" } else { "east" }
+    p.put(mut l,x+dx,y,z+dz,p.data.with(p.data.state("vine") ?? 0,face,"true"))
+}
+
+// A shipwreck sinks to the mean ocean floor under its template, or a beached
+// one to below the lowest ground, when the first chunk places it. Each chunk
+// then places its own part.
+@overflow(wrap)
+priv fn Painter.stamp_wreck(p: Painter,mut l: Land,gi: u64,x: i64,z: i64) {
+    let t=p.sites.jigs.templates[l.w.shaper.found[gi].template].view_of()
+    let ox=l.w.shaper.found[gi].cx*16
+    let oz=l.w.shaper.found[gi].cz*16
+    if !l.w.shaper.found[gi].fixed {
+        let beached=p.sites.kinds[l.w.shaper.found[gi].kind].flag
+        let low=320i64
+        let sum=0i64
+        for az in oz..oz+t.sz {
+            for ax in ox..ox+t.sx {
+                let h=l.top(if beached { 0u64 } else { 2u64 },ax,az)
+                sum+=h
+                low=std.num.min(low,h)
+            }
+        }
+        l.w.shaper.found[gi].height=if beached { low-t.sy/2-l.dice.below(3).to_i64() } else { sum/(t.sx*t.sz) }
+        l.w.shaper.found[gi].fixed=true
+    }
+    let oy=l.w.shaper.found[gi].height
+    let turn=l.w.shaper.found[gi].turn
+    let book=p.sites.stamps.view_of()
+    let first=t.first
+    if t.palettes>1 {
+        let r=dice(pos_seed(ox,oy,oz),true)
+        first+=r.below(t.palettes)*t.count
+    }
+    for n in 0u64..t.count {
+        let at=(first+n)*8
+        let raw=std.bytes.load_u32_be(p.sites.jigs.blocks,at).to_i64()
+        let s=std.bytes.load_u32_be(p.sites.jigs.blocks,at+4).to_u16()
+        if s==book.air { continue }
+        let rx=raw&1023
+        let rz=(raw>>20)&1023
+        let bx=ox+portal_x(rx,rz,4,15,turn,false)
+        let bz=oz+portal_z(rx,rz,4,15,turn,false)
+        let by=oy+((raw>>10)&1023)
+        if bx<x || bx>x+15 || bz<z || bz>z+15 || by< -64 || by>319 { continue }
+        for _ in 0u8..turn { s=book.turns[s.to_u64()*3] }
+        let old=p.data.flags[l.at(bx,by,bz).to_u64()]
+        let new=p.data.flags[s.to_u64()]
+        if old&HAS_WATER!=0 && old&IS_SOURCE!=0 && !(new&HAS_WATER!=0 && new&IS_SOURCE!=0) { s=p.data.with(s,"waterlogged","true") }
+        p.put(mut l,bx,by,bz,s)
+        if (raw>>30)&1!=0 && book.loot[s.to_u64()] { let _=l.dice.long() }
+    }
+}
+
+// An ocean ruin piece settles on the sea floor under its corner, or lower
+// where the floor under it drops away, then loses some of its blocks.
+@overflow(wrap)
+priv fn Painter.stamp_ruin(p: Painter,mut l: Land,st: Stone,x: i64,z: i64) {
+    let book=p.sites.stamps.view_of()
+    let t=p.sites.jigs.templates[st.template].view_of()
+    let h=l.top(2,st.x,st.z)
+    let ex=st.x+turn_x(st.turn,t.sx-1,t.sz-1)
+    let ez=st.z+turn_z(st.turn,t.sx-1,t.sz-1)
+    let low=512i64
+    let top=h-1
+    let area=0i64
+    for az in std.num.min(st.z,ez)..std.num.max(st.z,ez)+1 {
+        for ax in std.num.min(st.x,ex)..std.num.max(st.x,ex)+1 {
+            let floor=h-1
+            while floor> -64+1 {
+                let s=l.at(ax,floor,az)
+                let f=p.data.flags[s.to_u64()]
+                if f&IS_AIR==0 && f&HAS_WATER==0 && !book.holds(p.data,book.ice,s) { break }
+                floor-=1
+            }
+            low=std.num.min(low,floor)
+            if floor<top-2 { area+=1 }
+        }
+    }
+    let oy=if top-low>2 && area>(st.x-ex).abs()-2 { low+1 } else { h }
+    let first=t.first
+    if t.palettes>1 {
+        let r=dice(pos_seed(st.x,oy,st.z),true)
+        first+=r.below(t.palettes)*t.count
+    }
+    for n in 0u64..t.count {
+        let at=(first+n)*8
+        let raw=std.bytes.load_u32_be(p.sites.jigs.blocks,at).to_i64()
+        let s=std.bytes.load_u32_be(p.sites.jigs.blocks,at+4).to_u16()
+        let rx=raw&1023
+        let rz=(raw>>20)&1023
+        let bx=st.x+turn_x(st.turn,rx,rz)
+        let bz=st.z+turn_z(st.turn,rx,rz)
+        let by=oy+((raw>>10)&1023)
+        if bx<x || bx>x+15 || bz<z || bz>z+15 || by< -64 || by>319 { continue }
+        let r=dice(pos_seed(bx,by,bz),true)
+        if !(r.real()<=st.keep) || s==book.air { continue }
+        for _ in 0u8..st.turn { s=book.turns[s.to_u64()*3] }
+        let old=p.data.flags[l.at(bx,by,bz).to_u64()]
+        let new=p.data.flags[s.to_u64()]
+        if old&HAS_WATER!=0 && old&IS_SOURCE!=0 && !(new&HAS_WATER!=0 && new&IS_SOURCE!=0) { s=p.data.with(s,"waterlogged","true") }
+        p.put(mut l,bx,by,bz,s)
+    }
+}

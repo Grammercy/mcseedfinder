@@ -1,0 +1,102 @@
+namespace earthfinder;
+
+// The game's random streams. Terrain uses xoroshiro streams. Carvers use the
+// older 48-bit generator behind the same helper methods.
+@derive(Copy)
+pub struct Dice { pub old: bool,pub lo: u64,pub hi: u64,pub kept: bool,pub spare: f64 }
+priv const STEP48: u64 = 25214903917;
+priv const MASK48: u64 = 0xffffffffffff;
+
+@overflow(wrap)
+pub fn block_hash(x: i64,y: i64,z: i64) -> u64 {
+    let a=(x.cast_unsigned()*3129871)&0xffffffff
+    let wide=if a>=0x80000000 { a|0xffffffff00000000 } else { a }
+    let s=wide^(z.cast_unsigned()*116129781)^y.cast_unsigned()
+    let m=s*s*42317861+s*11
+    (m.cast_signed()>>16).cast_unsigned()
+}
+// A named factory gives every block its own stream.
+pub fn Stream.at(s: Stream,x: i64,y: i64,z: i64) -> Stream { stream(block_hash(x,y,z)^s.lo,s.hi) }
+pub fn Stream.real(mut s: Stream) -> f32 { (s.next()>>40).to_f32()*5.9604645e-8f32 }
+pub fn Stream.double(mut s: Stream) -> f64 { (s.next()>>11).to_f64()*1.1102230246251565e-16 }
+pub fn Stream.flip(mut s: Stream) -> bool { (s.next()&1)!=0 }
+@overflow(wrap)
+pub fn Stream.below(mut s: Stream,n: u64) -> u64 {
+    let product=(s.next()&0xffffffff)*n
+    if (product&0xffffffff)<n {
+        let threshold=(4294967296u64-n)%n
+        while (product&0xffffffff)<threshold { product=(s.next()&0xffffffff)*n }
+    }
+    product>>32
+}
+
+@overflow(wrap)
+pub fn wide_seed(seed: u64) -> Stream {
+    let a=seed^SILVER
+    stream(mix64(a),mix64(a+GOLDEN))
+}
+pub fn dice(seed: u64,old: bool) -> Dice {
+    if old { return Dice { old,lo:(seed^STEP48)&MASK48,hi:0,kept:false,spare:0.0 } }
+    let s=wide_seed(seed)
+    Dice { old,lo:s.lo,hi:s.hi,kept:false,spare:0.0 }
+}
+// The game starts a feature's stream anew but keeps the spare bell value.
+pub fn Dice.again(mut d: Dice,seed: u64) {
+    let s=wide_seed(seed)
+    d.lo=s.lo
+    d.hi=s.hi
+}
+// The top bits of the next value, at most 32 of them.
+@overflow(wrap)
+pub fn Dice.bits(mut d: Dice,n: u64) -> u64 {
+    if d.old {
+        d.lo=(d.lo*STEP48+11)&MASK48
+        return d.lo>>(48-n)
+    }
+    let s=Stream { lo:d.lo,hi:d.hi }
+    let v=s.next()
+    d.lo=s.lo
+    d.hi=s.hi
+    v>>(64-n)
+}
+@overflow(wrap)
+pub fn Dice.long(mut d: Dice) -> u64 {
+    let a=d.bits(32)
+    let b=d.bits(32)
+    let low=if b>=0x80000000 { b|0xffffffff00000000 } else { b }
+    (a<<32)+low
+}
+@overflow(wrap)
+pub fn Dice.below(mut d: Dice,n: u64) -> u64 {
+    if (n&(n-1))==0 { return (n*d.bits(31))>>31 }
+    let v=d.bits(31)
+    let r=v%n
+    while v-r+(n-1)>=0x80000000 {
+        v=d.bits(31)
+        r=v%n
+    }
+    r
+}
+pub fn Dice.real(mut d: Dice) -> f32 { d.bits(24).to_f32()*5.9604645e-8f32 }
+@overflow(wrap)
+pub fn Dice.double(mut d: Dice) -> f64 {
+    let a=d.bits(26)<<27
+    (a+d.bits(27)).to_f64()*1.1102230246251565e-16
+}
+pub fn Dice.flip(mut d: Dice) -> bool { d.bits(1)!=0 }
+pub fn Dice.span(mut d: Dice,low: i64,high: i64) -> i64 { low+d.below((high-low+1).to_u64()).to_i64() }
+
+@overflow(wrap)
+pub fn carver_dice(seed: u64,x: i64,z: i64) -> Dice {
+    let d=dice(seed,true)
+    let a=d.long()
+    let b=d.long()
+    dice((x.cast_unsigned()*a)^(z.cast_unsigned()*b)^seed,true)
+}
+@overflow(wrap)
+pub fn decoration_seed(seed: u64,x: i64,z: i64) -> u64 {
+    let d=dice(seed,false)
+    let a=d.long()|1
+    let b=d.long()|1
+    (x.cast_unsigned()*a+z.cast_unsigned()*b)^seed
+}

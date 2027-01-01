@@ -1,0 +1,95 @@
+namespace earthfinder;
+
+// Corners of upscaled functions sit on one grid: x and z every 4 blocks from
+// the field's corner, y every 8 blocks from -64. For each octave of a 3D
+// noise, the lattice cell, fraction and fade along each axis are worked out
+// once per wall, with the same steps as `NoiseBook.sample`.
+pub struct GridRow { pub k: u64,pub xz: f64,pub ys: f64,pub first: u64,pub count: u64 }
+pub struct GridTables {
+    pub xi: Vec<u8>
+    pub xf: Vec<f32>
+    pub xu: Vec<f32>
+    pub zi: Vec<u8>
+    pub zf: Vec<f32>
+    pub zw: Vec<f32>
+    pub yi: Vec<u8>
+    pub yb: Vec<f32>
+    pub yv: Vec<f32>
+}
+// Octaves of noise k scaled by xz and ys, as one row of octave tables.
+pub fn Graph.add_row(mut g: Graph,b: NoiseBook,k: u64,xz: f64,ys: f64) -> u64 {
+    let first=g.row_oct.len()
+    for i in b.starts[k]..b.starts[k+1] {
+        g.row_oct.push(i)
+        g.row_freq.push(b.frequency[i])
+        g.row_smear.push(b.smear[i])
+    }
+    g.rows.push(GridRow { k,xz,ys,first,count:b.starts[k+1]-b.starts[k] })
+    g.rows.len()-1
+}
+@overflow(wrap)
+priv fn axis_cell(v: f64) -> u8 { (v.to_i64().cast_unsigned()&255).to_u8() }
+@overflow(wrap)
+pub fn Graph.grid_tables(g: Graph,n: Noises,west: i64,north: i64,wide: u64,tall: u64) -> GridTables {
+    let rows=g.row_oct.len()
+    let t=GridTables { xi:Vec.filled(rows*wide,0u8),xf:Vec.filled(rows*wide,0.0f32),xu:Vec.filled(rows*wide,0.0f32),
+        zi:Vec.filled(rows*tall,0u8),zf:Vec.filled(rows*tall,0.0f32),zw:Vec.filled(rows*tall,0.0f32),
+        yi:Vec.filled(rows*LEVELS,0u8),yb:Vec.filled(rows*LEVELS,0.0f32),yv:Vec.filled(rows*LEVELS,0.0f32) }
+    for r in g.rows {
+        for j in r.first..r.first+r.count {
+            let i=g.row_oct[j]
+            let f=g.row_freq[j]
+            for q in 0u64..wide {
+                let x=near_zero((west+4*q.to_i64()).to_f64()*(r.xz*f))+n.shift[i*3]
+                let fx=x.floor()
+                let a=(x-fx).to_f32()
+                t.xi[j*wide+q]=axis_cell(fx)
+                t.xf[j*wide+q]=a
+                t.xu[j*wide+q]=smooth(a)
+            }
+            for q in 0u64..tall {
+                let z=near_zero((north+4*q.to_i64()).to_f64()*(r.xz*f))+n.shift[i*3+2]
+                let fz=z.floor()
+                let c=(z-fz).to_f32()
+                t.zi[j*tall+q]=axis_cell(fz)
+                t.zf[j*tall+q]=c
+                t.zw[j*tall+q]=smooth(c)
+            }
+            for l in 0u64..LEVELS {
+                let high=(8*l.to_i64()-64).to_f64()*(r.ys*f)
+                let y=near_zero(high)+n.shift[i*3+1]
+                let fy=y.floor()
+                let rise=y-fy
+                let bent=rise.to_f32()
+                if r.k<3 && g.row_smear[j]<2.0 {
+                    let s=g.row_smear[j]
+                    let limit=if high>=0.0 && high<rise { high } else { rise }
+                    bent=(rise-(limit/s+1.0e-7f32.to_f64()).floor()*s).to_f32()
+                }
+                t.yi[j*LEVELS+l]=axis_cell(fy)
+                t.yb[j*LEVELS+l]=bent
+                t.yv[j*LEVELS+l]=smooth(rise.to_f32())
+            }
+        }
+    }
+    t
+}
+// The noise of row `row` at grid point (qx, level, qz), summed in octave order.
+@overflow(wrap)
+pub fn Graph.grid_sample(g: Graph,b: NoiseBook,f: Field,row: u64,qx: u64,qz: u64,level: u64) -> f32 {
+    let r=g.rows[row].view_of()
+    let shuffled=f.noise.shuffled.view_of()
+    let t=f.grid.view_of()
+    let sum=0.0f32
+    for j in r.first..r.first+r.count {
+        let i=g.row_oct[j]
+        let xa=j*f.wide+qx
+        let za=j*f.tall+qz
+        let ya=j*LEVELS+level
+        sum+=b.amplitude[i]*hill_core(shuffled[i*256..i*256+256],t.xi[xa].to_u64(),t.yi[ya].to_u64(),t.zi[za].to_u64(),
+            t.xf[xa],t.yb[ya],t.zf[za],t.xu[xa],t.yv[ya],t.zw[za])
+    }
+    sum
+}
+priv fn GridRow.view_of(r: GridRow) -> view GridRow { r }
+priv fn GridTables.view_of(t: GridTables) -> view GridTables { t }

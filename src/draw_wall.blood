@@ -1,0 +1,731 @@
+namespace earthfinder;
+
+// Everything that stays the same for all worlds.
+pub struct Painter {
+    pub data: DrawData
+    pub book: NoiseBook
+    pub graph: Graph
+    pub rules: RuleBook
+    pub carvers: Vec<CaveShape>
+    pub sines: Vec<f32>
+    pub weather: Weather
+    pub garden: Garden
+    pub sites: SiteBook
+    pub lush: u64
+    pub ground: Ground
+    // Parts of the final density: the upscaled body, and the thin tunnels.
+    pub body: u64
+    pub noodle: u64
+    // Terrain before caves and detail noise. It bounds the height of land.
+    pub coarse: u64
+    pub near_surface: u64
+    pub climate: [u64;6]
+    pub surface_noise: u64
+    pub second_noise: u64
+    pub band_noise: u64
+    pub pillar: [u64;6]
+    pub clay_plain: u16
+    pub clay_colors: [u16;6]
+    pub water: u16
+    pub lava: u16
+    pub stone: u16
+    pub dirt: u16
+    pub packed_ice: u16
+    pub snow_block: u16
+    pub eroded: u64
+    pub frozen: [u64;2]
+    // The climate tree, 16 values per node: low and high of six climate values,
+    // the fixed part of the distance, child count and first child.
+    pub tree: Vec<i64>
+    pub grid: ClimateGrid
+    // Biomes that the climate tree can give.
+    pub in_tree: u64
+}
+// One world around one wall.
+pub struct Wall {
+    pub seed: i64
+    pub root: Stream
+    // First generated block and size in blocks, a margin around the maps.
+    pub west: i64
+    pub north: i64
+    pub wide: u64
+    pub tall: u64
+    pub field: Field
+    pub springs: Springs
+    pub mask: Mask
+    pub bands: Vec<u16>
+    // Blocks in 16-block cubes. Cube 0 is air and cube 1 is stone.
+    pub cubes: Vec<u32>
+    pub blocks: Vec<u16>
+    // Climate leaf of each 4-block cell, 0 until someone asks.
+    pub leaf_at: Vec<u16>
+    pub zoom: u64
+    pub leaf: u64
+    pub shaper: Shaper
+}
+pub const MARGIN: u64 = 2;
+priv const WINDOW: i64 = 5;
+
+pub fn load_painter(dir: str) -> Painter needs { std.sys.Fs } fails { Problem } {
+    let data=load_draw_data(dir)?
+    let book=noise_book(data)?
+    let g=new_graph()
+    let settings=data.entry("worldgen/noise_settings/overworld")?
+    let .Some(router)=settings.get_view("noise_router") else { fail Problem { message:"Unexpected terrain settings" } }
+    let .Some(water)=settings.get_view("aquifers") else { fail Problem { message:"Unexpected ground water settings" } }
+    let last=g.pick(data,book,router,"final_density")?
+    let shape=Problem { message:"This Minecraft version builds terrain in a way this program does not know" }
+    if !(g.nodes[last].op is .Add) || !(g.nodes[g.nodes[last].b].op is .Nothing) { fail shape }
+    let least=g.nodes[last].a
+    if !(g.nodes[least].op is .Min) || !(g.nodes[g.nodes[least].a].op is .Squeeze) { fail shape }
+    let body=g.nodes[g.nodes[least].a].a
+    if !(g.nodes[body].op is .Upscale) { fail shape }
+    let sloped=g.read(data,book,std.json.Value.Str("minecraft:overworld/sloped_cheese"))?
+    let sum=g.nodes[sloped].a
+    if !(g.nodes[sum].op is .Add) || !(g.nodes[g.nodes[sum].b].op is .Blended) || !(g.nodes[g.nodes[sum].a].op is .Mul) { fail shape }
+    let quarter=g.nodes[g.nodes[sum].a].a
+    if !(g.nodes[quarter].op is .QuarterNegative) { fail shape }
+    let ground=Ground { barrier:g.pick(data,book,water,"barrier")?,flood:g.pick(data,book,water,"fluid_level_floodedness")?,
+        spread:g.pick(data,book,water,"fluid_level_spread")?,lava:g.pick(data,book,water,"lava")?,
+        exclude:g.pick(data,book,water,"exclusion")?,surface:g.pick(data,book,water,"surface_level")? }
+    let climate: [u64;6]=[g.pick(data,book,router,"temperature")?,g.pick(data,book,router,"vegetation")?,g.pick(data,book,router,"continents")?,
+        g.pick(data,book,router,"erosion")?,g.pick(data,book,router,"depth")?,g.pick(data,book,router,"ridges")?]
+    let near_surface=g.pick(data,book,router,"chunk_surface_level")?
+    let rules=load_rules(data,book)?
+    let carvers=load_carvers(data)?
+    let pillar: [u64;6]=[book.id("badlands_surface")?,book.id("badlands_pillar")?,book.id("badlands_pillar_roof")?,
+        book.id("iceberg_surface")?,book.id("iceberg_pillar")?,book.id("iceberg_pillar_roof")?]
+    let tree=climate_tree(data.climate)
+    let grid=climate_grid(tree)
+    let in_tree=0u64
+    for node in 0u64..tree.len()/16 {
+        if tree[node*16+14]==0 && tree[node*16+15]>=0 && tree[node*16+15]<64 { in_tree|=1u64<<tree[node*16+15].cast_unsigned() }
+    }
+    if tree.len()/16>0xffff { fail Problem { message:"The climate tree is larger than this program expects" } }
+    let clay: [u16;6]=[data.state("orange_terracotta")?,data.state("yellow_terracotta")?,data.state("brown_terracotta")?,
+        data.state("red_terracotta")?,data.state("white_terracotta")?,data.state("light_gray_terracotta")?]
+    let garden=load_garden(data)?
+    let sites=load_sites(data,dir,mut garden)?
+    Painter { sites,surface_noise:book.id("surface")?,second_noise:book.id("surface_secondary")?,band_noise:book.id("clay_bands_offset")?,
+        body,noodle:g.nodes[least].b,coarse:g.nodes[quarter].a,near_surface,climate,pillar,clay_plain:data.state("terracotta")?,clay_colors:clay,
+        water:data.state("water")?,lava:data.state("lava")?,stone:data.state("stone")?,dirt:data.state("dirt")?,packed_ice:data.state("packed_ice")?,
+        snow_block:data.state("snow_block")?,eroded:data.biome("eroded_badlands"),frozen:[data.biome("frozen_ocean"),data.biome("deep_frozen_ocean")],
+        tree,grid,in_tree,rules,carvers,sines:sine_table(),weather:load_weather(data)?,garden,lush:data.biome("lush_caves"),ground,graph:move g,book,data }
+}
+priv fn Graph.pick(mut g: Graph,d: DrawData,b: NoiseBook,v: std.json.Value,key: str) -> u64 fails { Problem } {
+    let .Some(one)=v.get_view(key) else { fail Problem { message:"Terrain settings have no $key" } }
+    g.read(d,b,one)?
+}
+pub fn Painter.wall(p: Painter,seed: i64,x: i64,z: i64) -> Wall {
+    let m=MARGIN.to_i64()*16
+    let west=x-256-m
+    let north=z-192-m
+    let wide=512+32*MARGIN
+    let tall=384+32*MARGIN
+    let root=generator(seed)
+    let edge=WINDOW*16
+    let fw=wide/4+2*WINDOW.to_u64()*4
+    let ft=tall/4+2*WINDOW.to_u64()*4
+    let field=new_field(p.graph,p.book.seed(root),west-edge,north-edge,fw,ft)
+    let blocks=Vec.filled(8192,0u16)
+    for i in 4096u64..8192 { blocks[i]=p.stone }
+    Wall { seed,root,west,north,wide,tall,field,springs:new_springs(fw,ft,root),
+        mask:Mask { low:0,cut:Vec.filled(wide*tall,0u8),bits:Vec.filled(wide*tall*6,0u64) },
+        bands:p.clay(root),cubes:Vec.filled(wide/16*(tall/16)*24,0u32),blocks,
+        leaf_at:Vec.filled(fw*ft*96,0u16),zoom:zoom_seed(seed.cast_unsigned()),leaf:0,shaper:no_shaper() }
+}
+@overflow(wrap)
+pub fn Wall.cube(w: Wall,x: i64,y: i64,z: i64) -> u64 {
+    let gx=(x-w.west).cast_unsigned()/16
+    let gz=(z-w.north).cast_unsigned()/16
+    (gz*(w.wide/16)+gx)*24+(y+64).cast_unsigned()/16
+}
+@overflow(wrap)
+pub fn Wall.inside(w: Wall,x: i64,z: i64) -> bool { (x-w.west).cast_unsigned()<w.wide && (z-w.north).cast_unsigned()<w.tall }
+@overflow(wrap)
+pub fn Wall.get(w: Wall,x: i64,y: i64,z: i64) -> u16 {
+    if y< -64 || y>319 { return 0 }
+    let c=w.cubes[w.cube(x,y,z)].to_u64()
+    w.blocks[c*4096+((y&15)*256+(z&15)*16+(x&15)).cast_unsigned()]
+}
+@overflow(wrap)
+pub fn Wall.set(mut w: Wall,x: i64,y: i64,z: i64,s: u16) {
+    if y< -64 || y>319 { return }
+    let at=w.cube(x,y,z)
+    let c=w.cubes[at].to_u64()
+    if c<2 {
+        let fresh=w.blocks.len()/4096
+        let v=w.blocks[c*4096]
+        for _ in 0u64..4096 { w.blocks.push(v) }
+        w.cubes[at]=fresh.to_u32()
+        c=fresh
+    }
+    w.blocks[c*4096+((y&15)*256+(z&15)*16+(x&15)).cast_unsigned()]=s
+}
+
+// Biome of a 4-block cell, the closest entry in the game's climate tree.
+pub fn Painter.biome(p: Painter,mut w: Wall,qx: i64,qy: i64,qz: i64) -> u64 {
+    p.data.climate[p.climate_leaf(mut w,qx,std.num.clamp(qy,-16i64,79i64),qz)*16+15].to_i64().to_u64()
+}
+// When several entries are equally close, the game keeps the one it found for
+// the cell before, in the order it fills a chunk.
+@overflow(wrap)
+priv fn Painter.climate_leaf(p: Painter,mut w: Wall,qx: i64,qy: i64,qz: i64) -> u64 {
+    let gx=(qx-(w.field.west>>2)).cast_unsigned()
+    let gz=(qz-(w.field.north>>2)).cast_unsigned()
+    let known=gx<w.field.wide && gz<w.field.tall
+    let at=(gz*w.field.wide+gx)*96+(qy+16).cast_unsigned()
+    if known && w.leaf_at[at]!=0 { return w.leaf_at[at].to_u64() }
+    let v: [i64;6]=[0,0,0,0,0,0]
+    for i in 0u64..6 {
+        v[i]=(p.graph.eval(p.book,mut w.field,p.climate[i],qx*4,qy*4,qz*4)*10000.0).to_i64()
+    }
+    let fast=p.grid_leaf(v)
+    if fast!=0 {
+        w.leaf=fast
+        if known { w.leaf_at[at]=fast.to_u16() }
+        return fast
+    }
+    let q=Nearest { best:0x7fffffffffffffff,leaf:0,tie:false }
+    // A close first guess makes the search short. Only the search time depends
+    // on it, not the result. The cell above or below is usually the answer.
+    let hint=w.leaf
+    if known && qy<79 && w.leaf_at[at+1]!=0 { hint=w.leaf_at[at+1].to_u64() }
+    else if known && qy> -16 && w.leaf_at[at-1]!=0 { hint=w.leaf_at[at-1].to_u64() }
+    if hint!=0 { q.best=p.climate_gap(v,hint,0x7fffffffffffffff); q.leaf=hint }
+    p.nearest(v,0,mut q)
+    if q.tie {
+        q=Nearest { best:0x7fffffffffffffff,leaf:0,tie:false }
+        p.nearest(v,0,mut q)
+        let before=if qz&3!=0 { p.climate_leaf(mut w,qx,qy,qz-1) }
+            else if qy&3!=0 { p.climate_leaf(mut w,qx,qy-1,qz+3) }
+            else if qx&3!=0 { p.climate_leaf(mut w,qx-1,qy+3,qz+3) }
+            else if qy> -16 { p.climate_leaf(mut w,qx+3,qy-1,qz+3) } else { 0u64 }
+        if before!=0 && p.climate_gap(v,before,0x7fffffffffffffff)==q.best { q.leaf=before }
+    }
+    w.leaf=q.leaf
+    if known { w.leaf_at[at]=q.leaf.to_u16() }
+    q.leaf
+}
+// The last climate value, the offset, is zero at every cell, so its part of the
+// distance is fixed per node.
+@overflow(wrap)
+priv fn climate_tree(c: [i32]) -> Vec<i64> {
+    let out=Vec.filled(c.len(),0i64)
+    for node in 0u64..c.len()/16 {
+        for i in 0u64..12 { out[node*16+i]=c[node*16+i].to_i64() }
+        let extra=c[node*16+12].to_i64()
+        let d=if c[node*16+13]<=0 { 1-c[node*16+13].to_i64() } else if extra>0 { extra } else { 0i64 }
+        out[node*16+12]=d*d
+        out[node*16+14]=c[node*16+14].to_i64()
+        out[node*16+15]=c[node*16+15].to_i64()
+    }
+    out
+}
+// Squared distance from a cell's climate to a node. Once it passes `limit`
+// the rest is skipped and some value above `limit` comes back.
+@overflow(wrap)
+@inline(always)
+priv fn Painter.climate_gap(p: Painter,v: [i64;6],node: u64,limit: i64) -> i64 {
+    let c=p.tree.view_of()
+    let b=node*16
+    let sum=c[b+12]
+    for i in 0u64..6 {
+        let low=c[b+i*2]
+        let high=c[b+i*2+1]
+        let d=if v[i]>=high { v[i]-high+1 } else if v[i]<low { low-v[i] } else { 0i64 }
+        sum+=d*d
+        if sum>limit { return sum }
+    }
+    sum
+}
+priv struct Nearest { best: i64,leaf: u64,tie: bool }
+// Most leaves come in large groups that share one depth range and split the
+// other five climate values into a grid, one leaf per grid cell. The leaf of
+// a cell is then the nearest of its group, and the nearest leaf of all is the
+// closest of those few and the leaves outside the groups.
+pub struct ClimateGrid {
+    pub on: bool
+    // Grid lines of the five values, `span` cells each, starting at `from`.
+    pub cuts: Vec<i64>
+    pub from: Vec<u64>
+    pub span: Vec<u64>
+    pub cells: u64
+    pub groups: u64
+    // Leaf of each cell of each group, 0 where none or several.
+    pub leaf: Vec<u16>
+    pub loose: Vec<u64>
+}
+priv const GRID_DIMS: [u64;5] = [0,1,2,3,5];
+@overflow(wrap)
+priv fn climate_grid(c: [i64]) -> ClimateGrid {
+    let g=ClimateGrid { on:false,cuts:[],from:[],span:[],cells:1,groups:0,leaf:[],loose:[] }
+    // Depth range of each large group.
+    let lows: Vec<i64> = []
+    let highs: Vec<i64> = []
+    let extras: Vec<i64> = []
+    let counts: Vec<u64> = []
+    let member=Vec.filled(c.len()/16,0u64)
+    for node in 0u64..c.len()/16 {
+        if c[node*16+14]!=0 { continue }
+        let k=0u64
+        while k<lows.len() && !(lows[k]==c[node*16+8] && highs[k]==c[node*16+9]) { k+=1 }
+        if k==lows.len() { lows.push(c[node*16+8]); highs.push(c[node*16+9]); extras.push(c[node*16+12]); counts.push(0) }
+        counts[k]+=1
+        // The nearest of a group must not depend on anything but the grid.
+        if extras[k]!=c[node*16+12] { return g }
+        member[node]=k+1
+    }
+    // Only large groups get a grid, numbered again from 1.
+    let number: Vec<u64> = []
+    for k in 0u64..lows.len() {
+        if counts[k]>=64 { g.groups+=1; number.push(g.groups) } else { number.push(0) }
+    }
+    for node in 0u64..c.len()/16 {
+        if member[node]==0 { continue }
+        member[node]=number[member[node]-1]
+        if member[node]==0 { g.loose.push(node) }
+    }
+    if g.groups==0 { return g }
+    for j in 0u64..5 {
+        let d=GRID_DIMS[j]
+        let list: Vec<i64> = []
+        for node in 0u64..c.len()/16 {
+            if member[node]==0 { continue }
+            for e in 0u64..2 { if !list.contains(c[node*16+d*2+e]) { list.push(c[node*16+d*2+e]) } }
+        }
+        list.sort()
+        g.from.push(g.cuts.len())
+        g.span.push(list.len()-1)
+        g.cells*=list.len()-1
+        for x in list { g.cuts.push(x) }
+    }
+    g.leaf=Vec.filled(g.groups*g.cells,0u16)
+    let seen=Vec.filled(g.groups*g.cells,0u8)
+    for node in 0u64..c.len()/16 {
+        if member[node]==0 { continue }
+        let lo: [u64;5]=[0;5]
+        let hi: [u64;5]=[0;5]
+        for j in 0u64..5 {
+            let d=GRID_DIMS[j]
+            for i in 0u64..g.span[j]+1 {
+                if g.cuts[g.from[j]+i]==c[node*16+d*2] { lo[j]=i }
+                if g.cuts[g.from[j]+i]==c[node*16+d*2+1] { hi[j]=i }
+            }
+        }
+        for a in lo[0]..hi[0] { for b in lo[1]..hi[1] { for e in lo[2]..hi[2] { for f in lo[3]..hi[3] { for h in lo[4]..hi[4] {
+            let cell=(member[node]-1)*g.cells+(((a*g.span[1]+b)*g.span[2]+e)*g.span[3]+f)*g.span[4]+h
+            if seen[cell]<2 { seen[cell]+=1 }
+            g.leaf[cell]=node.to_u16()
+        } } } } }
+    }
+    for i in 0u64..g.leaf.len() { if seen[i]!=1 { g.leaf[i]=0 } }
+    g.on=true
+    g
+}
+// The nearest leaf when it is the only nearest one, else 0.
+@overflow(wrap)
+priv fn Painter.grid_leaf(p: Painter,v: [i64;6]) -> u64 {
+    let g=p.grid.view_of()
+    if !g.on { return 0 }
+    let cell=0u64
+    for j in 0u64..5 {
+        let x=v[GRID_DIMS[j]]
+        let at=g.from[j]
+        let n=g.span[j]
+        if x<g.cuts[at] || x>=g.cuts[at+n] { return 0 }
+        let i=0u64
+        while x>=g.cuts[at+i+1] { i+=1 }
+        cell=cell*n+i
+    }
+    let best=0x7fffffffffffffffi64
+    let leaf=0u64
+    let tied=false
+    for k in 0u64..g.groups {
+        let one=g.leaf[k*g.cells+cell].to_u64()
+        if one==0 { return 0 }
+        let gap=p.climate_gap(v,one,best)
+        if gap<best { best=gap; leaf=one; tied=false } else if gap==best { tied=true }
+    }
+    for one in g.loose {
+        let gap=p.climate_gap(v,one,best)
+        if gap<best { best=gap; leaf=one; tied=false } else if gap==best { tied=true }
+    }
+    if tied { 0 } else { leaf }
+}
+priv fn ClimateGrid.view_of(g: ClimateGrid) -> view ClimateGrid { g }
+// Whether the biome of a block is in `mask`, the same as checking biome_of.
+// The blend between cells matters only when the cells disagree.
+@overflow(wrap)
+pub fn Painter.biome_fits(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,mask: u64) -> bool {
+    if p.in_tree&(~mask)==0 { return true }
+    let ax=x-2
+    let ay=std.num.clamp(y,-64i64,319i64)-2
+    let az=z-2
+    let any=false
+    let all=true
+    for i in 0u64..8 {
+        let b=p.biome(mut w,(ax>>2)+(i>>2).to_i64(),(ay>>2)+((i>>1)&1).to_i64(),(az>>2)+(i&1).to_i64())
+        if (mask>>b)&1!=0 { any=true } else { all=false }
+    }
+    if all || !any { return all }
+    (mask>>p.biome_of(mut w,x,y,z))&1!=0
+}
+priv fn Painter.nearest(p: Painter,v: [i64;6],node: u64,mut q: Nearest) {
+    let c=p.tree.view_of()
+    let first=c[node*16+15].cast_unsigned()
+    let n=c[node*16+14].cast_unsigned()
+    for k in first..first+n {
+        let gap=p.climate_gap(v,k,q.best)
+        if q.best<gap { continue }
+        if c[k*16+14]!=0 { p.nearest(v,k,mut q); continue }
+        if gap<q.best { q=Nearest { best:gap,leaf:k,tie:false } } else if q.leaf!=k { q.tie=true }
+    }
+}
+// The game hides the 4-block grid of biomes by moving every cell centre a
+// little, by an amount taken from a hash of the seed.
+priv fn zoom_seed(seed: u64) -> u64 {
+    let raw: [u8;8]=[0;8]
+    for i in 0u64..8 { raw[i]=((seed>>(8*i))&255).to_u8() }
+    let b=std.crypto.sha256(raw)
+    let out=0u64
+    for i in 0u64..8 { out|=b[i].to_u64()<<(8*i) }
+    out
+}
+@overflow(wrap)
+@inline(always)
+priv fn zoom_step(s: u64,add: i64) -> u64 { s*(s*6364136223846793005+1442695040888963407)+add.cast_unsigned() }
+@overflow(wrap)
+@inline(always)
+priv fn zoom_shift(s: u64) -> f64 { (((s.cast_signed()>>24)&1023).to_f64()/1024.0-0.5)*0.9 }
+// Biome of one block.
+@overflow(wrap)
+pub fn Painter.biome_of(p: Painter,mut w: Wall,x: i64,y: i64,z: i64) -> u64 {
+    let ax=x-2
+    let ay=std.num.clamp(y,-64i64,319i64)-2
+    let az=z-2
+    let near: [u64;8]=[0;8]
+    let same=true
+    for i in 0u64..8 {
+        near[i]=p.biome(mut w,(ax>>2)+(i>>2).to_i64(),(ay>>2)+((i>>1)&1).to_i64(),(az>>2)+(i&1).to_i64())
+        if near[i]!=near[0] { same=false }
+    }
+    if same { return near[0] }
+    let found=near[0]
+    let best: f64=1000000.0
+    for i in 0u64..8 {
+        let ox=(i>>2).to_i64()
+        let oy=((i>>1)&1).to_i64()
+        let oz=(i&1).to_i64()
+        let qx=(ax>>2)+ox
+        let qy=(ay>>2)+oy
+        let qz=(az>>2)+oz
+        let s=zoom_step(zoom_step(zoom_step(zoom_step(zoom_step(zoom_step(w.zoom,qx),qy),qz),qx),qy),qz)
+        let dx=(ax&3).to_f64()/4.0-ox.to_f64()+zoom_shift(s)
+        s=zoom_step(s,w.zoom.cast_signed())
+        let dy=(ay&3).to_f64()/4.0-oy.to_f64()+zoom_shift(s)
+        s=zoom_step(s,w.zoom.cast_signed())
+        let dz=(az&3).to_f64()/4.0-oz.to_f64()+zoom_shift(s)
+        let far=dz*dz+dy*dy+dx*dx
+        if best>far { best=far; found=near[i] }
+    }
+    found
+}
+
+// The eight cells around the blocks of one column, kept while the column and
+// the cell row stay the same.
+pub struct BiomeColumn { pub x: i64,pub z: i64,pub qy: i64,pub ok: bool,pub same: bool,pub near: [u64;8],pub shift: [f64;24] }
+pub fn biome_column() -> BiomeColumn { BiomeColumn { x:0,z:0,qy:0,ok:false,same:false,near:[0;8],shift:[0.0;24] } }
+// The same as biome_of.
+@overflow(wrap)
+pub fn Painter.biome_in(p: Painter,mut w: Wall,mut c: BiomeColumn,x: i64,y: i64,z: i64) -> u64 {
+    let ax=x-2
+    let ay=std.num.clamp(y,-64i64,319i64)-2
+    let az=z-2
+    let qy=ay>>2
+    if !c.ok || c.x!=x || c.z!=z || c.qy!=qy {
+        c.ok=true
+        c.x=x
+        c.z=z
+        c.qy=qy
+        c.same=true
+        for i in 0u64..8 {
+            c.near[i]=p.biome(mut w,(ax>>2)+(i>>2).to_i64(),qy+((i>>1)&1).to_i64(),(az>>2)+(i&1).to_i64())
+            if c.near[i]!=c.near[0] { c.same=false }
+        }
+        if !c.same {
+            for i in 0u64..8 {
+                let qx=(ax>>2)+(i>>2).to_i64()
+                let cy=qy+((i>>1)&1).to_i64()
+                let qz=(az>>2)+(i&1).to_i64()
+                let s=zoom_step(zoom_step(zoom_step(zoom_step(zoom_step(zoom_step(w.zoom,qx),cy),qz),qx),cy),qz)
+                c.shift[i*3]=zoom_shift(s)
+                s=zoom_step(s,w.zoom.cast_signed())
+                c.shift[i*3+1]=zoom_shift(s)
+                s=zoom_step(s,w.zoom.cast_signed())
+                c.shift[i*3+2]=zoom_shift(s)
+            }
+        }
+    }
+    if c.same { return c.near[0] }
+    let found=c.near[0]
+    let best: f64=1000000.0
+    for i in 0u64..8 {
+        let dx=(ax&3).to_f64()/4.0-(i>>2).to_f64()+c.shift[i*3]
+        let dy=(ay&3).to_f64()/4.0-((i>>1)&1).to_f64()+c.shift[i*3+1]
+        let dz=(az&3).to_f64()/4.0-(i&1).to_f64()+c.shift[i*3+2]
+        let far=dz*dz+dy*dy+dx*dx
+        if best>far { best=far; found=c.near[i] }
+    }
+    found
+}
+
+// Cells of one chunk from the sky down. `kind` holds what fills each block.
+pub struct Scratch { pub kind: Vec<u8>,pub stop: Vec<i64>,pub top: Vec<i64>,pub spot: RuleSpot,pub col: BiomeColumn }
+pub fn Painter.scratch(p: Painter) -> Scratch {
+    let n=p.book.starts.len()
+    Scratch { kind:Vec.filled(384*256,0u8),stop:Vec.filled(16,0i64),top:Vec.filled(256,0i64),col:biome_column(),
+        spot:RuleSpot { x:0,y:0,z:0,depth:0,steep:false,above:0,below:0,water:0,least:0,band:0,biome:0,seen:Vec.filled(n,0u64),value:Vec.filled(n,0.0f32),column:0,limit:0,limit_biome:0,limit_column:0 } }
+}
+// This much solid ground ends the search below a column.
+priv const CRUST: u64 = 12;
+// Sea floor deeper than this shows as plain dark water.
+priv const DEEP: u64 = 20;
+// No detail noise can lift land further than this above the coarse shape.
+priv const LIFT: f32 = -1.3;
+
+@overflow(wrap)
+pub fn Painter.fill_chunk(p: Painter,mut w: Wall,mut s: Scratch,cx: i64,cz: i64) {
+    let x0=cx*16
+    let z0=cz*16
+    let qx0=((x0-w.field.west)>>2).cast_unsigned()
+    let qz0=((z0-w.field.north)>>2).cast_unsigned()
+    let col0=((z0-w.north)*w.wide.to_i64()+x0-w.west).cast_unsigned()
+    let open=p.open_above(mut w,cx,cz)
+    let lift=p.shape_chunk(mut w,cx,cz)
+    let high=0u64
+    // Highest cell that can hold land, for each corner.
+    let peak: [u64;25]=[0;25]
+    for j in 0u64..5 {
+        for i in 0u64..5 {
+            let k=LEVELS-2
+            let x=x0+4*i.to_i64()
+            let z=z0+4*j.to_i64()
+            w.field.stamp+=1
+            while k>0 && p.graph.eval(p.book,mut w.field,p.coarse,x,8*k.to_i64()-64,z)<=LIFT { k-=1; w.field.stamp+=1 }
+            peak[j*5+i]=k
+        }
+    }
+    for v in mut s.kind { v=FILL_AIR }
+    for z in 0u64..256 { s.top[z]= -65 }
+    for j in 0u64..4 {
+        for i in 0u64..4 {
+            let k=std.num.max(std.num.max(peak[j*5+i],peak[j*5+i+1]),std.num.max(peak[j*5+i+5],peak[j*5+i+6]))
+            // Sea level water starts in the cell of y = 56 to 63.
+            k=std.num.max(k,std.num.max(15u64,lift))
+            high=std.num.max(high,k)
+            let crust: [u64;16]=[0;16]
+            let sea: [u64;16]=[0;16]
+            let cell=k+1
+            let first=true
+            while cell>0 {
+                cell-=1
+                p.fill_cell(mut w,mut s,x0,z0,qx0+i,qz0+j,i,j,cell,open)
+                let done=true
+                for c in 0u64..16 {
+                    let bx=i*4+c%4
+                    let bz=j*4+c/4
+                    let col=col0+bz*w.wide+bx
+                    for dy in 0u64..8 {
+                        let y=cell*8+7-dy
+                        let v=s.kind[y*256+bz*16+bx]
+                        if v!=FILL_AIR && s.top[bz*16+bx]< -64 { s.top[bz*16+bx]=y.to_i64()-64 }
+                        if v==FILL_SOLID && (w.mask.cut[col]==0 || !w.mask.carved(col,y.to_i64()-64)) { crust[c]+=1 } else { crust[c]=0 }
+                        if v==FILL_WATER { sea[c]+=1 } else { sea[c]=0 }
+                    }
+                    if crust[c]<CRUST && sea[c]<DEEP { done=false }
+                }
+                if done && !first { break }
+                first=false
+            }
+            s.stop[j*4+i]=cell.to_i64()*8-64
+        }
+    }
+    p.dress_chunk(mut w,mut s,x0,z0,col0,open)
+}
+@overflow(wrap)
+priv fn Painter.fill_cell(p: Painter,mut w: Wall,mut s: Scratch,x0: i64,z0: i64,qx: u64,qz: u64,i: u64,j: u64,cell: u64,open: i64) {
+    if p.shaped_cell(mut w,mut s,x0,z0,qx,qz,i,j,cell,open) { return }
+    let slot=p.graph.nodes[p.body].slot
+    let c: [f32;8]=[0.0;8]
+    for n in 0u64..8 {
+        c[n]=p.graph.corner(p.book,mut w.field,slot,qx+(n&1),qz+((n>>1)&1),cell+(n>>2))
+    }
+    for dx in 0u64..4 {
+        let u=dx.to_f32()/4.0
+        let a=(1.0-u)*c[0]+u*c[1]
+        let b=(1.0-u)*c[2]+u*c[3]
+        let e=(1.0-u)*c[4]+u*c[5]
+        let f=(1.0-u)*c[6]+u*c[7]
+        let x=x0+(i*4+dx).to_i64()
+        for dz in 0u64..4 {
+            let t=dz.to_f32()/4.0
+            let low=(1.0-t)*a+t*b
+            let step=((1.0-t)*e+t*f-low)*0.125
+            let z=z0+(j*4+dz).to_i64()
+            for dy in 0u64..8 {
+                let y=(cell*8+dy).to_i64()-64
+                let at=(cell*8+dy)*256+(j*4+dz)*16+i*4+dx
+                let v=squeeze(low+step*dy.to_f32())
+                if !(v>0.0) && y>open {
+                    s.kind[at]=if y<SEA { FILL_WATER } else { FILL_AIR }
+                    continue
+                }
+                let thin=p.graph.thin(p.book,mut w.field,p.noodle,x,y,z,1.0e-4)
+                if thin<v { v=thin }
+                if v>0.0 { s.kind[at]=FILL_SOLID; continue }
+                s.kind[at]=p.fill(mut w,x,y,z,v.to_f64(),open)
+            }
+        }
+    }
+}
+pub fn Painter.noise_at(p: Painter,w: Wall,k: u64,x: f64,z: f64) -> f32 { p.book.sample(w.field.noise,k,x,0.0,z,1.0,1.0) }
+
+// Turn plain ground into its surface materials, column by column.
+@overflow(wrap)
+priv fn Painter.dress_chunk(p: Painter,mut w: Wall,mut s: Scratch,x0: i64,z0: i64,col0: u64,open: i64) {
+    for bx in 0u64..16 {
+        for bz in 0u64..16 {
+            let x=x0+bx.to_i64()
+            let z=z0+bz.to_i64()
+            let col=col0+bz*w.wide+bx
+            let top=s.top[bz*16+bx]
+            let gx=s.top[bz*16+std.num.min(bx+1,15)]-s.top[bz*16+(if bx>0 { bx-1 } else { 0 })]
+            let gz=s.top[std.num.min(bz+1,15)*16+bx]-s.top[(if bz>0 { bz-1 } else { 0 })*16+bx]
+            let stop=s.stop[bz/4*4+bx/4]
+            let biome=p.biome_in(mut w,mut s.col,x,top+1,z)
+            let start=top
+            if biome==p.eroded { start=p.hoodoo(w,mut s,x,z,bz*16+bx,top,stop) }
+            s.spot.x=x
+            s.spot.z=z
+            s.spot.column+=1
+            s.spot.steep=gx<= -4 || gz>=4
+            let own=w.root.at(x,0,z)
+            s.spot.depth=(p.noise_at(w,p.surface_noise,x.to_f64(),z.to_f64()).to_f64()*2.75+3.0+own.double()*0.25).to_i64()
+            s.spot.least=p.graph.eval(p.book,mut w.field,p.near_surface,x,0,z).floor().to_i64()+s.spot.depth-8
+            let depth=0i64
+            let water=NO_WATER
+            let ceiling=1000i64
+            let bared=false
+            let cut=w.mask.cut[col]!=0
+            let y=start
+            while y>=stop {
+                let kind=s.kind[(y+64).cast_unsigned()*256+bz*16+bx]
+                let carved=cut && w.mask.carved(col,y)
+                if kind==FILL_AIR {
+                    depth=0
+                    water=NO_WATER
+                    bared=bared && carved
+                } else if kind!=FILL_SOLID {
+                    if water==NO_WATER { water=y+1 }
+                    w.set(x,y,z,if kind==FILL_LAVA { p.lava } else { p.water })
+                    bared=bared && carved
+                } else {
+                    if y<=ceiling {
+                        ceiling= -100000
+                        let probe=y-1
+                        while probe>=stop {
+                            if s.kind[(probe+64).cast_unsigned()*256+bz*16+bx]!=FILL_SOLID { ceiling=probe+1; break }
+                            probe-=1
+                        }
+                    }
+                    depth+=1
+                    s.spot.y=y
+                    s.spot.above=depth
+                    s.spot.below=y-ceiling+1
+                    s.spot.water=water
+                    s.spot.biome=p.biome_in(mut w,mut s.col,x,y,z)
+                    let root=p.rules.by_biome[s.spot.biome]
+                    let tree=p.rule_for(w,mut s.spot)
+                    let state=p.apply(mut w,mut s.spot,tree)
+                    if carved {
+                        let left=p.fill(mut w,x,y,z,0.0,open)
+                        if left!=FILL_SOLID {
+                            bared=bared || depth==1
+                            if left!=FILL_AIR { w.set(x,y,z,if left==FILL_LAVA { p.lava } else { p.water }) }
+                            y-=1
+                            continue
+                        }
+                    }
+                    if bared {
+                        if state==p.dirt {
+                            s.spot.above=1
+                            state=p.apply(mut w,mut s.spot,root)
+                        }
+                        bared=false
+                    }
+                    if state!=NO_RULE && state!=0 { w.set(x,y,z,state) }
+                }
+                y-=1
+            }
+            // Ground below the visible crust counts as solid stone.
+            y=stop-1
+            while y>= -64 && ((y&15)!=15 || w.cubes[w.cube(x,y,z)]>1) {
+                w.set(x,y,z,p.stone)
+                y-=1
+            }
+            if biome==p.frozen[0] || biome==p.frozen[1] { p.iceberg(mut w,x,z,col,top+1,s.spot.least,cut,biome) }
+        }
+    }
+}
+priv fn Painter.hoodoo(p: Painter,w: Wall,mut s: Scratch,x: i64,z: i64,at: u64,top: i64,stop: i64) -> i64 {
+    let fx=x.to_f64()
+    let fz=z.to_f64()
+    let size=std.num.min((p.noise_at(w,p.pillar[0],fx,fz).to_f64()*8.25).abs(),(p.noise_at(w,p.pillar[1],fx*0.2,fz*0.2)*15.0).to_f64())
+    if size<=0.0 { return top }
+    let roof=(p.noise_at(w,p.pillar[2],fx*0.75,fz*0.75).to_f64()*1.5).abs()
+    let rise=64.0+std.num.min(size*size*2.5,(roof*50.0).ceil()+24.0)
+    let start=std.num.min(rise.floor().to_i64(),319i64)
+    if top+1>start { return top }
+    let y=start
+    while y>=stop {
+        let k=s.kind[((y+64).to_u64())*256+at]
+        if k==FILL_SOLID { break }
+        if k==FILL_WATER { return top }
+        y-=1
+    }
+    y=start
+    while y>=stop && s.kind[((y+64).to_u64())*256+at]==FILL_AIR {
+        s.kind[((y+64).to_u64())*256+at]=FILL_SOLID
+        y-=1
+    }
+    start
+}
+priv fn Painter.iceberg(p: Painter,mut w: Wall,x: i64,z: i64,col: u64,height: i64,least: i64,cut: bool,biome: u64) {
+    let fx=x.to_f64()
+    let fz=z.to_f64()
+    let size=std.num.min((p.noise_at(w,p.pillar[3],fx,fz).to_f64()*8.25).abs(),(p.noise_at(w,p.pillar[4],fx*1.28,fz*1.28)*15.0).to_f64())
+    if size<=1.8 { return }
+    let roof=(p.noise_at(w,p.pillar[5],fx*1.17,fz*1.17).to_f64()*1.5).abs()
+    let top=std.num.min(size*size*1.2,(roof*40.0).ceil()+14.0)
+    if p.melts(biome,x,z) { top-=2.0 }
+    if top<=2.0 { return }
+    let sea=SEA.to_f64()
+    let bottom=(sea-top-7.0).to_i64()
+    top+=sea
+    let own=w.root.at(x,0,z)
+    let most=2+own.below(4).to_i64()
+    let snow_from=SEA+18+own.below(10).to_i64()
+    let snow=0i64
+    let y=std.num.max(height,top.to_i64()+1)
+    while y>=least {
+        let b=w.get(x,y,z)
+        let air=p.data.flags[b.to_u64()]&IS_AIR!=0
+        if (air && y<top.to_i64() && own.double()>0.01) || (b==p.water && y>bottom && y<SEA && own.double()>0.15) {
+            let state=p.packed_ice
+            if snow<=most && y>snow_from { state=p.snow_block; snow+=1 }
+            if !cut || !w.mask.carved(col,y) { w.set(x,y,z,state) }
+        }
+        y-=1
+    }
+}

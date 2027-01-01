@@ -3,23 +3,34 @@ import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import net.minecraft.CrashReport;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.QuartPos;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -33,11 +44,14 @@ import net.minecraft.server.level.ClientInformation;
 import net.minecraft.server.level.GenerationChunkHolder;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.util.StaticCache2D;
 import net.minecraft.util.Util;
+import net.minecraft.util.context.ContextMap;
 import net.minecraft.util.thread.BlockableEventLoop;
 import net.minecraft.world.entity.decoration.GlowItemFrame;
 import net.minecraft.world.item.MapItem;
@@ -45,15 +59,42 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelSettings;
+import net.minecraft.world.level.StructureManager;
 import net.minecraft.world.level.WorldDataConfiguration;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeGenerationSettings;
+import net.minecraft.world.level.biome.Biomes;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.CarvingMask;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkGenerator;
+import net.minecraft.world.level.chunk.LevelChunkSection;
+import net.minecraft.world.level.chunk.PalettedContainer;
+import net.minecraft.world.level.chunk.PalettedContainerFactory;
+import net.minecraft.world.level.chunk.ProtoChunk;
+import net.minecraft.world.level.chunk.Strategy;
 import net.minecraft.world.level.chunk.status.ChunkPyramid;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.status.ChunkStatusTasks;
+import net.minecraft.world.level.chunk.status.ChunkStep;
+import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Aquifer;
+import net.minecraft.world.level.levelgen.Beardifier;
+import net.minecraft.world.level.levelgen.ChunkTerrainBuilder;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseChunk;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
+import net.minecraft.world.level.levelgen.RandomState;
+import net.minecraft.world.level.levelgen.WorldDimensions;
 import net.minecraft.world.level.levelgen.WorldGenSettings;
 import net.minecraft.world.level.levelgen.WorldOptions;
+import net.minecraft.world.level.levelgen.blending.Blender;
+import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.material.Fluids;
@@ -70,6 +111,8 @@ public final class SurfaceSurvey {
   private static final String VERSION = "26.4.1";
   /** Use the original loop, which requests one chunk at a time on the server thread. */
   private static final boolean BLOCKING = Boolean.getBoolean("survey.blocking");
+  /** Film captures leave out what a map cannot show. This generates complete worlds for comparison. */
+  private static final boolean EXACT = Boolean.getBoolean("survey.exact");
   private static final int STALL_SECONDS = 30;
 
   static void fail(Throwable failure) {
@@ -105,8 +148,140 @@ public final class SurfaceSurvey {
     });
   }
 
+  /**
+   * Generate only what a filled map can show. A map draws the top block of each column and darkens water by its depth,
+   * down to ten blocks. Terrain below FLOOR is plain stone, the empty sky is not sampled, and decoration that stays
+   * underground or under water is left out. Skipped features keep their index, so every other feature draws the same
+   * random numbers as in an ordinary world.
+   */
+  static final class VisibleTerrain extends NoiseBasedChunkGenerator {
+    private static final int FLOOR = Integer.getInteger("survey.floor", 32), SKY = 128, TOP = 320, MARGIN = 24;
+    private static final Set<String> HIDDEN = Set.of("amethyst_geode", "monster_room", "monster_room_deep",
+        "fossil_upper", "fossil_lower", "ore_tuff", "ore_iron_middle", "ore_gold", "ore_gold_lower", "ore_redstone",
+        "ore_redstone_lower", "ore_diamond", "ore_diamond_medium", "ore_diamond_large", "ore_diamond_buried", "ore_lapis",
+        "ore_lapis_buried", "ore_infested", "underwater_magma", "glow_lichen", "sculk_vein", "sculk_patch_deep_dark",
+        "dripstone_cluster", "large_dripstone", "pointed_dripstone", "lush_caves_ceiling_vegetation", "cave_vines",
+        "lush_caves_clay", "lush_caves_vegetation", "spore_blossom", "classic_vines_cave_feature", "seagrass_cold",
+        "seagrass_deep", "seagrass_deep_cold", "seagrass_deep_warm", "seagrass_normal", "seagrass_river", "seagrass_simple",
+        "seagrass_swamp", "seagrass_warm", "kelp_cold", "kelp_warm");
+    private final Aquifer.FluidPicker fluids;
+    private final Method carve;
+
+    VisibleTerrain(NoiseBasedChunkGenerator vanilla) throws Exception {
+      super(vanilla.getBiomeSource(), vanilla.generatorSettings());
+      var picker = NoiseBasedChunkGenerator.class.getDeclaredMethod("createFluidPicker", NoiseGeneratorSettings.class);
+      picker.setAccessible(true);
+      fluids = (Aquifer.FluidPicker) picker.invoke(null, generatorSettings().value());
+      carve = Arrays.stream(NoiseBasedChunkGenerator.class.getDeclaredMethods())
+          .filter(m -> m.getName().equals("generateCarvingMask")).findFirst().orElseThrow();
+      carve.setAccessible(true);
+      validate(); // number the features before some are hidden
+      var getter = ChunkGenerator.class.getDeclaredField("generationSettingsGetter");
+      getter.setAccessible(true);
+      var visible = new ConcurrentHashMap<Holder<Biome>, BiomeGenerationSettings>();
+      Function<Holder<Biome>, BiomeGenerationSettings> trim = biome -> visible.computeIfAbsent(biome, VisibleTerrain::trim);
+      getter.set(this, trim);
+    }
+
+    private static BiomeGenerationSettings trim(Holder<Biome> biome) {
+      var all = biome.value().getGenerationSettings();
+      var kept = new BiomeGenerationSettings.PlainBuilder();
+      for (var carver : all.getCarvers()) kept.addCarver(carver);
+      for (int step = 0; step < all.features().size(); step++)
+        for (var feature : all.features().get(step))
+          if (!HIDDEN.contains(feature.unwrapKey().map(key -> key.identifier().getPath()).orElse("")))
+            kept.addFeature(step, feature);
+      return kept.build();
+    }
+
+    /** Surface biomes do not change with height above the ground, so look them up once for the sky and the deep rock. */
+    @Override
+    public CompletableFuture<ChunkAccess> createNoiseBiomes(
+        RandomState random, Blender blender, ProtoChunk chunk, PalettedContainerFactory containers) {
+      return CompletableFuture.supplyAsync(() -> {
+        var pool = random.acquireDensityBufferPool();
+        var context = SamplerContext.builder().enableCaches().useBufferArena(pool).build();
+        try {
+          int low = QuartPos.fromBlock(FLOOR), high = QuartPos.fromBlock(SKY) - 1;
+          int west = QuartPos.fromBlock(chunk.getPos().getMinBlockX()), north = QuartPos.fromBlock(chunk.getPos().getMinBlockZ());
+          var source = biomeSource.createResolverForChunk(
+              random.createClimateSampler(context), west, low, north, 4, high - low + 1, 4);
+          @SuppressWarnings("unchecked")
+          var ends = (Holder<Biome>[]) new Holder<?>[32];
+          chunk.fillNoiseBiomesFromNoise(containers, (x, y, z) -> {
+            if (y > low && y < high) return source.getNoiseBiome(x, y, z);
+            int at = (x - west) * 4 + z - north + (y <= low ? 0 : 16);
+            if (ends[at] == null) ends[at] = source.getNoiseBiome(x, y <= low ? low : high, z);
+            return ends[at];
+          });
+        } finally {
+          context.clearCaches();
+          random.releaseDensityBufferPool(pool);
+        }
+        return chunk;
+      }, Util.backgroundExecutor().forName("createNoiseBiomes"));
+    }
+
+    @Override
+    public CompletableFuture<ChunkAccess> buildTerrain(ChunkAccess chunk, Blender blender, RandomState random,
+        StructureManager structures, WorldGenRegion region, Set<Holder<Biome>> biomes) {
+      return CompletableFuture.supplyAsync(() -> {
+        // Badlands pillars are added after the height is known.
+        boolean low = biomes.stream().noneMatch(biome -> biome.is(Biomes.ERODED_BADLANDS));
+        if (!low || !fill(chunk, blender, random, structures, region, biomes, SKY))
+          fill(chunk, blender, random, structures, region, biomes, TOP);
+        return chunk;
+      }, Util.backgroundExecutor().forName("buildTerrain"));
+    }
+
+    /** Returns false, with the chunk untouched, when the land comes close to the top of the sampled range. */
+    private boolean fill(ChunkAccess chunk, Blender blender, RandomState random, StructureManager structures,
+        WorldGenRegion region, Set<Holder<Biome>> biomes, int top) {
+      var settings = generatorSettings().value();
+      var pos = chunk.getPos();
+      var volume = new DensityVolume(16, top - FLOOR, 16, pos.getMinBlockX(), FLOOR, pos.getMinBlockZ());
+      var fields = ContextMap.builder()
+          .set(Beardifier.CONTEXT_KEY, Beardifier.forStructuresInChunk(structures, pos)).build();
+      try (var noise = new NoiseChunk(random, volume, fields, settings.noiseRouter().finalDensity(),
+               settings.aquifers().orElseThrow(), fluids)) {
+        if (top < TOP && noise.volumeWithBlocks().sizeY() > top - FLOOR - MARGIN) return false;
+        var climate = settings.noiseRouter().createClimateSampler(noise.cachingSamplers());
+        var mask = (CarvingMask) carve.invoke(this, chunk, blender, random, region, biomeSource.createResolver(climate),
+            chunk.getHeightAccessorForGeneration(), random.verticalAnchors());
+        new ChunkTerrainBuilder(random, noise.cachingSamplers(), noise.volumeWithBlocks(), settings.materialRule().value(),
+            chunk, biomes).fillChunk(chunk, noise, mask);
+      } catch (ReflectiveOperationException failure) {
+        throw new IllegalStateException(failure);
+      }
+      var sections = chunk.getSections();
+      for (int i = 0; i < chunk.getSectionIndex(FLOOR); i++)
+        sections[i] = new LevelChunkSection(new PalettedContainer<>(Blocks.STONE.defaultBlockState(), BLOCKS), sections[i].getBiomes());
+      return true;
+    }
+
+    private static final Strategy<BlockState> BLOCKS = Strategy.createForBlockStates(Block.BLOCK_STATE_REGISTRY);
+
+    /** Maps do not show light or animals. */
+    static void skipLight() throws Exception {
+      var steps = ChunkPyramid.GENERATION_PYRAMID.steps();
+      for (Class<?> type = steps.getClass(); type != null; type = type.getSuperclass())
+        for (var field : type.getDeclaredFields())
+          if (field.getType() == Object[].class && !Modifier.isStatic(field.getModifiers())) {
+            field.setAccessible(true);
+            var array = (Object[]) field.get(steps);
+            for (var status : new ChunkStatus[]{ChunkStatus.LIGHT, ChunkStatus.SPAWN}) {
+              var old = steps.get(status.getIndex());
+              array[status.getIndex()] = new ChunkStep(old.targetStatus(), old.directDependencies(),
+                  old.accumulatedDependencies(), old.blockStateWriteRadius(), ChunkStatusTasks::passThrough);
+            }
+            return;
+          }
+      throw new IllegalStateException("could not skip lighting");
+    }
+  }
+
   static WorldStem stem(LevelStorageSource.LevelStorageAccess access, PackRepository packs, long seed,
-      boolean reopen, boolean display) throws Exception {
+      boolean reopen, boolean display, boolean fast) throws Exception {
     packs.reload();
     var existing = reopen ? access.getUnfixedDataTagWithFallback() : null;
     var configuration = reopen ? LevelStorageSource.readDataConfig(existing) : WorldDataConfiguration.DEFAULT;
@@ -120,7 +295,8 @@ public final class SurfaceSurvey {
         return new WorldLoader.DataLoadOutput<>(
             saved.worldDataAndGenSettings(), saved.dimensions().dimensionsRegistryAccess());
       }
-      var dimensions = WorldPresets.createNormalWorldDimensions(ctx.datapackWorldRegistries());
+      var normal = WorldPresets.createNormalWorldDimensions(ctx.datapackWorldRegistries());
+      var dimensions = fast ? visibleOverworld(normal) : normal;
       var complete = dimensions.bake(registry);
       var settings = new LevelSettings((display ? "Map wall | " : "Earth | ") + seed, GameType.CREATIVE,
           LevelSettings.DifficultySettings.DEFAULT, true, ctx.dataConfiguration());
@@ -130,6 +306,39 @@ public final class SurfaceSurvey {
           new LevelDataAndDimensions.WorldDataAndGenSettings(data, world), complete.dimensionsRegistryAccess());
     }, WorldStem::new, Util.backgroundExecutor(), executor));
     return ready.get();
+  }
+
+  /** An Overworld on its own, limited to what a map can show. */
+  static WorldDimensions visibleOverworld(WorldDimensions normal) {
+    var overworld = normal.dimensions().get(LevelStem.OVERWORLD);
+    try {
+      return new WorldDimensions(Map.of(LevelStem.OVERWORLD,
+          new LevelStem(overworld.type(), new VisibleTerrain((NoiseBasedChunkGenerator) overworld.generator()))));
+    } catch (Exception failure) {
+      throw new IllegalStateException(failure);
+    }
+  }
+
+  /** Loading the data pack takes longer than some walls. It does not depend on the seed, so load it once. */
+  private static WorldStem shared;
+
+  static WorldStem anotherSeed(WorldStem loaded, long seed) {
+    var keepOpen = (CloseableResourceManager) Proxy.newProxyInstance(SurfaceSurvey.class.getClassLoader(),
+        new Class<?>[]{CloseableResourceManager.class}, (self, method, args) -> {
+          if (method.getName().equals("close")) return null;
+          try {
+            return method.invoke(loaded.resourceManager(), args);
+          } catch (InvocationTargetException failure) {
+            throw failure.getCause();
+          }
+        });
+    var old = (PrimaryLevelData) loaded.worldDataAndGenSettings().data();
+    var settings = new LevelSettings("Earth | " + seed, GameType.CREATIVE, LevelSettings.DifficultySettings.DEFAULT, true,
+        old.getDataConfiguration());
+    var data = new PrimaryLevelData(settings, PrimaryLevelData.SpecialWorldProperty.NONE, old.worldGenSettingsLifecycle());
+    var world = new WorldGenSettings(new WorldOptions(seed, true, false), loaded.worldDataAndGenSettings().genSettings().dimensions());
+    return new WorldStem(keepOpen, loaded.dataPackResources(), loaded.registries(),
+        new LevelDataAndDimensions.WorldDataAndGenSettings(data, world));
   }
 
   /**
@@ -148,9 +357,15 @@ public final class SurfaceSurvey {
   }
 
   static GameTestServer testWorld(LevelStorageSource.LevelStorageAccess access, long seed, boolean reopen,
-      boolean display, boolean surface, boolean remote) throws Exception {
+      boolean display, boolean surface, boolean remote, boolean fast) throws Exception {
     var packs = ServerPacksSource.createPackRepository(access);
-    var world = stem(access, packs, seed, reopen, display);
+    WorldStem world;
+    if (fast) {
+      if (shared == null) shared = stem(access, packs, seed, false, false, true);
+      world = anotherSeed(shared, seed);
+    } else {
+      world = stem(access, packs, seed, reopen, display, false);
+    }
     if (remote) skipStrongholds(world);
     if (surface)
       world.worldDataAndGenSettings().data().overworldData().setInitialized(true);
@@ -364,7 +579,10 @@ public final class SurfaceSurvey {
           throw new IllegalStateException("Unexpected filled map grid");
         player.setPos(x + 0.5, 192, z + 0.5);
         var map = (MapItem) item.getItem();
-        for (int tick = 0; tick < 16; tick++) map.update(level, player, data);
+        // A map fills one column in sixteen per update, and carries on while it sees changes. Starting at its first column
+        // fills it all at once.
+        data.getHoldingPlayer(player).step = 15;
+        map.update(level, player, data);
         for (byte value : data.colors)
           if ((value & 255) < 4) throw new IllegalStateException("Unexplored map at " + x + ", " + z);
         int id = item.get(DataComponents.MAP_ID).id();
@@ -503,7 +721,7 @@ public final class SurfaceSurvey {
         var loader = LevelStorageSource.createDefault(scratch);
         try (var access = loader.validateAndCreateAccess("world");
              var test = testWorld(access, job.seed(), false, false, true,
-                 Math.max(Math.abs((long) job.x()), Math.abs((long) job.z())) > 100_000)) {
+                 Math.max(Math.abs((long) job.x()), Math.abs((long) job.z())) > 100_000, !EXACT)) {
           if (test.overworld().getSeed() != job.seed() || test.isPublished())
             throw new IllegalStateException("Unexpected test world for frame " + job.id());
           captureWall(test, scratch, job.id(), job.x(), job.z());
@@ -537,6 +755,7 @@ public final class SurfaceSurvey {
         throw new IllegalStateException("Map captures require " + VERSION);
       guard();
       try {
+        if (!EXACT) VisibleTerrain.skipLight();
         distinctFilm(Path.of(args[1]), Path.of(args[2]));
         Runtime.getRuntime().halt(0);
       } catch (Throwable failure) {
@@ -579,12 +798,13 @@ public final class SurfaceSurvey {
           throw new IllegalStateException("incompatible save");
         OUT.println("Loading " + summary.getLevelName());
       }
-      try (var world = testWorld(access, seed, reopen, display, surface || film, false)) {
+      try (var world = testWorld(access, seed, reopen, display, surface || film, false, film && !EXACT)) {
         if (world.overworld().getSeed() != seed || world.isPublished())
           throw new IllegalStateException("unexpected test world");
         if (surface || maps) {
           try {
             if (film) {
+              if (!EXACT) VisibleTerrain.skipLight();
               film(world, Path.of(args[2]), root);
               Runtime.getRuntime().halt(0);
             }

@@ -1,0 +1,774 @@
+namespace earthfinder;
+
+// What grows on top of the terrain, read once from the game's data files:
+// where each feature may stand, which blocks it uses and how it is built.
+pub enum Test { Always, All, Any, Not, Blocks, Fluid, Solid, Replaceable, Survive, BelowTop, Volume, InWorld, Sturdy }
+pub struct Check {
+    pub kind: Test
+    pub dx: i64
+    pub dy: i64
+    pub dz: i64
+    // A block set, a fluid, a height map or a side, depending on the kind.
+    pub set: u64
+    pub source: bool
+    pub state: u16
+    pub parts: Vec<u64>
+    pub low: [i64;3]
+    pub high: [i64;3]
+}
+pub enum Gift { Plain, Weighted, Noisy, Edge, Mixed, Random, Number, Turned, Rules }
+pub struct Giver {
+    pub kind: Gift
+    pub state: u16
+    pub states: Vec<u16>
+    pub lows: Vec<u16>
+    pub weights: Vec<u64>
+    pub checks: Vec<u64>
+    pub parts: Vec<u64>
+    pub rest: Option<u64>
+    pub field: str
+    pub values: Spread
+    pub side: i64
+    pub noise: u64
+    pub slow: u64
+    pub scale: f32
+    pub slow_scale: f32
+    pub edge: f32
+    pub chance: f32
+    pub variety: [i64;2]
+}
+// One noise octave pair that is the same in every world.
+pub struct StillNoise { pub shift: Vec<f64>,pub shuffled: Vec<u8>,pub frequency: f64,pub gain: f32 }
+pub enum StepKind { Rarity, Square, Top, Biome, Height, Scan, Count, Offset, Check, NoiseCount, EdgeCount, Depth, NearTop, Chance, Pick, Box }
+pub struct PlaceStep {
+    pub kind: StepKind
+    pub a: Spread
+    pub b: Spread
+    pub c: Spread
+    pub map: u64
+    pub n: [i64;3]
+    pub r: [f64;3]
+    pub checks: [u64;2]
+    pub parts: Vec<PlaceStep>
+}
+pub struct Placed { pub steps: Vec<PlaceStep>,pub plant: u64 }
+pub enum PlantKind { Nothing, Tree, Fallen, Simple, Chances, Alike, Weighted, Coin, Sequence, Overlay, Column, Blob, Disk, Lake,
+    Iceberg, BlueIce, Spike, BrownCap, RedCap, Bamboo, Vines, CoralClaw, CoralTree, Patch, Roots, Spring, Ore, Freeze, Template }
+pub struct Plant {
+    pub kind: PlantKind
+    pub tree: u64
+    pub state: u16
+    pub givers: Vec<u64>
+    pub checks: Vec<u64>
+    pub placed: Vec<u64>
+    pub chances: Vec<f32>
+    pub weights: Vec<u64>
+    pub spreads: Vec<Spread>
+    pub sets: Vec<u64>
+    pub n: [i64;10]
+    pub r: [f32;4]
+    pub before: Vec<Decor>
+    pub after: Vec<Decor>
+    pub ores: Vec<OreSwap>
+}
+pub struct OreSwap { pub set: u64,pub low: i64,pub high: i64,pub state: u16 }
+pub struct Garden {
+    // One byte per set and block kind.
+    pub sets: Vec<u8>
+    pub width: u64
+    pub checks: Vec<Check>
+    pub givers: Vec<Giver>
+    pub stills: Vec<StillNoise>
+    pub places: Vec<Placed>
+    pub plants: Vec<Plant>
+    pub trees: Vec<Tree>
+    pub known: std.Map<str,u64>
+    pub tops: Vec<TopPlant>
+    // States with water, without water, and lying along x or z.
+    pub wet: Vec<u16>
+    pub lie_x: Vec<u16>
+    pub lie_z: Vec<u16>
+    // What a block needs below it, and the set of blocks that give it.
+    pub needs_of: Vec<u8>
+    pub base_of: Vec<u64>
+    pub tall: Vec<bool>
+    pub open: u64
+    pub shelf: u64
+    pub air: u16
+    pub snow: u16
+    pub ice: u16
+    pub blue_ice: u16
+    pub podzol: u16
+    pub vine: [u16;5]
+    pub bee_nest: u16
+    pub cocoa: [u16;4]
+    pub heart: u16
+    pub moss_tip: u16
+    pub moss_rope: u16
+    pub shelf_mushroom: u16
+    pub bamboo: [u16;4]
+    pub cave_air: u16
+    pub moss_patch: u64
+    pub iceberg: u64
+    pub podzol_bamboo: u64
+    pub mushroom_space: u64
+    pub no_snow: u64
+    pub yes_snow: u64
+    pub sulfur: u64
+}
+pub struct TopPlant { pub step: u64,pub index: u64,pub placed: u64,pub biomes: u64 }
+
+pub fn opt_int(v: std.json.Value,key: str,other: i64) -> i64 fails { Problem } {
+    if v.get_view(key).is_some() { get_int(v,key)? } else { other }
+}
+pub fn opt_float(v: std.json.Value,key: str,other: f64) -> f64 fails { Problem } {
+    if v.get_view(key).is_some() { get_float(v,key)? } else { other }
+}
+pub fn opt_flag(v: std.json.Value,key: str,other: bool) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? other } else { other }
+}
+pub fn whole_at(v: std.json.Value,i: u64) -> i64 { if v.at_view(i) is .Some(x) { x.as_i64() ?? 0 } else { 0 } }
+pub fn part(v: std.json.Value,key: str) -> view std.json.Value from { v } fails { Problem } {
+    let .Some(x)=v.get_view(key) else { fail Problem { message:"Missing $key in ${v.encode()}" } }
+    x
+}
+pub fn spread_of(v: std.json.Value,key: str) -> Spread fails { Problem } { read_spread(part(v,key)?)? }
+pub fn even_spread(low: f64,high: f64) -> Spread { Spread { kind:.Even,low,high,flat:0.0,inner:1,weights:[],parts:[] } }
+pub fn nothing_spread() -> Spread { even_spread(0.0,0.0) }
+
+fn Garden.add_set(mut g: Garden,d: DrawData,names: Vec<str>) -> u64 fails { Problem } {
+    let at=g.sets.len()/g.width
+    for _ in 0u64..g.width { g.sets.push(0) }
+    for name in names { g.sets[at*g.width+d.kind(name)?]=1 }
+    at
+}
+pub fn Garden.block_set(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    let key="set ${v.encode()}"
+    if g.known.lookup(key) is .Some(at) { return at }
+    let at=g.add_set(d,d.members("block",v)?)?
+    g.known.insert(key,at)
+    at
+}
+pub fn Garden.tag_set(mut g: Garden,d: DrawData,tag: str) -> u64 fails { Problem } { g.block_set(d,std.json.Value.Str("#minecraft:${bare(tag)}"))? }
+priv fn side_of(name: str) -> i64 {
+    // The game's own order: down, up, north, south, west, east.
+    match name { "down" => 0, "up" => 1, "north" => 2, "south" => 3, "west" => 4, _ => 5 }
+}
+priv fn map_of(name: str) -> u64 fails { Problem } {
+    match name {
+        "WORLD_SURFACE_WG" => 0,
+        "WORLD_SURFACE" => 1,
+        "OCEAN_FLOOR_WG" => 2,
+        "OCEAN_FLOOR" => 3,
+        "MOTION_BLOCKING" => 4,
+        "MOTION_BLOCKING_NO_LEAVES" => 5,
+        _ => fail Problem { message:"Unknown height map $name" },
+    }
+}
+pub fn Garden.check(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    let c=Check { kind:.Always,dx:0,dy:0,dz:0,set:0,source:false,state:0,parts:[],low:[0,0,0],high:[0,0,0] }
+    if v.get_view("offset") is .Some(o) {
+        c.dx=whole_at(o,0)
+        c.dy=whole_at(o,1)
+        c.dz=whole_at(o,2)
+    }
+    let kind=bare(get_text(v,"type")?)
+    match kind {
+        "true" => {},
+        "all_of" | "any_of" => {
+            c.kind=if kind=="all_of" { .All } else { .Any }
+            let list=part(v,"predicates")?
+            for i in 0u64..list.len() { if list.at_view(i) is .Some(one) { c.parts.push(g.check(d,one)?) } }
+        },
+        "not" => {
+            c.kind=.Not
+            c.parts.push(g.check(d,part(v,"predicate")?)?)
+        },
+        "matching_block_tag" => {
+            c.kind=.Blocks
+            c.set=g.tag_set(d,get_text(v,"tag")?)?
+        },
+        "matching_blocks" => {
+            c.kind=.Blocks
+            c.set=g.block_set(d,part(v,"blocks")?)?
+        },
+        "matching_fluids" => {
+            c.kind=.Fluid
+            let name=bare(get_text(v,"fluids")?)
+            c.set=if name=="empty" { 0 } else if name=="water" { 2 } else { 4 }
+            if v.get_view("state") is .Some(s) { c.source=s.get_view("source").is_some() }
+        },
+        "solid" => { c.kind=.Solid },
+        "replaceable" => { c.kind=.Replaceable },
+        "would_survive" => {
+            c.kind=.Survive
+            c.state=d.json_state(part(v,"state")?)?
+        },
+        "below_heightmap" => {
+            c.kind=.BelowTop
+            c.set=map_of(get_text(v,"heightmap")?)?
+        },
+        "volume_match" => {
+            c.kind=.Volume
+            c.parts.push(g.check(d,part(v,"match")?)?)
+            for i in 0u64..3 {
+                if part(v,"min")?.at_view(i) is .Some(x) { c.low[i]=x.as_i64() ?? 0 }
+                if part(v,"max")?.at_view(i) is .Some(x) { c.high[i]=x.as_i64() ?? 0 }
+            }
+        },
+        "inside_world_bounds" => { c.kind=.InWorld },
+        "has_sturdy_face" => {
+            c.kind=.Sturdy
+            c.set=side_of(get_text(v,"direction")?).to_u64()
+        },
+        _ => fail Problem { message:"Unknown block test $kind" },
+    }
+    g.checks.push(move c)
+    g.checks.len()-1
+}
+priv fn Garden.still(mut g: Garden,v: std.json.Value,seed: u64) -> u64 fails { Problem } {
+    let base=get_int(v,"base_octave")?
+    if opt_int(v,"octave_count",1)?!=1 { fail Problem { message:"Unexpected flower noise ${v.encode()}" } }
+    let amp=get_float(v,"base_amplitude")?
+    let n=StillNoise { shift:[],shuffled:[],frequency:1.0,gain:0.0 }
+    for _ in 0i64..base.abs() { n.frequency=if base<0 { n.frequency*0.5 } else { n.frequency*2.0 } }
+    n.gain=(amp*0.3333333333333333/(0.2702247831245211*amp*2.0f64.sqrt())*amp).to_f32()
+    // Older streams key an octave by the hash of its name.
+    let d=dice(seed,true)
+    let hash=0u64
+    for c in std.bytes.of_str("octave_$base") { hash=(hash*31+c.to_u64())&0xffffffff }
+    if hash>=0x80000000 { hash|=0xffffffff00000000 }
+    for _ in 0u64..2 {
+        let own=dice(d.long()^hash,true)
+        for _ in 0u64..3 { n.shift.push(own.double()*256.0) }
+        let p=[i.to_u8() for i in 0u64..256]
+        for i in 0u64..256 {
+            let j=i+own.below(256-i)
+            let old=p[i]
+            p[i]=p[j]
+            p[j]=old
+        }
+        for b in p { n.shuffled.push(b) }
+    }
+    g.stills.push(move n)
+    g.stills.len()-1
+}
+pub fn StillNoise.at(n: StillNoise,x: f64,y: f64,z: f64) -> f32 {
+    let sum=0.0f32
+    for side in 0u64..2 {
+        let f=if side==0 { n.frequency } else { n.frequency*1.0181268882175227 }
+        let px=near_zero(x*f)+n.shift[side*3]
+        let py=near_zero(y*f)+n.shift[side*3+1]
+        let pz=near_zero(z*f)+n.shift[side*3+2]
+        let rise=(py-py.floor()).to_f32()
+        sum+=n.gain*hill_noise(n.shuffled.view_of()[side*256..side*256+256],px.floor().to_i64().cast_unsigned(),py.floor().to_i64().cast_unsigned(),
+            pz.floor().to_i64().cast_unsigned(),(px-px.floor()).to_f32(),rise,(pz-pz.floor()).to_f32(),rise)
+    }
+    sum
+}
+priv fn DrawData.state_list(d: DrawData,v: std.json.Value) -> Vec<u16> fails { Problem } {
+    let out: Vec<u16> = []
+    for i in 0u64..v.len() { if v.at_view(i) is .Some(one) { out.push(d.json_state(one)?) } }
+    out
+}
+pub fn Garden.giver(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    let w=Giver { kind:.Plain,state:0,states:[],lows:[],weights:[],checks:[],parts:[],rest:.None,field:"",values:nothing_spread(),side:-1,
+        noise:0,slow:0,scale:1.0,slow_scale:1.0,edge:0.0,chance:0.0,variety:[1,1] }
+    if v.as_str() is .Some(name) {
+        let key="worldgen/block_state_provider/${bare(name)}"
+        if d.json.get_view(key) is .Some(named) { return g.giver(d,named)? }
+    }
+    if v.as_str().is_some() || v.get_view("type").is_none() {
+        w.state=d.json_state(v)?
+        g.givers.push(move w)
+        return g.givers.len()-1
+    }
+    let kind=bare(get_text(v,"type")?)
+    if v.get_view("noise") is .Some(n) { w.noise=g.still(n,get_int(v,"seed")?.to_u64())? }
+    if v.get_view("scale").is_some() { w.scale=get_float(v,"scale")?.to_f32() }
+    match kind {
+        "simple_state_provider" | "simple" => { w.state=d.json_state(part(v,"state")?)? },
+        "weighted" => {
+            w.kind=.Weighted
+            let list=part(v,"entries")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                w.weights.push(get_int(one,"weight")?.to_u64())
+                w.states.push(d.json_state(part(one,"data")?)?)
+            }
+        },
+        "noise" => {
+            w.kind=.Noisy
+            w.states=d.state_list(part(v,"states")?)?
+        },
+        "noise_threshold" => {
+            w.kind=.Edge
+            w.state=d.json_state(part(v,"default_state")?)?
+            w.states=d.state_list(part(v,"high_states")?)?
+            w.lows=d.state_list(part(v,"low_states")?)?
+            w.edge=get_float(v,"threshold")?.to_f32()
+            w.chance=get_float(v,"high_chance")?.to_f32()
+        },
+        "dual_noise" => {
+            w.kind=.Mixed
+            w.states=d.state_list(part(v,"states")?)?
+            w.slow=g.still(part(v,"slow_noise")?,get_int(v,"seed")?.to_u64())?
+            w.slow_scale=get_float(v,"slow_scale")?.to_f32()
+            for i in 0u64..2 { if part(v,"variety")?.at_view(i) is .Some(x) { w.variety[i]=x.as_i64() ?? 1 } }
+        },
+        "random_block" => {
+            w.kind=.Random
+            for name in d.members("block",part(v,"blocks")?)? { w.states.push(d.state(name)?) }
+        },
+        "randomized_int" => {
+            w.kind=.Number
+            w.parts.push(g.giver(d,part(v,"source")?)?)
+            w.field=get_text(v,"property")?
+            w.values=spread_of(v,"values")?
+        },
+        "rotated" => {
+            w.kind=.Turned
+            w.parts.push(g.giver(d,part(v,"state")?)?)
+            if v.get_view("direction").is_some() { w.side=side_of(get_text(v,"direction")?) }
+        },
+        "rule_based" => {
+            w.kind=.Rules
+            let list=part(v,"rules")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                w.checks.push(g.check(d,part(one,"if_true")?)?)
+                w.parts.push(g.giver(d,part(one,"then")?)?)
+            }
+            if v.get_view("fallback") is .Some(x) { w.rest=.Some(g.giver(d,x)?) }
+        },
+        _ => fail Problem { message:"Unknown block choice $kind" },
+    }
+    g.givers.push(move w)
+    g.givers.len()-1
+}
+priv fn Garden.step(mut g: Garden,d: DrawData,v: std.json.Value) -> PlaceStep fails { Problem } {
+    let s=PlaceStep { kind:.Square,a:nothing_spread(),b:nothing_spread(),c:nothing_spread(),map:0,n:[0,0,0],r:[0.0,0.0,0.0],checks:[0,0],parts:[] }
+    let kind=bare(get_text(v,"type")?)
+    match kind {
+        "rarity_filter" => {
+            s.kind=.Rarity
+            s.r[0]=(1.0f32/get_int(v,"chance")?.to_f32()).to_f64()
+        },
+        "random_chance" => {
+            s.kind=.Rarity
+            s.r[0]=get_float(v,"chance")?.to_f32().to_f64()
+        },
+        "in_square" => {},
+        "heightmap" => {
+            s.kind=.Top
+            s.map=map_of(get_text(v,"heightmap")?)?
+        },
+        "biome" => { s.kind=.Biome },
+        "height_range" => {
+            s.kind=.Height
+            s.a=spread_of(v,"height")?
+        },
+        "environment_scan" => {
+            s.kind=.Scan
+            s.n=[if get_text(v,"direction_of_search")?=="up" { 1 } else { -1 },get_int(v,"max_steps")?,0]
+            s.checks[0]=g.check(d,part(v,"target_condition")?)?
+            s.checks[1]=if v.get_view("allowed_search_condition") is .Some(x) { g.check(d,x)? } else { 0 }
+        },
+        "count" => {
+            s.kind=.Count
+            s.a=spread_of(v,"count")?
+        },
+        "offset" => {
+            s.kind=.Offset
+            s.a=spread_of(v,"x")?
+            s.b=spread_of(v,"y")?
+            s.c=spread_of(v,"z")?
+        },
+        "block_predicate_filter" => {
+            s.kind=.Check
+            s.checks[0]=g.check(d,part(v,"predicate")?)?
+        },
+        "noise_based_count" => {
+            s.kind=.NoiseCount
+            s.n[0]=get_int(v,"noise_to_count_ratio")?
+            s.r=[get_float(v,"noise_factor")?,opt_float(v,"noise_offset",0.0)?,0.0]
+        },
+        "noise_threshold_count" => {
+            s.kind=.EdgeCount
+            s.n=[get_int(v,"below_noise")?,get_int(v,"above_noise")?,0]
+            s.r[0]=get_float(v,"noise_level")?
+        },
+        "surface_water_depth_filter" => {
+            s.kind=.Depth
+            s.n[0]=get_int(v,"max_water_depth")?
+        },
+        "surface_relative_threshold_filter" => {
+            s.kind=.NearTop
+            s.map=map_of(get_text(v,"heightmap")?)?
+            s.n=[opt_int(v,"min_inclusive",-1000000)?,opt_int(v,"max_inclusive",1000000)?,0]
+        },
+        "randomly_selected" => {
+            s.kind=.Pick
+            let list=part(v,"placements")?
+            for i in 0u64..list.len() { if list.at_view(i) is .Some(one) { s.parts.push(g.step(d,one)?) } }
+        },
+        "cuboid" => {
+            s.kind=.Box
+            s.a=spread_of(v,"xz_size")?
+            s.b=spread_of(v,"y_size")?
+            s.n=[if opt_flag(v,"include_edges",true) { 1 } else { 0 },if opt_flag(v,"include_interior",true) { 1 } else { 0 },0]
+        },
+        _ => fail Problem { message:"Unknown placement $kind" },
+    }
+    s
+}
+pub fn Garden.place(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    if v.as_str() is .Some(name) {
+        let key="worldgen/placed_feature/${bare(name)}"
+        if g.known.lookup(key) is .Some(at) { return at }
+        let at=g.place(d,d.entry(key)?)?
+        g.known.insert(key,at)
+        return at
+    }
+    let one=Placed { steps:[],plant:0 }
+    let list=part(v,"placement")?
+    for i in 0u64..list.len() { if list.at_view(i) is .Some(s) { one.steps.push(g.step(d,s)?) } }
+    one.plant=g.plant(d,part(v,"feature")?)?
+    g.places.push(move one)
+    g.places.len()-1
+}
+priv fn Garden.place_all(mut g: Garden,d: DrawData,v: std.json.Value) -> Vec<u64> fails { Problem } {
+    let out: Vec<u64> = []
+    if v.as_str() is .Some(name) {
+        if !name.starts_with("#") { return [g.place(d,v)?] }
+        for one in d.members("worldgen/placed_feature",v)? { out.push(g.place(d,std.json.Value.Str(one.clone()))?) }
+        return out
+    }
+    if v.get_view("feature").is_some() { return [g.place(d,v)?] }
+    for i in 0u64..v.len() { if v.at_view(i) is .Some(one) { out.push(g.place(d,one)?) } }
+    out
+}
+pub fn Garden.decor(mut g: Garden,d: DrawData,list: std.json.Value) -> Vec<Decor> fails { Problem } {
+    let out: Vec<Decor> = []
+    for i in 0u64..list.len() {
+        let .Some(v)=list.at_view(i) else { continue }
+        let t=Decor { kind:.TrunkVine,giver:0,chance:[opt_float(v,"probability",0.0)?.to_f32(),0.0,0.0],n:[0,0,0],sides:[] }
+        if v.get_view("directions") is .Some(s) {
+            for k in 0u64..s.len() { if s.at_view(k) is .Some(one) { t.sides.push(side_of(one.as_str() ?? "")) } }
+        }
+        for key in ["provider","block_provider","block_state_provider"] { if v.get_view(key) is .Some(x) { t.giver=g.giver(d,x)? } }
+        let kind=bare(get_text(v,"type")?)
+        match kind {
+            "trunk_vine" => {},
+            "alter_ground" => { t.kind=.Ground },
+            "attached_to_leaves" => {
+                t.kind=.OnLeaves
+                t.n=[get_int(v,"exclusion_radius_xz")?,get_int(v,"exclusion_radius_y")?,get_int(v,"required_empty_blocks")?]
+            },
+            "attached_to_logs" => { t.kind=.OnLogs },
+            "beehive" => { t.kind=.Hive },
+            "cocoa" => { t.kind=.Cocoa },
+            "creaking_heart" => { t.kind=.Heart },
+            "leave_vine" => { t.kind=.LeafVine },
+            "pale_moss" => {
+                t.kind=.PaleMoss
+                t.chance=[get_float(v,"leaves_probability")?.to_f32(),get_float(v,"trunk_probability")?.to_f32(),get_float(v,"ground_probability")?.to_f32()]
+            },
+            "place_on_ground" => {
+                t.kind=.Litter
+                t.n=[opt_int(v,"tries",128)?,opt_int(v,"radius",2)?,opt_int(v,"height",1)?]
+            },
+            "shelf_mushroom" => { t.kind=.Shelf },
+            _ => fail Problem { message:"Unknown tree decoration $kind" },
+        }
+        out.push(move t)
+    }
+    out
+}
+priv fn Garden.ore_swap(mut g: Garden,d: DrawData,v: std.json.Value,state: u16) -> OreSwap fails { Problem } {
+    let out=OreSwap { set:0,low:-1000,high:1000,state }
+    let kind=bare(get_text(v,"predicate_type")?)
+    match kind {
+        "tag_match" => { out.set=g.tag_set(d,get_text(v,"tag")?)? },
+        "block_match" => { out.set=g.block_set(d,part(v,"block")?)? },
+        "height_match" => {
+            out.low=get_int(v,"min_inclusive")?
+            out.high=get_int(v,"max_inclusive")?
+        },
+        "all_of" => {
+            let list=part(v,"rules")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                let r=g.ore_swap(d,one,state)?
+                if r.set!=0 { out.set=r.set }
+                out.low=std.num.max(out.low,r.low)
+                out.high=std.num.min(out.high,r.high)
+            }
+        },
+        "any_of" => {
+            // Every case seen so far joins plain tags.
+            out.set=g.add_set(d,[])?
+            let list=part(v,"rules")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                let r=g.ore_swap(d,one,state)?
+                for k in 0u64..g.width { g.sets[out.set*g.width+k]|=g.sets[r.set*g.width+k] }
+            }
+        },
+        _ => fail Problem { message:"Unknown ore target $kind" },
+    }
+    out
+}
+pub fn Garden.plant(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    if v.as_str() is .Some(name) {
+        let key="worldgen/feature/${bare(name)}"
+        if g.known.lookup(key) is .Some(at) { return at }
+        let at=g.plant(d,d.entry(key)?)?
+        g.known.insert(key,at)
+        return at
+    }
+    let p=Plant { kind:.Nothing,tree:0,state:0,givers:[],checks:[],placed:[],chances:[],weights:[],spreads:[],sets:[],
+        n:[0,0,0,0,0,0,0,0,0,0],r:[0.0,0.0,0.0,0.0],before:[],after:[],ores:[] }
+    let kind=bare(get_text(v,"type")?)
+    match kind {
+        "tree" => {
+            p.kind=.Tree
+            p.tree=g.read_tree(d,v)?
+        },
+        "fallen_tree" => {
+            p.kind=.Fallen
+            p.givers.push(g.giver(d,part(v,"trunk_provider")?)?)
+            p.spreads.push(spread_of(v,"log_length")?)
+            p.before=g.decor(d,part(v,"stump_decorators")?)?
+            p.after=g.decor(d,part(v,"log_decorators")?)?
+        },
+        "simple_block" => {
+            p.kind=.Simple
+            p.givers.push(g.giver(d,part(v,"to_place")?)?)
+        },
+        "random_selector" => {
+            p.kind=.Chances
+            let list=part(v,"features")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                p.chances.push(get_float(one,"chance")?.to_f32())
+                p.placed.push(g.place(d,part(one,"feature")?)?)
+            }
+            p.placed.push(g.place(d,part(v,"default")?)?)
+        },
+        "simple_random_selector" => {
+            p.kind=.Alike
+            p.placed=g.place_all(d,part(v,"features")?)?
+        },
+        "weighted_random_selector" => {
+            p.kind=.Weighted
+            let list=part(v,"features")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                p.weights.push(get_int(one,"weight")?.to_u64())
+                p.placed.push(g.place(d,part(one,"data")?)?)
+            }
+        },
+        "random_boolean_selector" => {
+            p.kind=.Coin
+            p.placed=[g.place(d,part(v,"feature_true")?)?,g.place(d,part(v,"feature_false")?)?]
+        },
+        "sequence" | "overlay" => {
+            p.kind=if kind=="sequence" { .Sequence } else { .Overlay }
+            p.placed=g.place_all(d,part(v,"features")?)?
+        },
+        "block_column" => {
+            p.kind=.Column
+            p.n=[if get_text(v,"direction")?=="up" { 1 } else { -1 },if opt_flag(v,"prioritize_tip",false) { 1 } else { 0 },0,0,0,0,0,0,0,0]
+            p.checks.push(g.check(d,part(v,"allowed_placement")?)?)
+            let list=part(v,"layers")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                p.spreads.push(spread_of(one,"height")?)
+                p.givers.push(g.giver(d,part(one,"provider")?)?)
+            }
+        },
+        "block_blob" => {
+            p.kind=.Blob
+            p.state=d.json_state(part(v,"state")?)?
+            p.checks.push(g.check(d,part(v,"can_place_on")?)?)
+        },
+        "disk" => {
+            p.kind=.Disk
+            p.n[0]=get_int(v,"half_height")?
+            p.spreads.push(spread_of(v,"radius")?)
+            p.checks.push(g.check(d,part(v,"target")?)?)
+            p.givers.push(g.giver(d,part(v,"state_provider")?)?)
+        },
+        "lake" => {
+            p.kind=.Lake
+            p.givers=[g.giver(d,part(v,"fluid")?)?,g.giver(d,part(v,"barrier")?)?]
+            p.checks=[g.check(d,part(v,"can_place_feature")?)?,g.check(d,part(v,"can_replace_with_air_or_fluid")?)?,
+                g.check(d,part(v,"can_replace_with_barrier")?)?]
+        },
+        "iceberg" => {
+            p.kind=.Iceberg
+            p.state=d.json_state(part(v,"state")?)?
+        },
+        "blue_ice" => { p.kind=.BlueIce },
+        "spike" => {
+            p.kind=.Spike
+            p.state=d.json_state(part(v,"state")?)?
+            p.checks=[g.check(d,part(v,"can_place_on")?)?,g.check(d,part(v,"can_replace")?)?]
+        },
+        "huge_brown_mushroom" | "huge_red_mushroom" => {
+            p.kind=if kind=="huge_brown_mushroom" { .BrownCap } else { .RedCap }
+            p.givers=[g.giver(d,part(v,"cap_provider")?)?,g.giver(d,part(v,"stem_provider")?)?]
+            p.n[0]=opt_int(v,"foliage_radius",2)?
+            p.checks.push(g.check(d,part(v,"can_place_on")?)?)
+        },
+        "bamboo" => {
+            p.kind=.Bamboo
+            p.r[0]=get_float(v,"probability")?.to_f32()
+        },
+        "vines" => { p.kind=.Vines },
+        "coral_claw" | "coral_tree" => {
+            p.kind=if kind=="coral_claw" { .CoralClaw } else { .CoralTree }
+            p.placed.push(g.place(d,part(v,"feature")?)?)
+        },
+        "vegetation_patch" => {
+            p.kind=.Patch
+            p.sets.push(g.block_set(d,part(v,"replaceable")?)?)
+            p.givers.push(g.giver(d,part(v,"ground_state")?)?)
+            p.placed.push(g.place(d,part(v,"vegetation_feature")?)?)
+            p.spreads=[spread_of(v,"depth")?,spread_of(v,"xz_radius")?]
+            p.n=[if get_text(v,"surface")?=="floor" { -1 } else { 1 },get_int(v,"vertical_range")?,0,0,0,0,0,0,0,0]
+            p.r=[get_float(v,"extra_bottom_block_chance")?.to_f32(),get_float(v,"vegetation_chance")?.to_f32(),get_float(v,"extra_edge_column_chance")?.to_f32(),0.0]
+        },
+        "root_system" => {
+            p.kind=.Roots
+            p.placed.push(g.place(d,part(v,"feature")?)?)
+            p.sets.push(g.block_set(d,part(v,"root_replaceable")?)?)
+            p.givers.push(g.giver(d,part(v,"root_state_provider")?)?)
+            p.checks.push(g.check(d,part(v,"allowed_tree_position")?)?)
+            p.n=[get_int(v,"required_vertical_space_for_tree")?,get_int(v,"root_radius")?,get_int(v,"root_placement_attempts")?,
+                get_int(v,"root_column_max_height")?,get_int(v,"allowed_vertical_water_for_tree")?,get_int(v,"level_test_distance")?,0,0,0,0]
+        },
+        "spring_feature" => {
+            p.kind=.Spring
+            let s=part(v,"state")?
+            p.state=d.state(get_text(s,"id")?)?
+            p.sets.push(g.block_set(d,part(v,"valid_blocks")?)?)
+            p.n=[if opt_flag(v,"requires_block_below",true) { 1 } else { 0 },opt_int(v,"rock_count",4)?,opt_int(v,"hole_count",1)?,0,0,0,0,0,0,0]
+        },
+        "ore" => {
+            p.kind=.Ore
+            p.n[0]=get_int(v,"size")?
+            p.r[0]=get_float(v,"discard_chance_on_air_exposure")?.to_f32()
+            let list=part(v,"targets")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                p.ores.push(g.ore_swap(d,part(one,"target")?,d.json_state(part(one,"state")?)?)?)
+            }
+        },
+        "freeze_top_layer" => { p.kind=.Freeze },
+        // Cave decorations and block templates are left out.
+        _ => {},
+    }
+    g.plants.push(move p)
+    g.plants.len()-1
+}
+// Features that never show on a map from above.
+priv const UNSEEN: [str;34] = ["amethyst_geode","monster_room","monster_room_deep","fossil_upper","fossil_lower","ore_tuff","ore_iron_middle","ore_gold",
+    "ore_gold_lower","ore_redstone","ore_redstone_lower","ore_diamond","ore_diamond_medium","ore_diamond_large","ore_diamond_buried","ore_lapis",
+    "ore_lapis_buried","ore_infested","underwater_magma","glow_lichen","sculk_vein","sculk_patch_deep_dark","dripstone_cluster","large_dripstone",
+    "pointed_dripstone","lush_caves_ceiling_vegetation","cave_vines","lush_caves_clay","lush_caves_vegetation","spore_blossom","classic_vines_cave_feature",
+    "lake_lava_underground","ore_clay","ore_copper_large"];
+pub fn load_garden(d: DrawData) -> Garden fails { Problem } {
+    let same=[i.to_u16() for i in 0u64..d.colors.len()]
+    let vine=d.state("vine")?
+    let cocoa=d.state("cocoa")?
+    let stalk=d.with(d.state("bamboo")?,"age","1")
+    let moss=d.state("pale_hanging_moss")?
+    let g=Garden { sets:[],width:d.kinds.len(),checks:[],givers:[],stills:[],places:[],plants:[],trees:[],known:std.Map.new(),tops:[],
+        wet:same.clone(),lie_x:same.clone(),lie_z:move same,needs_of:Vec.filled(d.kinds.len(),0u8),base_of:Vec.filled(d.kinds.len(),0u64),
+        tall:Vec.filled(d.kinds.len(),false),open:0,shelf:0,air:d.state("air")?,snow:d.state("snow")?,ice:d.state("ice")?,blue_ice:d.state("blue_ice")?,
+        podzol:d.state("podzol")?,vine:[d.with(vine,"north","true"),d.with(vine,"east","true"),d.with(vine,"south","true"),d.with(vine,"west","true"),d.with(vine,"up","true")],
+        bee_nest:d.with(d.state("bee_nest")?,"facing","south"),cocoa:[d.with(cocoa,"facing","north"),d.with(cocoa,"facing","east"),d.with(cocoa,"facing","south"),d.with(cocoa,"facing","west")],
+        heart:d.state("creaking_heart")?,moss_tip:d.with(moss,"tip","true"),moss_rope:d.with(moss,"tip","false"),shelf_mushroom:d.state("shelf_mushroom")?,
+        bamboo:[stalk,d.with(d.with(stalk,"leaves","large"),"stage","1"),d.with(stalk,"leaves","large"),d.with(stalk,"leaves","small")],
+        cave_air:d.state("cave_air")?,moss_patch:0,iceberg:0,podzol_bamboo:0,mushroom_space:0,no_snow:0,yes_snow:0,sulfur:0 }
+    for k in d.kinds {
+        for s in k.first..(k.first+k.count) {
+            g.wet[s]=d.with(s.to_u16(),"waterlogged","true")
+            g.lie_x[s]=d.with(s.to_u16(),"axis","x")
+            g.lie_z[s]=d.with(s.to_u16(),"axis","z")
+        }
+    }
+    let _=g.add_set(d,[])?
+    g.checks.push(Check { kind:.Always,dx:0,dy:0,dz:0,set:0,source:false,state:0,parts:[],low:[0,0,0],high:[0,0,0] })
+    g.open=g.tag_set(d,"replaceable_by_trees")?
+    g.shelf=g.block_set(d,std.json.Value.Str("shelf_mushroom"))?
+    g.iceberg=g.add_set(d,["packed_ice","snow_block","blue_ice"])?
+    g.podzol_bamboo=g.tag_set(d,"beneath_bamboo_podzol_replaceable")?
+    g.mushroom_space=g.tag_set(d,"replaceable_by_mushrooms")?
+    g.no_snow=g.tag_set(d,"cannot_support_snow_layer")?
+    g.yes_snow=g.tag_set(d,"support_override_snow_layer")?
+    g.needs(d)?
+    g.moss_patch=g.plant(d,std.json.Value.Str("pale_moss_patch"))?
+    let step=99u64
+    let index=0u64
+    for f in d.features {
+        index=if f.0==step { index+1 } else { 0 }
+        step=f.0
+        let seen=true
+        for name in UNSEEN { if f.1==name { seen=false } }
+        if !seen { continue }
+        let placed=g.place(d,std.json.Value.Str(f.1.clone()))?
+        if g.plants[g.places[placed].plant].kind is .Nothing { continue }
+        let mask=0u64
+        for b in 0u64..d.biomes.len() {
+            let all=part(d.entry("worldgen/biome/${d.biomes[b]}")?,"features")?
+            let .Some(list)=all.at_view(step) else { continue }
+            if list.as_str() is .Some(one) {
+                if bare(one)==f.1 { mask|=1u64<<b }
+                continue
+            }
+            for i in 0u64..list.len() {
+                if list.at_view(i) is .Some(one) { if bare(one.as_str() ?? "")==f.1 { mask|=1u64<<b } }
+            }
+        }
+        g.tops.push(TopPlant { step,index,placed,biomes:mask })
+    }
+    g
+}
+pub const NEEDS_BASE: u8 = 1;
+pub const NEEDS_CENTER: u8 = 2;
+pub const NEEDS_CACTUS: u8 = 3;
+pub const NEEDS_CANE: u8 = 4;
+pub const NEEDS_TOP: u8 = 5;
+pub const NEEDS_LILY: u8 = 6;
+pub const NEEDS_FLOOR: u8 = 7;
+pub const NEEDS_BLOOM: u8 = 8;
+priv fn Garden.needs(mut g: Garden,d: DrawData) fails { Problem } {
+    let soil=g.tag_set(d,"supports_vegetation")?
+    let dry=g.tag_set(d,"supports_dry_vegetation")?
+    let names: [(str,u8,u64);20]=[("dead_bush",1,dry),("short_dry_grass",1,dry),("tall_dry_grass",1,dry),("azalea",1,g.tag_set(d,"supports_azalea")?),
+        ("flowering_azalea",1,g.tag_set(d,"supports_azalea")?),("mangrove_propagule",1,g.tag_set(d,"supports_mangrove_propagule")?),
+        ("brown_mushroom",2,0),("red_mushroom",2,0),("cactus",3,g.tag_set(d,"supports_cactus")?),("sugar_cane",4,g.tag_set(d,"supports_sugar_cane")?),
+        ("leaf_litter",5,0),("lily_pad",6,g.tag_set(d,"supports_lily_pad")?),("sea_pickle",5,0),("moss_carpet",7,0),("pale_moss_carpet",7,0),
+        ("bamboo",1,g.tag_set(d,"supports_bamboo")?),("cactus_flower",8,g.tag_set(d,"support_override_cactus_flower")?),("seagrass",5,0),
+        ("snow",5,0),("hanging_roots",0,0)]
+    for v in names {
+        let k=d.kind(v.0)?
+        g.needs_of[k]=v.1
+        g.base_of[k]=v.2
+    }
+    for name in ["short_grass","fern","bush","red_shrub","firefly_bush","sweet_berry_bush","wildflowers","pink_petals","tall_grass","large_fern","sunflower",
+        "lilac","rose_bush","peony","open_eyeblossom","closed_eyeblossom","dandelion","poppy","blue_orchid","allium","azure_bluet","red_tulip","orange_tulip",
+        "white_tulip","pink_tulip","oxeye_daisy","cornflower","lily_of_the_valley","oak_sapling","spruce_sapling","birch_sapling","jungle_sapling",
+        "acacia_sapling","cherry_sapling","dark_oak_sapling","pale_oak_sapling","poplar_sapling"] {
+        let k=d.kind(name)?
+        g.needs_of[k]=NEEDS_BASE
+        g.base_of[k]=soil
+    }
+    for name in ["coral_block","coral","coral_fan"] {
+        for kind in ["tube","brain","bubble","fire","horn"] { if name!="coral_block" { g.needs_of[d.kind("${kind}_$name")?]=NEEDS_TOP } }
+    }
+    for name in ["tall_grass","large_fern","sunflower","lilac","rose_bush","peony"] { g.tall[d.kind(name)?]=true }
+}

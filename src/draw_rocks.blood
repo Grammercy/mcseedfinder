@@ -1,0 +1,324 @@
+namespace earthfinder;
+
+// Ore patches, ice spikes and icebergs.
+pub fn Painter.ore(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let size=f.n[0].to_u64()
+    let turn=l.dice.real()*3.1415927f32
+    let spread=size.to_f32()/8.0
+    let reach=((size.to_f32()/16.0*2.0+1.0)/2.0).ceil().to_i64()
+    let sx=turn.to_f64().sin()*spread.to_f64()
+    let sz=turn.to_f64().cos()*spread.to_f64()
+    let x0=s.x.to_f64()+sx
+    let x1=s.x.to_f64()-sx
+    let z0=s.z.to_f64()+sz
+    let z1=s.z.to_f64()-sz
+    let y0=(s.y+l.dice.below(3).to_i64()-2).to_f64()
+    let y1=(s.y+l.dice.below(3).to_i64()-2).to_f64()
+    let wide=spread.ceil().to_i64()+reach
+    let west=s.x-wide
+    let north=s.z-wide
+    let n=(2*wide).to_u64()
+    // Only ore that can reach the surface shows. Bounds from blocks of
+    // columns settle most cases; else look at every column.
+    let low=400i64
+    let any=false
+    let rough=l.w.inside(west,north) && l.w.inside(west+2*wide-1,north+2*wide-1)
+    let range=if rough { l.floor_range(west,north,2*wide) } else { [0i64,0] }
+    if rough && range[1]<s.y-2-reach { return false }
+    if rough && s.y+2+2*reach+1<range[0]-HIDDEN { low=range[0]; any=true } else {
+        for dz in 0u64..n { for dx in 0u64..n {
+            let y=l.top(2,west+dx.to_i64(),north+dz.to_i64())
+            if y<low { low=y }
+            if y>=s.y-2-reach { any=true }
+        } }
+    }
+    if !any { return false }
+    if s.y+2+2*reach+1<low-HIDDEN {
+        // Hidden, but later ores in the same run still need the game's draws.
+        for _ in 0u64..size { let _=l.dice.double() }
+        return false
+    }
+    let data: Vec<[f64;4]> = []
+    let most=0.0f64
+    for i in 0u64..size {
+        let step=i.to_f32()/size.to_f32()
+        let t=step.to_f64()
+        let ss=l.dice.double()*size.to_f64()/16.0
+        let r=((sin_step(p.sines,3.1415927f32*step)+1.0).to_f64()*ss+1.0)/2.0
+        data.push([x0+t*(x1-x0),y0+t*(y1-y0),z0+t*(z1-z0),r])
+        most=std.num.max(most,r)
+    }
+    let step=((x1-x0)*(x1-x0)+(y1-y0)*(y1-y0)+(z1-z0)*(z1-z0)).sqrt()/size.to_f64()
+    for i in 0u64..size-1 {
+        if data[i][3]<=0.0 { continue }
+        let radius=data[i][3]
+        for j in i+1..size {
+            let other=data[j][3]
+            if other<=0.0 { continue }
+            let dist=(j-i).to_f64()*step
+            let dr=radius-other
+            if dr*dr>dist*dist {
+                if !(dr>0.0) {
+                    data[i][3]= -1.0
+                    break
+                }
+                data[j][3]= -1.0
+            }
+            if dist>most { break }
+        }
+    }
+    let least=Vec.filled(n*n,1000i64)
+    let top=Vec.filled(n*n,-1000i64)
+    for d in data {
+        let r=d[3]
+        if r<0.0 { continue }
+        let xa=std.num.max((d[0]-r).floor().to_i64(),west)
+        let za=std.num.max((d[2]-r).floor().to_i64(),north)
+        let xb=std.num.clamp((d[0]+r).floor().to_i64(),xa,west+n.to_i64()-1)
+        let zb=std.num.clamp((d[2]+r).floor().to_i64(),za,north+n.to_i64()-1)
+        for x in xa..xb+1 {
+            let dx=x.to_f64()+0.5-d[0]
+            let rest=r*r-dx*dx
+            if rest<=0.0 { continue }
+            for z in za..zb+1 {
+                let dz=z.to_f64()+0.5-d[2]
+                let left=rest-dz*dz
+                if left<=0.0 { continue }
+                let half=left.sqrt()
+                let ya=std.num.max((d[1]-0.5-half).floor().to_i64()+1,-64i64)
+                let yb=std.num.min((d[1]-0.5+half).ceil().to_i64()-1,319i64)
+                if ya>yb { continue }
+                let at=((x-west)*n.to_i64()+z-north).to_u64()
+                least[at]=std.num.min(least[at],ya)
+                top[at]=std.num.max(top[at],yb)
+            }
+        }
+    }
+    let placed=false
+    for gx in 0u64..n { for gz in 0u64..n {
+        let at=gx*n+gz
+        let x=west+gx.to_i64()
+        let z=north+gz.to_i64()
+        for y in least[at]..top[at]+1 {
+            let state=l.at(x,y,z)
+            for o in f.ores {
+                if y<o.low || y>o.high || !p.in_set(state,o.set) { continue }
+                let free=f.r[0]<=0.0 || (f.r[0]<1.0 && l.dice.real()>=f.r[0])
+                if !free {
+                    free=true
+                    for i in 0u64..6 { if p.airy(l,x+ALL_X[i],y+ALL_Y[i],z+ALL_Z[i]) { free=false } }
+                }
+                if free {
+                    p.put(mut l,x,y,z,o.state)
+                    placed=true
+                }
+                break
+            }
+        }
+    } }
+    placed
+}
+priv const HIDDEN: i64 = 24;
+pub fn Painter.blue(p: Painter,mut l: Land,s: Voxel) -> bool {
+    if s.y>SEA-1 { return false }
+    let water=p.data.kind_of[p.water.to_u64()]
+    if p.data.kind_of[l.at(s.x,s.y,s.z).to_u64()]!=water && p.data.kind_of[l.at(s.x,s.y-1,s.z).to_u64()]!=water { return false }
+    let found=false
+    for i in 1u64..6 { if l.at(s.x+ALL_X[i],s.y+ALL_Y[i],s.z+ALL_Z[i])==p.packed_ice { found=true } }
+    if !found { return false }
+    p.put(mut l,s.x,s.y,s.z,p.garden.blue_ice)
+    for _ in 0u64..200 {
+        let dy=l.dice.below(5).to_i64()
+        dy-=l.dice.below(6).to_i64()
+        let r=3i64
+        if dy<2 { r+=dy/2 }
+        if r<1 { continue }
+        let n=r.to_u64()
+        let a=l.dice.below(n).to_i64()
+        let b=l.dice.below(n).to_i64()
+        let c=l.dice.below(n).to_i64()
+        let d=l.dice.below(n).to_i64()
+        let at=Voxel { x:s.x+a-b,y:s.y+dy,z:s.z+c-d }
+        let state=l.at(at.x,at.y,at.z)
+        if !(p.data.flags[state.to_u64()]&IS_AIR!=0 || p.data.kind_of[state.to_u64()]==water || state==p.packed_ice || state==p.garden.ice) { continue }
+        for i in 0u64..6 {
+            if l.at(at.x+ALL_X[i],at.y+ALL_Y[i],at.z+ALL_Z[i])==p.garden.blue_ice {
+                p.put(mut l,at.x,at.y,at.z,p.garden.blue_ice)
+                break
+            }
+        }
+    }
+    true
+}
+pub fn Painter.spike(p: Painter,mut l: Land,f: Plant,s0: Voxel) -> bool {
+    let s=s0
+    while p.airy(l,s.x,s.y,s.z) && s.y> -62 { s.y-=1 }
+    if !p.test(l,f.checks[0],s) { return false }
+    s.y+=l.dice.below(4).to_i64()
+    let tall=l.dice.below(4).to_i64()+7
+    let wide=tall/4+l.dice.below(2).to_i64()
+    if wide>1 && l.dice.below(60)==0 { s.y+=10+l.dice.below(30).to_i64() }
+    for dy in 0i64..tall {
+        let scale=(1.0f32-dy.to_f32()/tall.to_f32())*wide.to_f32()
+        let r=scale.ceil().to_i64()
+        for dx in -r..r+1 {
+            let fx=dx.abs().to_f32()-0.25
+            for dz in -r..r+1 {
+                let fz=dz.abs().to_f32()-0.25
+                if !(dx==0 && dz==0) && fx*fx+fz*fz>scale*scale { continue }
+                if (dx== -r || dx==r || dz== -r || dz==r) && l.dice.real()>0.75 { continue }
+                let a=Voxel { x:s.x+dx,y:s.y+dy,z:s.z+dz }
+                if p.airy(l,a.x,a.y,a.z) || p.test(l,f.checks[1],a) { p.put(mut l,a.x,a.y,a.z,f.state) }
+                if dy==0 || r<=1 { continue }
+                let b=Voxel { x:s.x+dx,y:s.y-dy,z:s.z+dz }
+                if p.airy(l,b.x,b.y,b.z) || p.test(l,f.checks[1],b) { p.put(mut l,b.x,b.y,b.z,f.state) }
+            }
+        }
+    }
+    let r=std.num.clamp(wide-1,0i64,1i64)
+    for dx in -r..r+1 { for dz in -r..r+1 {
+        let at=Voxel { x:s.x+dx,y:s.y-1,z:s.z+dz }
+        let run=50i64
+        if dx.abs()==1 && dz.abs()==1 { run=l.dice.below(5).to_i64() }
+        while at.y>50 {
+            if !p.airy(l,at.x,at.y,at.z) && !p.test(l,f.checks[1],at) && l.at(at.x,at.y,at.z)!=f.state { break }
+            p.put(mut l,at.x,at.y,at.z,f.state)
+            at.y-=1
+            run-=1
+            if run<=0 {
+                at.y-=l.dice.below(5).to_i64()+1
+                run=l.dice.below(5).to_i64()
+            }
+        }
+    } }
+    true
+}
+
+// Icebergs: a round cone or a turned oval, smoothed, often with a bite out.
+priv struct Drift { o: Voxel,state: u16,oval: bool,c: i64,turn: f64,snowy: bool }
+priv fn oval_gap(x: f64,z: f64,a: i64,c: i64,turn: f64) -> f64 {
+    let u=(x*turn.cos()-z*turn.sin())/a.to_f64()
+    let v=(x*turn.sin()+z*turn.cos())/c.to_f64()
+    u*u+v*v-1.0
+}
+priv fn round_reach(mut d: Dice,y: i64,tall: i64,wide: i64) -> i64 {
+    let k=3.5f32-d.real()
+    let scale=(1.0f32-(y*y).to_f32()/(tall.to_f32()*k))*wide.to_f32()
+    if tall>15+d.below(5).to_i64() {
+        let t=if y<3+d.below(6).to_i64() { y/2 } else { y }
+        scale=(1.0f32-t.to_f32()/(tall.to_f32()*k*0.4))*wide.to_f32()
+    }
+    (scale/2.0).ceil().to_i64()
+}
+priv fn steep_reach(mut d: Dice,y: i64,tall: i64,wide: i64) -> i64 {
+    let k=1.0f32+d.real()/2.0
+    ((1.0f32-y.to_f32()/(tall.to_f32()*k))*wide.to_f32()/2.0).ceil().to_i64()
+}
+priv fn Painter.icy(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool { p.in_set(l.at(x,y,z),p.garden.iceberg) }
+priv fn Painter.drift_block(p: Painter,mut l: Land,d: Drift,tall: i64,x: i64,y: i64,z: i64,r: i64,a: i64) {
+    let gap=0.0f64
+    if d.oval {
+        let c=if y>0 && tall-y<=3 { d.c-(4-(tall-y)) } else { d.c }
+        gap=oval_gap(x.to_f64(),z.to_f64(),a,c,d.turn)
+    } else {
+        let off=10.0f32*std.num.clamp(l.dice.real(),0.2f32,0.8f32)/r.to_f32()
+        gap=off.to_f64()+(x*x).to_f64()+(z*z).to_f64()-(r*r).to_f64()
+    }
+    if !(gap<0.0) { return }
+    let edge=if d.oval { -0.5f64 } else { (-6-l.dice.below(3).to_i64()).to_f64() }
+    if gap>edge && l.dice.double()>0.9 { return }
+    let at=Voxel { x:d.o.x+x,y:d.o.y+y,z:d.o.z+z }
+    let old=l.at(at.x,at.y,at.z)
+    let wet=p.data.kind_of[old.to_u64()]==p.data.kind_of[p.water.to_u64()]
+    if !(p.data.flags[old.to_u64()]&IS_AIR!=0 || old==p.snow_block || old==p.garden.ice || wet) { return }
+    let good=!d.oval || l.dice.double()>0.05
+    let left=tall-y
+    let white=d.snowy && !wet && left.to_f64()<=l.dice.below(std.num.max(1i64,tall/(if d.oval { 3i64 } else { 2i64 })).to_u64()).to_f64()+tall.to_f64()*0.6 && good
+    p.put(mut l,at.x,at.y,at.z,if white { p.snow_block } else { d.state })
+}
+pub fn Painter.drift(p: Painter,mut l: Land,state: u16,s: Voxel) -> bool {
+    let snowy=l.dice.double()>0.7
+    let turn=l.dice.double()*2.0*3.141592653589793
+    let oval_a=11-l.dice.below(5).to_i64()
+    let c=3+l.dice.below(3).to_i64()
+    let oval=l.dice.double()>0.7
+    let tall=if oval { l.dice.below(6).to_i64()+6 } else { l.dice.below(15).to_i64()+3 }
+    if !oval && l.dice.double()>0.9 { tall+=l.dice.below(19).to_i64()+7 }
+    let deep=std.num.min(tall+l.dice.below(11).to_i64(),18i64)
+    let wide=tall+l.dice.below(7).to_i64()
+    wide=std.num.min(wide-l.dice.below(5).to_i64(),11i64)
+    let a=if oval { oval_a } else { 11 }
+    let d=Drift { o:Voxel { x:s.x,y:SEA,z:s.z },state,oval,c,turn,snowy }
+    for x in -a..a { for z in -a..a { for y in 0i64..tall {
+        let r=if oval { ((1.0f32-(y*y).to_f32()/tall.to_f32())*wide.to_f32()/2.0).ceil().to_i64() } else { round_reach(mut l.dice,y,tall,wide) }
+        if oval || x<r { p.drift_block(mut l,d,tall,x,y,z,r,a) }
+    } } }
+    p.soften(mut l,d.o,wide,tall,if oval { oval_a } else { wide/2 })
+    for x in -a..a { for z in -a..a { for i in 1i64..deep {
+        let y= -i
+        let b=if oval { (a.to_f32()*(1.0f32-(y*y).to_f32()/(deep.to_f32()*8.0))).ceil().to_i64() } else { a }
+        let r=steep_reach(mut l.dice,i,deep,wide)
+        if x<r { p.drift_block(mut l,d,deep,x,y,z,r,b) }
+    } } }
+    let cut=if oval { l.dice.double()>0.1 } else { l.dice.double()>0.7 }
+    if cut { p.bite(mut l,d,wide,tall,oval_a) }
+    true
+}
+priv fn Painter.soften(p: Painter,mut l: Land,o: Voxel,_wide: i64,tall: i64,a: i64) {
+    for dx in -a..a+1 { for dz in -a..a+1 { for dy in 0i64..tall+1 {
+        let x=o.x+dx
+        let y=o.y+dy
+        let z=o.z+dz
+        let icy=p.icy(l,x,y,z)
+        if !icy && l.at(x,y,z)!=p.garden.snow { continue }
+        if p.airy(l,x,y-1,z) {
+            p.put(mut l,x,y,z,p.garden.air)
+            p.put(mut l,x,y+1,z,p.garden.air)
+        } else if icy {
+            let open=0u64
+            for i in 0u64..4 { if !p.icy(l,x+SIDE_X[i],y,z+SIDE_Z[i]) { open+=1 } }
+            if open>=3 { p.put(mut l,x,y,z,p.garden.air) }
+        }
+    } } }
+}
+priv fn Painter.bite(p: Painter,mut l: Land,d: Drift,wide: i64,tall: i64,oval_a: i64) {
+    let sx=if l.dice.flip() { -1i64 } else { 1i64 }
+    let sz=if l.dice.flip() { -1i64 } else { 1i64 }
+    let near=std.num.max(wide/2-2,1i64).to_u64()
+    let far=std.num.max(wide-wide/2-1,1i64).to_u64()
+    let ox=l.dice.below(near).to_i64()
+    if l.dice.flip() { ox=wide/2+1-l.dice.below(far).to_i64() }
+    let oz=l.dice.below(near).to_i64()
+    if l.dice.flip() { oz=wide/2+1-l.dice.below(far).to_i64() }
+    if d.oval {
+        ox=l.dice.below(std.num.max(oval_a-5,1i64).to_u64()).to_i64()
+        oz=ox
+    }
+    let mid=Voxel { x:sx*ox,y:0,z:sz*oz }
+    let turn=if d.oval { d.turn+1.5707963267948966 } else { l.dice.double()*2.0*3.141592653589793 }
+    for y in 0i64..tall-3 {
+        let r=round_reach(mut l.dice,y,tall,wide)
+        p.bite_layer(mut l,d,r,y,false,turn,mid,oval_a)
+    }
+    let y= -1i64
+    while y> -tall+l.dice.below(5).to_i64() {
+        let r=steep_reach(mut l.dice,-y,tall,wide)
+        p.bite_layer(mut l,d,r,y,true,turn,mid,oval_a)
+        y-=1
+    }
+}
+priv fn Painter.bite_layer(p: Painter,mut l: Land,d: Drift,r: i64,dy: i64,under: bool,turn: f64,mid: Voxel,oval_a: i64) {
+    let a=r+1+oval_a/3
+    let c=std.num.min(r-3,3i64)+d.c/2-1
+    for dx in -a..a { for dz in -a..a {
+        if !(oval_gap((dx-mid.x).to_f64(),(dz-mid.z).to_f64(),a,c,turn)<0.0) { continue }
+        let x=d.o.x+dx
+        let y=d.o.y+dy
+        let z=d.o.z+dz
+        if !p.icy(l,x,y,z) { continue }
+        if under { p.put(mut l,x,y,z,p.water) } else {
+            p.put(mut l,x,y,z,p.garden.air)
+            if l.at(x,y+1,z)==p.garden.snow { p.put(mut l,x,y+1,z,p.garden.air) }
+        }
+    } }
+}

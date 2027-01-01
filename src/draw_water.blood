@@ -1,0 +1,276 @@
+namespace earthfinder;
+
+// Ground water. Every 16 x 12 x 16 cell has a centre with its own water
+// level. Blocks between two centres with different levels may turn to stone.
+@derive(Copy)
+pub struct Pool { pub level: i64,pub lava: bool }
+pub struct Ground {
+    pub barrier: u64
+    pub flood: u64
+    pub spread: u64
+    pub lava: u64
+    pub exclude: u64
+    pub surface: u64
+}
+pub struct Springs {
+    pub wide: u64
+    pub tall: u64
+    pub known: Vec<u8>
+    pub px: Vec<i32>
+    pub py: Vec<i32>
+    pub pz: Vec<i32>
+    pub level: Vec<i32>
+    pub lava: Vec<u8>
+    pub random: Stream
+    // Per group of twelve centres: 0 not looked at, 1 all share one pool,
+    // 2 they differ. A shared pool decides every block of the group.
+    pub same: Vec<u8>
+    pub same_level: Vec<i32>
+    pub same_lava: Vec<u8>
+    // The last group that did not share one pool: its twelve centres in
+    // search order, with their pools.
+    pub last: u64
+    pub cx: [i64;12]
+    pub cy: [i64;12]
+    pub cz: [i64;12]
+    pub cl: [i64;12]
+    pub cv: [bool;12]
+}
+pub const SPRING_HIGH: u64 = 36;
+pub const SEA: i64 = 63;
+pub const DRY: i64 = -4064*16;
+pub const FILL_AIR: u8 = 0;
+pub const FILL_WATER: u8 = 1;
+pub const FILL_LAVA: u8 = 2;
+pub const FILL_SOLID: u8 = 3;
+
+priv fn open_pool(y: i64) -> Pool { if y< -54 { Pool { level:-54,lava:true } } else { Pool { level:SEA,lava:false } } }
+priv fn Pool.at(p: Pool,y: i64) -> u8 { if y<p.level { if p.lava { FILL_LAVA } else { FILL_WATER } } else { FILL_AIR } }
+pub fn floor_div(a: i64,b: i64) -> i64 {
+    let q=a/b
+    if a%b<0 { q-1 } else { q }
+}
+pub fn new_springs(wide: u64,tall: u64,root: Stream) -> Springs {
+    let n=(wide/4+2)*(tall/4+2)*SPRING_HIGH
+    let named=root.named(label_key("minecraft:aquifer"))
+    Springs { wide:wide/4+2,tall:tall/4+2,known:Vec.filled(n,0u8),px:Vec.filled(n,0i32),py:Vec.filled(n,0i32),pz:Vec.filled(n,0i32),
+        level:Vec.filled(n,0i32),lava:Vec.filled(n,0u8),random:named.fork(),same:Vec.filled(n,0u8),same_level:Vec.filled(n,0i32),same_lava:Vec.filled(n,0u8),
+        last:std.u64.MAX,cx:[0;12],cy:[0;12],cz:[0;12],cl:[0;12],cv:[false;12] }
+}
+pub fn Painter.surface_level(p: Painter,mut w: Wall,x: i64,z: i64) -> i64 {
+    p.graph.eval(p.book,mut w.field,p.ground.surface,(x>>2)<<2,0,(z>>2)<<2).floor().to_i64()
+}
+// Above this height a chunk holds only open water and air.
+pub fn Painter.open_above(p: Painter,mut w: Wall,cx: i64,cz: i64) -> i64 {
+    let most=-1000i64
+    let gx=(cx*16-5)>>4
+    let gz=(cz*16-5)>>4
+    // The game looks at every fourth block from the first to the last centre.
+    let x=gx*16
+    while x<=(gx+2)*16+9 {
+        let z=gz*16
+        while z<=(gz+2)*16+9 {
+            most=std.num.max(most,p.surface_level(mut w,x,z))
+            z+=4
+        }
+        x+=4
+    }
+    let grid=floor_div(most+8+12,12)+1
+    grid*12+11-1
+}
+priv fn similar(a: i64,b: i64) -> f64 { 1.0-(b-a).to_f64()/25.0 }
+
+@overflow(wrap)
+pub fn Painter.fill(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,density: f64,open: i64) -> u8 {
+    if density>0.0 { return FILL_SOLID }
+    let wide=open_pool(y)
+    if y>open || wide.at(y)==FILL_LAVA { return wide.at(y) }
+    let ax=(x-5)>>4
+    let ay=floor_div(y+1,12)
+    let az=(z-5)>>4
+    // With one pool for all twelve centres, pressure is zero between any two
+    // of them and the nearest one decides.
+    let g=((ay+7).cast_unsigned()*w.springs.tall+(az-(w.field.north>>4)+1).cast_unsigned())*w.springs.wide+(ax-(w.field.west>>4)+1).cast_unsigned()
+    if w.springs.same[g]==0 {
+        let _=w.spring(ax,ay,az)
+        p.group(mut w,ax,ay,az,g)
+    }
+    if w.springs.same[g]==1 { return Pool { level:w.springs.same_level[g].to_i64(),lava:w.springs.same_lava[g]==1 }.at(y) }
+    p.mixed(mut w,x,y,z,density,ax,ay,az,g)
+}
+// Blocks of a group whose centres differ: the game's search for the three
+// nearest centres and the barriers between them.
+@overflow(wrap)
+priv fn Painter.mixed(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,density: f64,ax: i64,ay: i64,az: i64,g: u64) -> u8 {
+    if w.springs.last!=g { p.remember(mut w,ax,ay,az,g) }
+    let d1=0x7fffffffi64
+    let d2=0x7fffffffi64
+    let d3=0x7fffffffi64
+    let i1=0u64
+    let i2=0u64
+    let i3=0u64
+    for i in 0u64..12 {
+        let ex=w.springs.cx[i]-x
+        let ey=w.springs.cy[i]-y
+        let ez=w.springs.cz[i]-z
+        let far=ex*ex+ey*ey+ez*ez
+        if d1>=far {
+            i3=i2
+            i2=i1
+            i1=i
+            d3=d2
+            d2=d1
+            d1=far
+        } else if d2>=far {
+            i3=i2
+            i2=i
+            d3=d2
+            d2=far
+        } else if d3>=far {
+            i3=i
+            d3=far
+        }
+    }
+    let one=Pool { level:w.springs.cl[i1],lava:w.springs.cv[i1] }
+    let near=similar(d1,d2)
+    let here=one.at(y)
+    if near<=0.0 { return here }
+    if here==FILL_WATER && open_pool(y-1).at(y-1)==FILL_LAVA { return here }
+    let two=Pool { level:w.springs.cl[i2],lava:w.springs.cv[i2] }
+    let noise=std.f64.NAN
+    if density+near*p.pressure(mut w,x,y,z,mut noise,one,two)>0.0 { return FILL_SOLID }
+    let three=Pool { level:w.springs.cl[i3],lava:w.springs.cv[i3] }
+    let s13=similar(d1,d3)
+    if s13>0.0 && density+near*s13*p.pressure(mut w,x,y,z,mut noise,one,three)>0.0 { return FILL_SOLID }
+    let s23=similar(d2,d3)
+    if s23>0.0 && density+near*s23*p.pressure(mut w,x,y,z,mut noise,two,three)>0.0 { return FILL_SOLID }
+    here
+}
+priv fn Painter.remember(p: Painter,mut w: Wall,ax: i64,ay: i64,az: i64,g: u64) {
+    let j=0u64
+    for dx in 0i64..2 {
+        for dy in -1i64..2 {
+            for dz in 0i64..2 {
+                let i=w.spring(ax+dx,ay+dy,az+dz)
+                let v=p.pool(mut w,i)
+                w.springs.cx[j]=w.springs.px[i].to_i64()
+                w.springs.cy[j]=w.springs.py[i].to_i64()
+                w.springs.cz[j]=w.springs.pz[i].to_i64()
+                w.springs.cl[j]=v.level
+                w.springs.cv[j]=v.lava
+                j+=1
+            }
+        }
+    }
+    w.springs.last=g
+}
+priv fn Painter.group(p: Painter,mut w: Wall,ax: i64,ay: i64,az: i64,g: u64) {
+    let first=p.pool(mut w,g)
+    let same=true
+    for dx in 0i64..2 {
+        for dy in -1i64..2 {
+            for dz in 0i64..2 {
+                let i=w.spring(ax+dx,ay+dy,az+dz)
+                let v=p.pool(mut w,i)
+                if v.level!=first.level || v.lava!=first.lava { same=false }
+            }
+        }
+    }
+    w.springs.same[g]=if same { 1u8 } else { 2u8 }
+    w.springs.same_level[g]=first.level.to_i32()
+    w.springs.same_lava[g]=if first.lava { 1u8 } else { 0u8 }
+}
+@overflow(wrap)
+priv fn Wall.spring(mut w: Wall,gx: i64,gy: i64,gz: i64) -> u64 {
+    let ix=(gx-(w.field.west>>4)+1).cast_unsigned()
+    let iz=(gz-(w.field.north>>4)+1).cast_unsigned()
+    let i=((gy+7).cast_unsigned()*w.springs.tall+iz)*w.springs.wide+ix
+    if w.springs.known[i]==0 {
+        let s=w.springs.random.at(gx,gy,gz)
+        w.springs.px[i]=(gx*16+s.below(10).to_i64()).to_i32()
+        w.springs.py[i]=(gy*12+s.below(9).to_i64()).to_i32()
+        w.springs.pz[i]=(gz*16+s.below(10).to_i64()).to_i32()
+        w.springs.known[i]=1
+    }
+    i
+}
+priv fn Painter.pool(p: Painter,mut w: Wall,i: u64) -> Pool {
+    if w.springs.known[i]!=2 {
+        let v=p.find_pool(mut w,w.springs.px[i].to_i64(),w.springs.py[i].to_i64(),w.springs.pz[i].to_i64())
+        w.springs.level[i]=v.level.to_i32()
+        w.springs.lava[i]=if v.lava { 1u8 } else { 0u8 }
+        w.springs.known[i]=2
+    }
+    Pool { level:w.springs.level[i].to_i64(),lava:w.springs.lava[i]==1 }
+}
+priv fn Painter.pressure(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,mut noise: f64,a: Pool,b: Pool) -> f64 {
+    let u=a.at(y)
+    let v=b.at(y)
+    if (u==FILL_LAVA && v==FILL_WATER) || (u==FILL_WATER && v==FILL_LAVA) { return 2.0 }
+    let gap=(a.level-b.level).abs()
+    if gap==0 { return 0.0 }
+    let over=y.to_f64()+0.5-0.5*(a.level+b.level).to_f64()
+    let inside=gap.to_f64()/2.0-over.abs()
+    let slope=if over>0.0 {
+        if inside>0.0 { inside/1.5 } else { inside/2.5 }
+    } else {
+        let c=3.0+inside
+        if c>0.0 { c/3.0 } else { c/10.0 }
+    }
+    let extra=0.0
+    if slope>= -2.0 && slope<=2.0 {
+        if noise!=noise { noise=p.graph.eval(p.book,mut w.field,p.ground.barrier,x,y,z).to_f64() }
+        extra=noise
+    }
+    2.0*(extra+slope)
+}
+priv const AROUND: [(i64,i64);13] = [(0,0),(-2,-1),(-1,-1),(0,-1),(1,-1),(-3,0),(-2,0),(-1,0),(1,0),(-2,1),(-1,1),(0,1),(1,1)];
+priv fn lerp64(t: f64,a: f64,b: f64) -> f64 { a+t*(b-a) }
+
+priv fn Painter.find_pool(p: Painter,mut w: Wall,x: i64,y: i64,z: i64) -> Pool {
+    let wide=open_pool(y)
+    let lowest=1000000i64
+    let drowned=false
+    for i in 0u64..13 {
+        let level=p.surface_level(mut w,x+AROUND[i].0*16,z+AROUND[i].1*16)
+        let top=level+8
+        if i==0 && y-12>top { return wide }
+        let pokes=y+12>top
+        if pokes || i==0 {
+            let there=open_pool(top)
+            if there.at(top)!=FILL_AIR {
+                if i==0 { drowned=true }
+                if pokes { return there }
+            }
+        }
+        lowest=std.num.min(lowest,level)
+    }
+    let some= -1.0
+    let full= -1.0
+    if !(p.graph.eval(p.book,mut w.field,p.ground.exclude,x,y,z)>0.0) {
+        let under=(lowest+8-y).to_f64()
+        let factor=0.0
+        if drowned {
+            let t=under/64.0
+            factor=if t<0.0 { 1.0 } else if t>1.0 { 0.0 } else { lerp64(t,1.0,0.0) }
+        }
+        let v=std.num.clamp(p.graph.eval(p.book,mut w.field,p.ground.flood,x,y,z).to_f64(),-1.0,1.0)
+        let t=(factor-1.0)/(0.0-1.0)
+        some=v-lerp64(t,-0.8,0.4)
+        full=v-lerp64(t,-0.3,0.8)
+    }
+    let level=DRY
+    if full>0.0 {
+        level=wide.level
+    } else if some>0.0 {
+        let cy=floor_div(y,40)
+        let v=p.graph.eval(p.book,mut w.field,p.ground.spread,floor_div(x,16),cy,floor_div(z,16))*10.0
+        level=std.num.min(lowest,cy*40+20+(v.to_f64()/3.0).floor().to_i64()*3)
+    }
+    let lava=wide.lava
+    if level<= -10 && level!=DRY && !wide.lava {
+        let v=p.graph.eval(p.book,mut w.field,p.ground.lava,floor_div(x,64),floor_div(y,40),floor_div(z,64))
+        if v.to_f64().abs()>0.3 { lava=true }
+    }
+    Pool { level,lava }
+}

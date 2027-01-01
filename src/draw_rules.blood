@@ -1,0 +1,368 @@
+namespace earthfinder;
+
+// Surface materials come from a tree of rules in the game's data files.
+pub enum RuleOp { Sequence, When, Block, Bands, Skip }
+pub struct DrawRule { pub op: RuleOp,pub check: u64,pub inner: u64,pub state: u16,pub more: Vec<u64> }
+pub enum TestOp { Biome, Noise, Depth, Water, Height, Not, Steep, Hole, Near, Fade }
+pub struct DrawTest {
+    pub op: TestOp
+    pub mask: u64
+    pub noise: u64
+    pub low: f64
+    pub high: f64
+    pub solid: bool
+    pub ceiling: bool
+    pub add: bool
+    pub offset: i64
+    pub times: i64
+    pub range: i64
+    pub inner: u64
+    pub key: Stream
+}
+pub struct RuleBook {
+    pub rules: Vec<DrawRule>
+    pub tests: Vec<DrawTest>
+    pub names: std.Map<str,u64>
+    pub root: u64
+    // The tree for each biome, with its biome tests already decided.
+    pub by_biome: Vec<u64>
+    // The same for blocks deeper than every floor depth test reaches, and for
+    // those at or above `high`, where every vertical gradient is false.
+    pub deep: Vec<u64>
+    pub deep_high: Vec<u64>
+    pub high: i64
+    // Floor depth tests those trees take as false, biome k at floors[floor_at[k]..floor_at[k+1]].
+    pub floors: Vec<u64>
+    pub floor_at: Vec<u64>
+}
+// What a tree may take as known: the biome, a block below every floor depth
+// test, and a least height.
+priv struct Case { k: u64,deep: bool,high: i64 }
+priv fn rule_part(v: std.json.Value,key: str) -> view std.json.Value from { v } fails { Problem } {
+    let .Some(c)=v.get_view(key) else { fail Problem { message:"Surface rule without $key: ${v.encode()}" } }
+    c
+}
+priv fn flag_of(v: std.json.Value,key: str) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false }
+}
+priv fn anchor_of(v: std.json.Value) -> i64 fails { Problem } {
+    if v.get_view("absolute").is_some() { return get_int(v,"absolute")? }
+    if v.get_view("above_bottom").is_some() { return get_int(v,"above_bottom")?-64 }
+    if v.get_view("below_top").is_some() { return 319-get_int(v,"below_top")? }
+    fail Problem { message:"Unknown height ${v.encode()}" }
+}
+pub fn load_rules(d: DrawData,b: NoiseBook) -> RuleBook fails { Problem } {
+    let r=RuleBook { rules:[],tests:[],names:std.Map.new(),root:0,by_biome:[],deep:[],deep_high:[],high:0,floors:[],floor_at:[0] }
+    r.root=r.read(d,b,d.entry("worldgen/material_rule/overworld")?)?
+    r.rules.push(DrawRule { op:.Skip,check:0,inner:0,state:0,more:[] })
+    let skip=r.rules.len()-1
+    let high= -1000000i64
+    for t in r.tests { if t.op is .Fade { high=std.num.max(high,std.num.max(t.range,t.offset+1)) } }
+    r.high=high
+    for k in 0u64..d.biomes.len() {
+        let used: Vec<u64> = []
+        let at=r.settle(r.root,Case { k,deep:false,high: -1000000 },skip,mut used)
+        r.by_biome.push(at)
+        used.clear()
+        at=r.settle(r.root,Case { k,deep:true,high: -1000000 },skip,mut used)
+        r.deep.push(at)
+        at=r.settle(r.root,Case { k,deep:true,high },skip,mut used)
+        r.deep_high.push(at)
+        for one in used {
+            let fresh=true
+            for i in r.floor_at[k]..r.floors.len() { if r.floors[i]==one { fresh=false } }
+            if fresh { r.floors.push(one) }
+        }
+        r.floor_at.push(r.floors.len())
+    }
+    r
+}
+// 0 when a test fails in case `c` whatever the block, 1 when it holds, 2 when
+// it depends. Floor depth tests taken as false go to `used`.
+priv fn RuleBook.decide(r: RuleBook,at: u64,c: Case,mut used: Vec<u64>) -> u64 {
+    let t=r.tests[at].view_of()
+    match t.op {
+        .Biome => (t.mask>>c.k)&1,
+        .Not => {
+            let inner=r.decide(t.inner,c,mut used)
+            if inner==2 { 2u64 } else { 1-inner }
+        },
+        .Depth => if c.deep && !t.ceiling { used.push(at); 0u64 } else { 2u64 },
+        .Fade => if c.high>t.offset && c.high>=t.range { 0u64 } else { 2u64 },
+        _ => 2,
+    }
+}
+// Copy of the rule `at` for biome `k`. Tests have no side effects, so a test
+// known in advance can go.
+priv fn RuleBook.settle(mut r: RuleBook,at: u64,c: Case,skip: u64,mut used: Vec<u64>) -> u64 {
+    let op=r.rules[at].op
+    match op {
+        .Skip => skip,
+        .Block => at,
+        .Bands => at,
+        .When => {
+            let check=r.rules[at].check
+            let inner=r.rules[at].inner
+            let known=r.decide(check,c,mut used)
+            if known==0 { return skip }
+            let next=r.settle(inner,c,skip,mut used)
+            if known==1 || next==skip { return next }
+            r.rules.push(DrawRule { op:.When,check,inner:next,state:0,more:[] })
+            r.rules.len()-1
+        },
+        .Sequence => {
+            let kids=r.rules[at].more.clone()
+            let list: Vec<u64> = []
+            let closed=false
+            for one in kids {
+                if closed { break }
+                let next=r.settle(one,c,skip,mut used)
+                if next==skip { continue }
+                let parts: Vec<u64> = if r.rules[next].op is .Sequence { r.rules[next].more.clone() } else { [next] }
+                for part in parts {
+                    if closed { break }
+                    list.push(part)
+                    // A block or the clay bands always give a state.
+                    if r.rules[part].op is .Block | .Bands { closed=true }
+                }
+            }
+            if list.is_empty() { return skip }
+            if list.len()==1 { return list[0] }
+            r.rules.push(DrawRule { op:.Sequence,check:0,inner:0,state:0,more:move list })
+            r.rules.len()-1
+        },
+    }
+}
+priv fn RuleBook.read(mut r: RuleBook,d: DrawData,b: NoiseBook,v: std.json.Value) -> u64 fails { Problem } {
+    if v.as_str() is .Some(name) {
+        let short=bare(name)
+        if r.names.lookup(short) is .Some(at) { return at }
+        let at=r.read(d,b,d.entry("worldgen/material_rule/$short")?)?
+        r.names.insert(short,at)
+        return at
+    }
+    let rule=DrawRule { op:.Skip,check:0,inner:0,state:0,more:[] }
+    match bare(get_text(v,"type")?) {
+        "sequence" => {
+            rule.op=.Sequence
+            let list=rule_part(v,"sequence")?
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                rule.more.push(r.read(d,b,one)?)
+            }
+        },
+        "condition" => {
+            rule.op=.When
+            rule.check=r.read_test(d,b,rule_part(v,"if_true")?)?
+            rule.inner=r.read(d,b,rule_part(v,"then_run")?)?
+        },
+        "block" => {
+            rule.op=.Block
+            rule.state=d.json_state(rule_part(v,"result_state")?)?
+        },
+        "bandlands" => { rule.op=.Bands },
+        // Ore veins stay far below anything a map shows.
+        "ore_vein" => {},
+        kind => fail Problem { message:"Unknown surface rule $kind" },
+    }
+    r.rules.push(move rule)
+    r.rules.len()-1
+}
+priv fn RuleBook.read_test(mut r: RuleBook,d: DrawData,b: NoiseBook,v: std.json.Value) -> u64 fails { Problem } {
+    if v.as_str() is .Some(name) {
+        return r.read_test(d,b,d.entry("worldgen/material_condition/${bare(name)}")?)?
+    }
+    let t=DrawTest { op:.Hole,mask:0,noise:0,low:0.0,high:0.0,solid:false,ceiling:false,add:false,offset:0,times:0,range:0,inner:0,
+        key:Stream { lo:0,hi:0 } }
+    match bare(get_text(v,"type")?) {
+        "biome" => {
+            t.op=.Biome
+            t.mask=d.biome_set(rule_part(v,"biome_is")?)?
+        },
+        "noise_threshold" => {
+            t.op=.Noise
+            t.noise=b.id(get_text(v,"noise")?)?
+            t.low=get_float(v,"min_threshold")?
+            t.high=get_float(v,"max_threshold")?
+            t.solid=flag_of(v,"is_3d")
+        },
+        "stone_depth" => {
+            t.op=.Depth
+            t.add=flag_of(v,"add_surface_depth")
+            t.offset=get_int(v,"offset")?
+            t.range=get_int(v,"secondary_depth_range")?
+            t.ceiling=get_text(v,"surface_type")?=="ceiling"
+        },
+        "water" => {
+            t.op=.Water
+            t.add=flag_of(v,"add_stone_depth")
+            t.offset=get_int(v,"offset")?
+            t.times=get_int(v,"surface_depth_multiplier")?
+        },
+        "y_above" => {
+            t.op=.Height
+            t.add=flag_of(v,"add_stone_depth")
+            t.offset=anchor_of(rule_part(v,"anchor")?)?
+            t.times=get_int(v,"surface_depth_multiplier")?
+        },
+        "not" => {
+            t.op=.Not
+            t.inner=r.read_test(d,b,rule_part(v,"invert")?)?
+        },
+        "steep" => { t.op=.Steep },
+        "hole" => { t.op=.Hole },
+        "above_preliminary_surface" => { t.op=.Near },
+        "vertical_gradient" => {
+            t.op=.Fade
+            t.offset=anchor_of(rule_part(v,"true_at_and_below")?)?
+            t.range=anchor_of(rule_part(v,"false_at_and_above")?)?
+            t.key=label_key("minecraft:${bare(get_text(v,"random_name")?)}")
+        },
+        kind => fail Problem { message:"Unknown surface condition $kind" },
+    }
+    r.tests.push(move t)
+    r.tests.len()-1
+}
+// What a rule can ask about the block being placed.
+pub struct RuleSpot {
+    pub x: i64
+    pub y: i64
+    pub z: i64
+    pub depth: i64
+    pub steep: bool
+    pub above: i64
+    pub below: i64
+    pub water: i64
+    pub least: i64
+    pub band: i64
+    pub biome: u64
+    // Column noises, read at most once per column.
+    pub seen: Vec<u64>
+    pub value: Vec<f32>
+    pub column: u64
+    // Deepest floor depth test reach for `limit_biome` in column `limit_column`.
+    pub limit: i64
+    pub limit_biome: u64
+    pub limit_column: u64
+}
+pub const NO_WATER: i64 = -1000000;
+pub const NO_RULE: u16 = 0xffff;
+
+@overflow(wrap)
+priv fn RuleSpot.column_noise(mut s: RuleSpot,b: NoiseBook,n: Noises,k: u64) -> f32 {
+    if s.seen[k]!=s.column {
+        s.value[k]=b.sample(n,k,s.x.to_f64(),0.0,s.z.to_f64(),1.0,1.0)
+        s.seen[k]=s.column
+    }
+    s.value[k]
+}
+// The smallest tree that gives the same state as the full one at the spot.
+@overflow(wrap)
+pub fn Painter.rule_for(p: Painter,w: Wall,mut s: RuleSpot) -> u64 {
+    let r=p.rules.view_of()
+    let k=s.biome
+    if s.limit_column!=s.column || s.limit_biome!=k {
+        let most= -1000000i64
+        for i in r.floor_at[k]..r.floor_at[k+1] {
+            let t=r.tests[r.floors[i]].view_of()
+            let more=if t.range==0 { 0i64 } else {
+                let v=s.column_noise(p.book,w.field.noise,p.second_noise).to_f64()
+                (0.0+(v+1.0)/2.0*t.range.to_f64()).to_i64()
+            }
+            most=std.num.max(most,1+t.offset+(if t.add { s.depth } else { 0 })+more)
+        }
+        s.limit=most
+        s.limit_biome=k
+        s.limit_column=s.column
+    }
+    if s.above<=s.limit { return r.by_biome[k] }
+    if s.y>=r.high { r.deep_high[k] } else { r.deep[k] }
+}
+priv fn RuleBook.view_of(r: RuleBook) -> view RuleBook { r }
+@overflow(wrap)
+pub fn Painter.apply(p: Painter,mut w: Wall,mut s: RuleSpot,at: u64) -> u16 {
+    let r=p.rules.rules[at].view_of()
+    match r.op {
+        .Skip => NO_RULE,
+        .Block => r.state,
+        .Bands => {
+            let shift=s.column_noise(p.book,w.field.noise,p.band_noise)
+            let offset=((shift*4.0).to_f64()+0.5).floor().to_i64()
+            w.bands[((s.y+offset+192)%192).to_u64()]
+        },
+        .When => if p.holds(mut w,mut s,r.check) { p.apply(mut w,mut s,r.inner) } else { NO_RULE },
+        .Sequence => {
+            for one in r.more {
+                let state=p.apply(mut w,mut s,one)
+                if state!=NO_RULE { return state }
+            }
+            NO_RULE
+        },
+    }
+}
+priv fn DrawRule.view_of(r: DrawRule) -> view DrawRule { r }
+priv fn DrawTest.view_of(r: DrawTest) -> view DrawTest { r }
+
+@overflow(wrap)
+pub fn Painter.holds(p: Painter,mut w: Wall,mut s: RuleSpot,at: u64) -> bool {
+    let t=p.rules.tests[at].view_of()
+    match t.op {
+        .Biome => (t.mask>>s.biome)&1==1,
+        .Noise => {
+            let v=if t.solid {
+                p.book.sample(w.field.noise,t.noise,s.x.to_f64(),s.y.to_f64(),s.z.to_f64(),1.0,1.0).to_f64()
+            } else { s.column_noise(p.book,w.field.noise,t.noise).to_f64() }
+            v>=t.low && v<=t.high
+        },
+        .Depth => {
+            let more=if t.range==0 { 0i64 } else {
+                let v=s.column_noise(p.book,w.field.noise,p.second_noise).to_f64()
+                (0.0+(v+1.0)/2.0*t.range.to_f64()).to_i64()
+            }
+            (if t.ceiling { s.below } else { s.above })<=1+t.offset+(if t.add { s.depth } else { 0 })+more
+        },
+        .Water => s.water==NO_WATER || s.y+(if t.add { s.above } else { 0 })>=s.water+t.offset+s.depth*t.times,
+        .Height => s.y+(if t.add { s.above } else { 0 })>=t.offset+s.depth*t.times,
+        .Not => !p.holds(mut w,mut s,t.inner),
+        .Steep => s.steep,
+        .Hole => s.depth<=0,
+        .Near => s.y>=s.least,
+        .Fade => {
+            if s.y<=t.offset { return true }
+            if s.y>=t.range { return false }
+            let chance=1.0+(s.y-t.offset).to_f64()/(t.range-t.offset).to_f64()*(0.0-1.0)
+            let first=w.root.named(t.key)
+            let own=first.fork().at(s.x,s.y,s.z)
+            own.real().to_f64()<chance
+        },
+    }
+}
+// Colored clay layers of this world's badlands.
+pub fn Painter.clay(p: Painter,root: Stream) -> Vec<u16> {
+    let out=Vec.filled(192,p.clay_plain)
+    let s=root.named(label_key("minecraft:clay_bands"))
+    let i=0u64
+    while i<192 {
+        i+=s.below(5)+1
+        if i<192 { out[i]=p.clay_colors[0] }
+        i+=1
+    }
+    for k in 1u64..4 {
+        let base=if k==2 { 2u64 } else { 1u64 }
+        for _ in 0u64..(s.below(10)+6) {
+            let size=base+s.below(3)
+            let start=s.below(192)
+            for j in 0u64..size { if start+j<192 { out[start+j]=p.clay_colors[k] } }
+        }
+    }
+    let count=s.below(7)+9
+    let start=0u64
+    for _ in 0u64..count {
+        if start>=192 { break }
+        out[start]=p.clay_colors[4]
+        if start>1 && s.flip() { out[start-1]=p.clay_colors[5] }
+        if start+1<192 && s.flip() { out[start+1]=p.clay_colors[5] }
+        start+=s.below(16)+4
+    }
+    out
+}

@@ -1,0 +1,790 @@
+namespace earthfinder;
+
+// The game describes terrain density as a graph of small functions in its
+// data files. This reads that graph once and evaluates it point by point.
+// Values that do not depend on height are kept on a 4-block grid.
+@derive(Copy)
+pub enum DrawOp { Constant, Gradient, Noise, Shifted, ShiftA, ShiftB, Blended, Spline, Add, Sub, Mul, Div, Min, Max, Abs, Square, Cube, HalfNegative, QuarterNegative, Squeeze, Negate, Clamp, Lerp, Range, Select, Cache, TopSurface, Upscale, Nothing }
+pub struct DrawNode {
+    pub op: DrawOp
+    pub a: u64
+    pub b: u64
+    pub c: u64
+    pub x: f32
+    pub y: f32
+    pub p: f64
+    pub q: f64
+    pub low: i64
+    pub high: i64
+    pub flat: bool
+    // Place in the flat store, the last-point store or the lattice store.
+    pub slot: u64
+    pub more: Vec<u64>
+    pub limits: Vec<f32>
+    // Place in the table of thin tunnels, for the shape `fuse_noodle` knows.
+    pub fused: u64
+    // First grid row of a 3D noise (three rows in a row for blended noise).
+    pub grid: u64
+    // Column program, for nodes made of flat values, gradients, constants
+    // and plain arithmetic.
+    pub col: u64
+}
+// One step of a column program: push a kept flat value, a constant or a
+// gradient, or apply the node's operation to the top of the stack.
+pub struct ColStep { pub op: DrawOp,pub node: u64,pub leaf: u64 }
+pub struct ColProgram { pub steps: Vec<ColStep>,pub leaves: Vec<u64>,pub first: u64 }
+// Thin tunnels: if the first lattice value lies in [low, high) the value is
+// `inside`, else lattice 1 plus `scale` times the larger size of lattices 2
+// and 3. Evaluated from cached column values, in the game's order.
+pub struct Noodle { pub lat: [u64;4],pub low: f32,pub high: f32,pub inside: f32,pub scale: f32 }
+pub struct Bend { pub place: f32,pub slope: f32,pub value: f32,pub inner: u64 }
+pub struct DrawSpline { pub along: u64,pub bends: Vec<Bend> }
+pub struct Graph {
+    pub nodes: Vec<DrawNode>
+    pub splines: Vec<DrawSpline>
+    pub names: std.Map<str,u64>
+    pub flats: u64
+    pub points: u64
+    pub lattices: Vec<u64>
+    pub noodles: Vec<Noodle>
+    pub rows: Vec<GridRow>
+    pub row_oct: Vec<u64>
+    pub row_freq: Vec<f64>
+    pub row_smear: Vec<f64>
+    pub programs: Vec<ColProgram>
+    pub leaves: u64
+}
+pub const NO_SLOT: u64 = 0xffffffff;
+priv fn plain(op: DrawOp) -> DrawNode {
+    DrawNode { op,a:0,b:0,c:0,x:0.0,y:0.0,p:0.0,q:0.0,low:0,high:0,flat:true,slot:NO_SLOT,more:[],limits:[],fused:NO_SLOT,grid:NO_SLOT,col:NO_SLOT }
+}
+priv fn Graph.put(mut g: Graph,move n: DrawNode) -> u64 {
+    if !n.flat && g.plain_op(n.op) { g.compile_column(mut n) }
+    if n.flat {
+        if n.op is .Noise | .Shifted | .ShiftA | .ShiftB | .Spline | .Cache | .TopSurface | .Upscale {
+            n.slot=g.flats
+            g.flats+=1
+        }
+    } else if n.op is .Cache {
+        n.slot=g.points
+        g.points+=1
+    } else if n.op is .Upscale {
+        n.slot=g.lattices.len()
+        g.lattices.push(n.a)
+    }
+    g.nodes.push(move n)
+    g.nodes.len()-1
+}
+priv fn density_part(v: std.json.Value,key: str) -> view std.json.Value from { v } fails { Problem } {
+    let .Some(c)=v.get_view(key) else { fail Problem { message:"Density function without $key: ${v.encode()}" } }
+    c
+}
+pub fn Graph.read(mut g: Graph,d: DrawData,b: NoiseBook,v: std.json.Value) -> u64 fails { Problem } {
+    if v.as_f64() is .Some(x) {
+        let n=plain(.Constant)
+        n.x=x.to_f32()
+        return g.put(move n)
+    }
+    if v.as_str() is .Some(name) {
+        let short=bare(name)
+        if g.names.lookup(short) is .Some(at) { return at }
+        let at=g.read(d,b,d.entry("worldgen/density_function/$short")?)?
+        g.names.insert(short,at)
+        return at
+    }
+    let kind=bare(get_text(v,"type")?)
+    let two: Option<DrawOp> = match kind {
+        "add" => .Some(.Add), "sub" => .Some(.Sub), "mul" => .Some(.Mul), "div" => .Some(.Div),
+        "min" => .Some(.Min), "max" => .Some(.Max), _ => .None,
+    }
+    if two is .Some(op) {
+        let n=plain(op)
+        n.a=g.read(d,b,density_part(v,"left")?)?
+        n.b=g.read(d,b,density_part(v,"right")?)?
+        n.flat=g.nodes[n.a].flat && g.nodes[n.b].flat
+        return g.put(move n)
+    }
+    let one: Option<DrawOp> = match kind {
+        "abs" => .Some(.Abs), "square" => .Some(.Square), "cube" => .Some(.Cube), "half_negative" => .Some(.HalfNegative),
+        "quarter_negative" => .Some(.QuarterNegative), "squeeze" => .Some(.Squeeze), "negate" => .Some(.Negate),
+        "cache" => .Some(.Cache), "clamp" => .Some(.Clamp), _ => .None,
+    }
+    if one is .Some(op) {
+        let n=plain(op)
+        if kind=="clamp" {
+            n.x=get_float(v,"min")?.to_f32()
+            n.y=get_float(v,"max")?.to_f32()
+        }
+        n.a=g.read(d,b,density_part(v,"input")?)?
+        n.flat=g.nodes[n.a].flat
+        return g.put(move n)
+    }
+    match kind {
+        // There are no old chunks to blend with.
+        "blend_density" => { return g.read(d,b,density_part(v,"input")?)? },
+        "blend_alpha" => {
+            let n=plain(.Constant)
+            n.x=1.0
+            return g.put(move n)
+        },
+        "blend_offset" => { return g.put(plain(.Constant)) },
+        "beardifier" => {
+            let n=plain(.Nothing)
+            n.flat=false
+            return g.put(move n)
+        },
+        "gradient" => {
+            let n=plain(.Gradient)
+            n.low=get_int(v,"from_coordinate")?
+            n.high=get_int(v,"to_coordinate")?
+            n.x=get_float(v,"from_value")?.to_f32()
+            n.y=(get_float(v,"to_value")?.to_f32()-n.x)/(n.high-n.low).to_f32()
+            n.flat=false
+            return g.put(move n)
+        },
+        "noise" => {
+            let n=plain(.Noise)
+            n.a=b.id(get_text(v,"noise")?)?
+            n.p=get_float(v,"xz_scale")?
+            n.q=get_float(v,"y_scale")?
+            n.flat=n.q==0.0
+            if v.get_view("shift_x") is .Some(s) {
+                n.op=.Shifted
+                n.b=g.read(d,b,s)?
+                n.c=g.read(d,b,density_part(v,"shift_z")?)?
+            }
+            if n.op is .Noise && !n.flat { n.grid=g.add_row(b,n.a,n.p,n.q) }
+            return g.put(move n)
+        },
+        "shift_a" | "shift_b" => {
+            let n=plain(if kind=="shift_a" { .ShiftA } else { .ShiftB })
+            n.a=b.id(get_text(v,"noise")?)?
+            return g.put(move n)
+        },
+        "old_blended_noise" => {
+            let n=plain(.Blended)
+            n.p=684.412*get_float(v,"xz_scale")?
+            n.q=684.412*get_float(v,"y_scale")?
+            n.x=get_float(v,"xz_factor")?.to_f32()
+            n.y=get_float(v,"y_factor")?.to_f32()
+            n.flat=false
+            n.grid=g.add_row(b,BLEND_MAIN,n.p/n.x.to_f64(),n.q/n.y.to_f64())
+            let _=g.add_row(b,BLEND_LOW,n.p,n.q)
+            let _=g.add_row(b,BLEND_HIGH,n.p,n.q)
+            return g.put(move n)
+        },
+        "spline" => {
+            let n=plain(.Spline)
+            n.a=g.read_spline(d,b,density_part(v,"spline")?)?
+            return g.put(move n)
+        },
+        "lerp" => {
+            let n=plain(.Lerp)
+            n.a=g.read(d,b,density_part(v,"alpha")?)?
+            n.b=g.read(d,b,density_part(v,"first")?)?
+            n.c=g.read(d,b,density_part(v,"second")?)?
+            n.flat=g.nodes[n.a].flat && g.nodes[n.b].flat && g.nodes[n.c].flat
+            return g.put(move n)
+        },
+        "range_choice" => {
+            let n=plain(.Range)
+            n.a=g.read(d,b,density_part(v,"input")?)?
+            n.b=g.read(d,b,density_part(v,"when_in_range")?)?
+            n.c=g.read(d,b,density_part(v,"when_out_of_range")?)?
+            n.x=get_float(v,"min_inclusive")?.to_f32()
+            n.y=get_float(v,"max_exclusive")?.to_f32()
+            n.flat=g.nodes[n.a].flat && g.nodes[n.b].flat && g.nodes[n.c].flat
+            g.fuse_noodle(mut n)
+            return g.put(move n)
+        },
+        "interval_select" => {
+            let n=plain(.Select)
+            n.a=g.read(d,b,density_part(v,"input")?)?
+            n.flat=g.nodes[n.a].flat
+            let list=density_part(v,"functions")?
+            for i in 0u64..list.len() {
+                let .Some(f)=list.at_view(i) else { continue }
+                let at=g.read(d,b,f)?
+                n.more.push(at)
+                n.flat=n.flat && g.nodes[at].flat
+            }
+            let marks=density_part(v,"thresholds")?
+            for i in 0u64..marks.len() {
+                if marks.at_view(i) is .Some(t) { n.limits.push((t.as_f64() ?? 0.0).to_f32()) }
+            }
+            return g.put(move n)
+        },
+        "find_top_surface" => {
+            let n=plain(.TopSurface)
+            n.a=g.read(d,b,density_part(v,"density")?)?
+            n.b=g.read(d,b,density_part(v,"upper_bound")?)?
+            n.low=get_int(v,"lower_bound")?
+            n.high=get_int(v,"cell_height")?
+            return g.put(move n)
+        },
+        "upscale" => {
+            let n=plain(.Upscale)
+            n.a=g.read(d,b,density_part(v,"input")?)?
+            n.low=get_int(density_part(v,"x")?,"cell_size")?
+            n.high=get_int(density_part(v,"y")?,"cell_size")?
+            n.flat=n.high==1
+            return g.put(move n)
+        },
+        _ => fail Problem { message:"Unknown density function $kind" },
+    }
+}
+priv fn Graph.read_spline(mut g: Graph,d: DrawData,b: NoiseBook,v: std.json.Value) -> u64 fails { Problem } {
+    let along=g.read(d,b,density_part(v,"coordinate")?)?
+    let bends: Vec<Bend> = []
+    let list=density_part(v,"points")?
+    for i in 0u64..list.len() {
+        let .Some(p)=list.at_view(i) else { continue }
+        let value=density_part(p,"value")?
+        let bend=Bend { place:get_float(p,"location")?.to_f32(),slope:get_float(p,"derivative")?.to_f32(),value:0.0,inner:NO_SLOT }
+        if value.as_f64() is .Some(x) { bend.value=x.to_f32() } else { bend.inner=g.read_spline(d,b,value)? }
+        bends.push(move bend)
+    }
+    g.splines.push(DrawSpline { along,bends:move bends })
+    g.splines.len()-1
+}
+priv fn Graph.plain_op(g: Graph,op: DrawOp) -> bool {
+    op is .Add | .Sub | .Mul | .Div | .Min | .Max | .Abs | .Square | .Cube | .HalfNegative | .QuarterNegative | .Negate | .Squeeze | .Clamp
+}
+// Whether node `at` changes with y only through gradients and plain arithmetic.
+priv fn Graph.columnar(g: Graph,at: u64) -> bool {
+    let n=g.nodes[at].view_of()
+    if n.flat || n.op is .Gradient { return true }
+    if !g.plain_op(n.op) { return false }
+    if !g.columnar(n.a) { return false }
+    if n.op is .Add | .Sub | .Mul | .Div | .Min | .Max { return g.columnar(n.b) }
+    true
+}
+priv fn Graph.emit(g: Graph,at: u64,mut steps: Vec<ColStep>,mut leaves: Vec<u64>,depth: u64,mut most: u64) {
+    let n=g.nodes[at].view_of()
+    if depth>most { most=depth }
+    if n.op is .Constant { steps.push(ColStep { op:.Constant,node:at,leaf:0 }); return }
+    if n.flat {
+        steps.push(ColStep { op:.Cache,node:at,leaf:leaves.len() })
+        leaves.push(at)
+        return
+    }
+    if n.op is .Gradient { steps.push(ColStep { op:.Gradient,node:at,leaf:0 }); return }
+    g.emit(n.a,mut steps,mut leaves,depth,mut most)
+    if n.op is .Add | .Sub | .Mul | .Div | .Min | .Max { g.emit(n.b,mut steps,mut leaves,depth+1,mut most) }
+    steps.push(ColStep { op:n.op,node:at,leaf:0 })
+}
+priv fn Graph.compile_column(mut g: Graph,mut n: DrawNode) {
+    if !g.columnar(n.a) { return }
+    if n.op is .Add | .Sub | .Mul | .Div | .Min | .Max { if !g.columnar(n.b) { return } }
+    let steps: Vec<ColStep> = []
+    let leaves: Vec<u64> = []
+    let most=0u64
+    g.emit(n.a,mut steps,mut leaves,0,mut most)
+    if n.op is .Add | .Sub | .Mul | .Div | .Min | .Max { g.emit(n.b,mut steps,mut leaves,1,mut most) }
+    if most>=COL_STACK-1 { return }
+    // The node itself is not stored yet; its step names it by its place.
+    steps.push(ColStep { op:n.op,node:g.nodes.len(),leaf:0 })
+    n.col=g.programs.len()
+    g.programs.push(ColProgram { steps:move steps,leaves:move leaves,first:g.leaves })
+    g.leaves+=g.programs[n.col].leaves.len()
+}
+priv const COL_STACK: u64 = 16;
+pub fn new_graph() -> Graph { Graph { nodes:[],splines:[],names:std.Map.new(),flats:0,points:0,lattices:[],noodles:[],rows:[],row_oct:[],row_freq:[],row_smear:[],programs:[],leaves:0 } }
+priv fn Graph.lattice_of(g: Graph,at: u64) -> u64 {
+    let n=g.nodes[at].view_of()
+    if n.op is .Upscale && !n.flat && n.low==4 && n.high==8 { n.slot } else { NO_SLOT }
+}
+priv fn Graph.constant_of(g: Graph,at: u64) -> Option<f32> {
+    if g.nodes[at].op is .Constant { .Some(g.nodes[at].x) } else { .None }
+}
+// range_choice(L0, low, high, inside, L1 + max(abs(L2), abs(L3)) * scale)
+priv fn Graph.fuse_noodle(mut g: Graph,mut n: DrawNode) {
+    let l0=g.lattice_of(n.a)
+    let .Some(inside)=g.constant_of(n.b) else { return }
+    if l0==NO_SLOT || !(g.nodes[n.c].op is .Add) { return }
+    let sum=n.c
+    let l1=g.lattice_of(g.nodes[sum].a)
+    let mul=g.nodes[sum].b
+    if l1==NO_SLOT || !(g.nodes[mul].op is .Mul) { return }
+    let .Some(scale)=g.constant_of(g.nodes[mul].b) else { return }
+    let most=g.nodes[mul].a
+    if !(g.nodes[most].op is .Max) || !(g.nodes[g.nodes[most].a].op is .Abs) || !(g.nodes[g.nodes[most].b].op is .Abs) { return }
+    let l2=g.lattice_of(g.nodes[g.nodes[most].a].a)
+    let l3=g.lattice_of(g.nodes[g.nodes[most].b].a)
+    if l2==NO_SLOT || l3==NO_SLOT { return }
+    n.fused=g.noodles.len()
+    g.noodles.push(Noodle { lat:[l0,l1,l2,l3],low:n.x,high:n.y,inside,scale })
+}
+
+// One wall's worth of values. The window covers whole chunks.
+pub struct Field {
+    pub noise: Noises
+    pub west: i64
+    pub north: i64
+    pub wide: u64
+    pub tall: u64
+    pub flat: Vec<f32>
+    pub stamp: u64
+    pub stamps: Vec<u64>
+    pub kept: Vec<f32>
+    // Corner values of each upscaled function, 49 heights per column, one
+    // function after another.
+    pub corners: Vec<f32>
+    pub span: u64
+    // Last column read from each lattice: key, then the values at the cell's
+    // bottom and top, already mixed across x and z.
+    pub col_key: Vec<u64>
+    pub col_low: Vec<f32>
+    pub col_top: Vec<f32>
+    // Last cell of each thin tunnel shape: key, whether every block of it is
+    // inside the range, whether lattices 1 to 3 are loaded, and the eight
+    // corners of each of the four lattices.
+    pub cell_key: Vec<u64>
+    pub cell_inside: Vec<bool>
+    pub cell_full: Vec<bool>
+    pub cell_corners: Vec<f32>
+    // Proven least value of the outside-range formula over the cell.
+    pub cell_least: Vec<f64>
+    pub grid: GridTables
+    // Column of each program's kept flat values, and the values.
+    pub prog_x: Vec<i64>
+    pub prog_z: Vec<i64>
+    pub prog_known: Vec<bool>
+    pub prog_vals: Vec<f32>
+}
+pub const LEVELS: u64 = 49;
+pub fn new_field(g: Graph,move noise: Noises,west: i64,north: i64,wide: u64,tall: u64) -> Field {
+    let n=g.lattices.len()
+    let grid=g.grid_tables(noise,west,north,wide,tall)
+    Field { noise:move noise,west,north,wide,tall,flat:Vec.filled(g.flats*wide*tall,std.f32.NAN),stamp:1,
+        stamps:Vec.filled(g.points,0u64),kept:Vec.filled(g.points,0.0f32),
+        corners:Vec.filled(n*wide*tall*LEVELS,std.f32.NAN),span:wide*tall*LEVELS,
+        col_key:Vec.filled(n,0u64),col_low:Vec.filled(n,0.0f32),col_top:Vec.filled(n,0.0f32),
+        cell_key:Vec.filled(g.noodles.len(),0u64),cell_inside:Vec.filled(g.noodles.len(),false),
+        cell_full:Vec.filled(g.noodles.len(),false),cell_corners:Vec.filled(g.noodles.len()*32,0.0f32),
+        cell_least:Vec.filled(g.noodles.len(),0.0f64),grid:move grid,
+        prog_x:Vec.filled(g.programs.len(),0i64),prog_z:Vec.filled(g.programs.len(),0i64),prog_known:Vec.filled(g.programs.len(),false),
+        prog_vals:Vec.filled(g.leaves,0.0f32) }
+}
+priv fn bend_line(x: f32,at: f32,value: f32,slope: f32) -> f32 { if slope==0.0 { value } else { value+slope*(x-at) } }
+
+priv fn Graph.spline(g: Graph,b: NoiseBook,mut f: Field,s: u64,x: i64,z: i64) -> f32 {
+    let along=g.eval(b,mut f,g.splines[s].along,x,0,z)
+    let n=g.splines[s].bends.len()
+    let last=n-1
+    if along<=g.splines[s].bends[0].place || along>=g.splines[s].bends[last].place {
+        let i=if along<=g.splines[s].bends[0].place { 0u64 } else { last }
+        let v=g.bend(b,mut f,s,i,x,z)
+        return bend_line(along,g.splines[s].bends[i].place,v,g.splines[s].bends[i].slope)
+    }
+    let j=1u64
+    while j<last && !(along<g.splines[s].bends[j].place) { j+=1 }
+    let x1=g.splines[s].bends[j-1].place
+    let y1=g.bend(b,mut f,s,j-1,x,z)
+    let y2=g.bend(b,mut f,s,j,x,z)
+    let dx=g.splines[s].bends[j].place-x1
+    let dy=y2-y1
+    let t=(along-x1)/dx
+    let p=g.splines[s].bends[j-1].slope*dx-dy
+    let q=-g.splines[s].bends[j].slope*dx+dy
+    blend(t,y1,y2)+t*(1.0-t)*blend(t,p,q)
+}
+priv fn Graph.bend(g: Graph,b: NoiseBook,mut f: Field,s: u64,i: u64,x: i64,z: i64) -> f32 {
+    let inner=g.splines[s].bends[i].inner
+    if inner==NO_SLOT { g.splines[s].bends[i].value } else { g.spline(b,mut f,inner,x,z) }
+}
+
+@overflow(wrap)
+pub fn Graph.eval(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i64) -> f32 {
+    let n=g.nodes[at].view_of()
+    if n.op is .Constant { return n.x }
+    if n.fused!=NO_SLOT { return g.noodle(b,mut f,n.fused,x,y,z) }
+    if n.col!=NO_SLOT { return g.run_column(b,mut f,n.col,x,y,z) }
+    if n.slot!=NO_SLOT && n.flat {
+        let gx=(x-f.west).cast_unsigned()
+        let gz=(z-f.north).cast_unsigned()
+        if (gx&3)==0 && (gz&3)==0 && gx<f.wide*4 && gz<f.tall*4 {
+            let i=(n.slot*f.tall+gz/4)*f.wide+gx/4
+            let old=f.flat[i]
+            if old==old { return old }
+            let v=g.work(b,mut f,at,x,0,z)
+            f.flat[i]=v
+            return v
+        }
+        return g.work(b,mut f,at,x,0,z)
+    }
+    g.work(b,mut f,at,x,y,z)
+}
+priv fn DrawNode.view_of(n: DrawNode) -> view DrawNode { n }
+priv fn ColProgram.view_of(c: ColProgram) -> view ColProgram { c }
+// Same operations in the same order as `work`, on a small stack.
+@overflow(wrap)
+priv fn Graph.run_column(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i64) -> f32 {
+    let c=g.programs[at].view_of()
+    if !f.prog_known[at] || f.prog_x[at]!=x || f.prog_z[at]!=z {
+        for i in 0u64..c.leaves.len() {
+            let v=g.eval(b,mut f,c.leaves[i],x,0,z)
+            f.prog_vals[c.first+i]=v
+        }
+        f.prog_known[at]=true
+        f.prog_x[at]=x
+        f.prog_z[at]=z
+    }
+    let st: [f32;16]=[0.0;16]
+    let top=0u64
+    for s in c.steps {
+        let n=g.nodes[s.node].view_of()
+        match s.op {
+            .Constant => { st[top]=n.x; top+=1 },
+            .Cache => { st[top]=f.prog_vals[c.first+s.leaf]; top+=1 },
+            .Gradient => {
+                let low=std.num.min(n.low,n.high)
+                let high=std.num.max(n.low,n.high)
+                st[top]=n.x+(std.num.clamp(y,low,high)-n.low).to_f32()*n.y
+                top+=1
+            },
+            .Add => { top-=1; st[top-1]=st[top-1]+st[top] },
+            .Sub => { top-=1; st[top-1]=st[top-1]-st[top] },
+            .Mul => { top-=1; st[top-1]=st[top-1]*st[top] },
+            .Div => { top-=1; st[top-1]=st[top-1]/st[top] },
+            .Min => {
+                top-=1
+                let u=st[top-1]
+                let v=st[top]
+                st[top-1]=if v<u { v } else { u }
+            },
+            .Max => {
+                top-=1
+                let u=st[top-1]
+                let v=st[top]
+                st[top-1]=if v>u { v } else { u }
+            },
+            .Abs => { st[top-1]=st[top-1].abs() },
+            .Square => {
+                let v=st[top-1]
+                st[top-1]=v*v
+            },
+            .Cube => {
+                let v=st[top-1]
+                st[top-1]=v*v*v
+            },
+            .HalfNegative => {
+                let v=st[top-1]
+                st[top-1]=if v>0.0 { v } else { v*0.5 }
+            },
+            .QuarterNegative => {
+                let v=st[top-1]
+                st[top-1]=if v>0.0 { v } else { v*0.25 }
+            },
+            .Negate => { st[top-1]= -st[top-1] },
+            .Squeeze => { st[top-1]=squeeze(st[top-1]) },
+            .Clamp => {
+                let v=st[top-1]
+                st[top-1]=if v<n.x { n.x } else if v>n.y { n.y } else { v }
+            },
+            _ => {},
+        }
+    }
+    st[0]
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn Graph.work(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i64) -> f32 {
+    let n=g.nodes[at].view_of()
+    match n.op {
+        .Constant => n.x,
+        .Nothing => 0.0,
+        .Gradient => {
+            let low=std.num.min(n.low,n.high)
+            let high=std.num.max(n.low,n.high)
+            n.x+(std.num.clamp(y,low,high)-n.low).to_f32()*n.y
+        },
+        .Noise => {
+            if n.grid!=NO_SLOT {
+                let gx=(x-f.west).cast_unsigned()
+                let gz=(z-f.north).cast_unsigned()
+                let gy=(y+64).cast_unsigned()
+                if ((gx|gz)&3)==0 && (gy&7)==0 && gx<f.wide*4 && gz<f.tall*4 && gy<LEVELS*8 {
+                    return g.grid_sample(b,f,n.grid,gx/4,gz/4,gy/8)
+                }
+            }
+            b.sample(f.noise,n.a,x.to_f64(),y.to_f64(),z.to_f64(),n.p,n.q)
+        },
+        .Shifted => {
+            let dx=g.eval(b,mut f,n.b,x,0,z)
+            let dz=g.eval(b,mut f,n.c,x,0,z)
+            b.sample(f.noise,n.a,x.to_f64()*n.p+dx.to_f64(),y.to_f64()*n.q,z.to_f64()*n.p+dz.to_f64(),1.0,1.0)
+        },
+        .ShiftA => b.sample(f.noise,n.a,x.to_f64(),0.0,z.to_f64(),0.25,0.0)*4.0,
+        .ShiftB => b.sample(f.noise,n.a,z.to_f64(),x.to_f64(),0.0,0.25,0.25)*4.0,
+        .Blended => {
+            let gx=(x-f.west).cast_unsigned()
+            let gz=(z-f.north).cast_unsigned()
+            let gy=(y+64).cast_unsigned()
+            if n.grid!=NO_SLOT && ((gx|gz)&3)==0 && (gy&7)==0 && gx<f.wide*4 && gz<f.tall*4 && gy<LEVELS*8 {
+                let t=g.grid_sample(b,f,n.grid,gx/4,gz/4,gy/8)+0.5
+                if t<=0.0 { return g.grid_sample(b,f,n.grid+1,gx/4,gz/4,gy/8) }
+                if t>=1.0 { return g.grid_sample(b,f,n.grid+2,gx/4,gz/4,gy/8) }
+                return blend(t,g.grid_sample(b,f,n.grid+1,gx/4,gz/4,gy/8),g.grid_sample(b,f,n.grid+2,gx/4,gz/4,gy/8))
+            }
+            let bx=x.to_f64()
+            let by=y.to_f64()
+            let bz=z.to_f64()
+            let t=b.sample(f.noise,BLEND_MAIN,bx,by,bz,n.p/n.x.to_f64(),n.q/n.y.to_f64())+0.5
+            if t<=0.0 { return b.sample(f.noise,BLEND_LOW,bx,by,bz,n.p,n.q) }
+            if t>=1.0 { return b.sample(f.noise,BLEND_HIGH,bx,by,bz,n.p,n.q) }
+            blend(t,b.sample(f.noise,BLEND_LOW,bx,by,bz,n.p,n.q),b.sample(f.noise,BLEND_HIGH,bx,by,bz,n.p,n.q))
+        },
+        .Spline => g.spline(b,mut f,n.a,x,z),
+        .Add => g.eval(b,mut f,n.a,x,y,z)+g.eval(b,mut f,n.b,x,y,z),
+        .Sub => g.eval(b,mut f,n.a,x,y,z)-g.eval(b,mut f,n.b,x,y,z),
+        .Mul => g.eval(b,mut f,n.a,x,y,z)*g.eval(b,mut f,n.b,x,y,z),
+        .Div => g.eval(b,mut f,n.a,x,y,z)/g.eval(b,mut f,n.b,x,y,z),
+        .Min => {
+            let u=g.eval(b,mut f,n.a,x,y,z)
+            let v=g.eval(b,mut f,n.b,x,y,z)
+            if v<u { v } else { u }
+        },
+        .Max => {
+            let u=g.eval(b,mut f,n.a,x,y,z)
+            let v=g.eval(b,mut f,n.b,x,y,z)
+            if v>u { v } else { u }
+        },
+        .Abs => g.eval(b,mut f,n.a,x,y,z).abs(),
+        .Square => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            v*v
+        },
+        .Cube => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            v*v*v
+        },
+        .HalfNegative => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            if v>0.0 { v } else { v*0.5 }
+        },
+        .QuarterNegative => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            if v>0.0 { v } else { v*0.25 }
+        },
+        .Negate => -g.eval(b,mut f,n.a,x,y,z),
+        .Squeeze => squeeze(g.eval(b,mut f,n.a,x,y,z)),
+        .Clamp => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            if v<n.x { n.x } else if v>n.y { n.y } else { v }
+        },
+        .Lerp => {
+            let t=g.eval(b,mut f,n.a,x,y,z)
+            if t==0.0 { return g.eval(b,mut f,n.b,x,y,z) }
+            if t==1.0 { return g.eval(b,mut f,n.c,x,y,z) }
+            blend(t,g.eval(b,mut f,n.b,x,y,z),g.eval(b,mut f,n.c,x,y,z))
+        },
+        .Range => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            g.eval(b,mut f,if v>=n.x && v<n.y { n.b } else { n.c },x,y,z)
+        },
+        .Select => {
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            let i=0u64
+            while i<n.limits.len() && !(v<n.limits[i]) { i+=1 }
+            g.eval(b,mut f,n.more[i],x,y,z)
+        },
+        .Cache => {
+            if n.slot==NO_SLOT || n.flat { return g.eval(b,mut f,n.a,x,y,z) }
+            if f.stamps[n.slot]==f.stamp { return f.kept[n.slot] }
+            let v=g.eval(b,mut f,n.a,x,y,z)
+            f.stamps[n.slot]=f.stamp
+            f.kept[n.slot]=v
+            v
+        },
+        .TopSurface => {
+            let top=(g.eval(b,mut f,n.b,x,0,z)/n.high.to_f32()).floor().to_i64()*n.high
+            while top>n.low {
+                if g.eval(b,mut f,n.a,x,top,z)>0.0 { return top.to_f32() }
+                top-=n.high
+            }
+            n.low.to_f32()
+        },
+        .Upscale => if n.flat { g.upscale_flat(b,mut f,n.a,n.low,x,z) } else { g.upscale(b,mut f,n.slot,x,y,z) },
+    }
+}
+@inline(always)
+pub fn squeeze(v: f32) -> f32 {
+    let c=if v< -1.0 { -1.0f32 } else if v>1.0 { 1.0f32 } else { v }
+    c/2.0-c*c*c/24.0
+}
+// Corner `k` stands at y = 8k-64.
+@overflow(wrap)
+pub fn Graph.corner(g: Graph,b: NoiseBook,mut f: Field,lattice: u64,qx: u64,qz: u64,k: u64) -> f32 {
+    let i=lattice*f.span+(qz*f.wide+qx)*LEVELS+k
+    let old=f.corners[i]
+    if old==old { return old }
+    f.stamp+=1
+    let v=g.eval(b,mut f,g.lattices[lattice],f.west+4*qx.to_i64(),8*k.to_i64()-64,f.north+4*qz.to_i64())
+    f.corners[i]=v
+    v
+}
+// Fill the column cache of one lattice for the column of block (gx, gz) in
+// cell row k.
+@overflow(wrap)
+priv fn Graph.column(g: Graph,b: NoiseBook,mut f: Field,lattice: u64,gx: u64,gz: u64,k: u64,key: u64) {
+    let qx=gx/4
+    let qz=gz/4
+    let u=(gx&3).to_f32()/4.0
+    let w=(gz&3).to_f32()/4.0
+    let c=(1.0-w)*((1.0-u)*g.corner(b,mut f,lattice,qx,qz,k)+u*g.corner(b,mut f,lattice,qx+1,qz,k))
+        +w*((1.0-u)*g.corner(b,mut f,lattice,qx,qz+1,k)+u*g.corner(b,mut f,lattice,qx+1,qz+1,k))
+    let e=(1.0-w)*((1.0-u)*g.corner(b,mut f,lattice,qx,qz,k+1)+u*g.corner(b,mut f,lattice,qx+1,qz,k+1))
+        +w*((1.0-u)*g.corner(b,mut f,lattice,qx,qz+1,k+1)+u*g.corner(b,mut f,lattice,qx+1,qz+1,k+1))
+    f.col_key[lattice]=key
+    f.col_low[lattice]=c
+    f.col_top[lattice]=e
+}
+@overflow(wrap)
+@inline(always)
+priv fn column_key(gx: u64,gz: u64,k: u64) -> u64 { ((gx<<24)|(gz<<8)|k)+1 }
+@overflow(wrap)
+@inline(always)
+priv fn Field.mixed(f: Field,lattice: u64,t: f32) -> f32 {
+    let c=f.col_low[lattice]
+    c+(f.col_top[lattice]-c)*0.125*t
+}
+// Load the corners of one lattice of a thin tunnel cell.
+priv fn Graph.cell_lattice(g: Graph,b: NoiseBook,mut f: Field,at: u64,i: u64,qx: u64,qz: u64,k: u64) {
+    let lattice=g.noodles[at].lat[i]
+    for n in 0u64..8 {
+        let v=g.corner(b,mut f,lattice,qx+(n&1),qz+((n>>1)&1),k+(n>>2))
+        f.cell_corners[at*32+i*8+n]=v
+    }
+}
+// A cell is inside when every corner of lattice 0 sits in [low, high) with
+// room to spare. Mixing the corners then cannot leave the range: the result
+// lies between the corners up to a few units of rounding.
+priv fn Graph.noodle_cell(g: Graph,b: NoiseBook,mut f: Field,at: u64,qx: u64,qz: u64,k: u64,key: u64) {
+    g.cell_lattice(b,mut f,at,0,qx,qz,k)
+    let most: f64=0.0
+    let least: f64=std.f64.INFINITY
+    let top: f64= -std.f64.INFINITY
+    for n in 0u64..8 {
+        let v=f.cell_corners[at*32+n].to_f64()
+        if !(v.abs()<=most) { most=v.abs() }
+        if !(v>=least) { least=v }
+        if !(v<=top) { top=v }
+    }
+    let room=most*1.0e-5
+    let s=g.noodles[at].view_of()
+    f.cell_key[at]=key
+    f.cell_inside[at]=most<1.0e30 && least>=s.low.to_f64()+room && top<s.high.to_f64()-room
+    f.cell_full[at]=false
+}
+// Mix the cached corners of lattice i for block column (gx, gz), as `column` does.
+@overflow(wrap)
+priv fn Field.cell_column(mut f: Field,at: u64,i: u64,lattice: u64,gx: u64,gz: u64,key: u64) {
+    let u=(gx&3).to_f32()/4.0
+    let w=(gz&3).to_f32()/4.0
+    let o=at*32+i*8
+    let c=(1.0-w)*((1.0-u)*f.cell_corners[o]+u*f.cell_corners[o+1])
+        +w*((1.0-u)*f.cell_corners[o+2]+u*f.cell_corners[o+3])
+    let e=(1.0-w)*((1.0-u)*f.cell_corners[o+4]+u*f.cell_corners[o+5])
+        +w*((1.0-u)*f.cell_corners[o+6]+u*f.cell_corners[o+7])
+    f.col_key[lattice]=key
+    f.col_low[lattice]=c
+    f.col_top[lattice]=e
+}
+@overflow(wrap)
+priv fn Graph.noodle(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i64) -> f32 {
+    let gx=(x-f.west).cast_unsigned()
+    let gz=(z-f.north).cast_unsigned()
+    let gy=(y+64).cast_unsigned()
+    let k=gy/8
+    let s=g.noodles[at].view_of()
+    let cell=column_key(gx/4,gz/4,k)
+    if f.cell_key[at]!=cell { g.noodle_cell(b,mut f,at,gx/4,gz/4,k,cell) }
+    if f.cell_inside[at] { return s.inside }
+    let key=column_key(gx,gz,k)
+    let t=(gy&7).to_f32()
+    if f.col_key[s.lat[0]]!=key { f.cell_column(at,0,s.lat[0],gx,gz,key) }
+    let v=f.mixed(s.lat[0],t)
+    if v>=s.low && v<s.high { return s.inside }
+    if !f.cell_full[at] { g.noodle_full(b,mut f,at,gx/4,gz/4,k) }
+    for i in 1u64..4 { if f.col_key[s.lat[i]]!=key { f.cell_column(at,i,s.lat[i],gx,gz,key) } }
+    let u=f.mixed(s.lat[2],t).abs()
+    let w=f.mixed(s.lat[3],t).abs()
+    f.mixed(s.lat[1],t)+(if w>u { w } else { u })*s.scale
+}
+// Spread of one lattice over a cell: least, most and the largest size, and
+// the least size when all corners share a sign (else 0).
+priv struct Spread8 { least: f64,most: f64,size: f64,small: f64 }
+priv fn Field.spread8(f: Field,o: u64) -> Spread8 {
+    let r=Spread8 { least:std.f64.INFINITY,most: -std.f64.INFINITY,size:0.0,small:std.f64.INFINITY }
+    for n in 0u64..8 {
+        let v=f.cell_corners[o+n].to_f64()
+        if !(v>=r.least) { r.least=v }
+        if !(v<=r.most) { r.most=v }
+        if !(v.abs()<=r.size) { r.size=v.abs() }
+        if !(v.abs()>=r.small) { r.small=v.abs() }
+    }
+    if !(r.least>0.0 || r.most<0.0) { r.small=0.0 }
+    r
+}
+// Load lattices 1 to 3 of the cell and bound the outside-range formula from
+// below. Mixed values stay within the corners up to about 1e-6 of their
+// size, so a margin of 1e-5 of every size involved is safe.
+priv fn Graph.noodle_full(g: Graph,b: NoiseBook,mut f: Field,at: u64,qx: u64,qz: u64,k: u64) {
+    for i in 1u64..4 { g.cell_lattice(b,mut f,at,i,qx,qz,k) }
+    f.cell_full[at]=true
+    let one=f.spread8(at*32+8)
+    let two=f.spread8(at*32+16)
+    let three=f.spread8(at*32+24)
+    let scale=g.noodles[at].scale.to_f64()
+    let size=std.num.max(two.size,three.size)
+    let small=std.num.max(two.small-two.size*1.0e-5,std.num.max(three.small-three.size*1.0e-5,0.0))
+    let least=one.least-one.size*1.0e-5+small*scale-(1.0+one.least.abs()+size*scale)*1.0e-5
+    let fine=one.size<1.0e30 && size<1.0e30 && scale>=0.0 && least==least
+    f.cell_least[at]=if fine { least } else { -std.f64.INFINITY }
+}
+// The thin tunnel value at a block, except that where the whole cell is
+// proven to be at least `floor` it may return `floor` instead. Filling takes
+// the smaller of this and the density, then needs only its sign, or its value
+// when not positive, so any positive floor leaves every block the same.
+@overflow(wrap)
+pub fn Graph.thin(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i64,floor: f32) -> f32 {
+    let n=g.nodes[at].view_of()
+    if n.fused==NO_SLOT { return g.eval(b,mut f,at,x,y,z) }
+    let s=n.fused
+    let gx=(x-f.west).cast_unsigned()
+    let gz=(z-f.north).cast_unsigned()
+    let k=(y+64).cast_unsigned()/8
+    let cell=column_key(gx/4,gz/4,k)
+    if f.cell_key[s]!=cell { g.noodle_cell(b,mut f,s,gx/4,gz/4,k,cell) }
+    let inside=g.noodles[s].inside
+    if f.cell_inside[s] { return inside }
+    if inside>=floor {
+        if !f.cell_full[s] { g.noodle_full(b,mut f,s,gx/4,gz/4,k) }
+        if f.cell_least[s]>=floor.to_f64() { return floor }
+    }
+    g.noodle(b,mut f,s,x,y,z)
+}
+priv fn Noodle.view_of(n: Noodle) -> view Noodle { n }
+@overflow(wrap)
+priv fn Graph.upscale(g: Graph,b: NoiseBook,mut f: Field,lattice: u64,x: i64,y: i64,z: i64) -> f32 {
+    let gx=(x-f.west).cast_unsigned()
+    let gz=(z-f.north).cast_unsigned()
+    let gy=(y+64).cast_unsigned()
+    let k=gy/8
+    let key=column_key(gx,gz,k)
+    if f.col_key[lattice]!=key { g.column(b,mut f,lattice,gx,gz,k,key) }
+    f.mixed(lattice,(gy&7).to_f32())
+}
+@overflow(wrap)
+priv fn Graph.upscale_flat(g: Graph,b: NoiseBook,mut f: Field,input: u64,size: i64,x: i64,z: i64) -> f32 {
+    let ox=x&(size-1)
+    let oz=z&(size-1)
+    let x0=x-ox
+    let z0=z-oz
+    let u=ox.to_f32()/size.to_f32()
+    let a=(1.0-u)*g.eval(b,mut f,input,x0,0,z0)+u*g.eval(b,mut f,input,x0+size,0,z0)
+    let c=(1.0-u)*g.eval(b,mut f,input,x0,0,z0+size)+u*g.eval(b,mut f,input,x0+size,0,z0+size)
+    a+(c-a)*(1.0/size.to_f32())*oz.to_f32()
+}

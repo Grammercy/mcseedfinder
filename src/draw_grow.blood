@@ -1,0 +1,405 @@
+namespace earthfinder;
+
+// Places features on finished terrain, chunk by chunk and with the game's own
+// random order.
+@derive(Copy)
+pub struct Voxel { pub x: i64,pub y: i64,pub z: i64 }
+pub struct Land {
+    pub w: Wall
+    // First free height per column for the game's six height maps.
+    pub tops: Vec<i32>
+    pub dice: Dice
+    // Blocks may change only in the 3 x 3 chunks around the current one.
+    pub x0: i64
+    pub z0: i64
+    pub mask: u64
+    // Lowest and highest OCEAN_FLOOR_WG in each 8 x 8 block of columns. That
+    // map does not change while features grow.
+    pub floor: Vec<i32>
+}
+// North, east, south, west: each is a quarter turn from the one before.
+pub const SIDE_X: [i64;4] = [0,1,0,-1];
+pub const SIDE_Z: [i64;4] = [-1,0,1,0];
+// Down, up, north, south, west, east.
+pub const ALL_X: [i64;6] = [0,0,0,0,-1,1];
+pub const ALL_Y: [i64;6] = [-1,1,0,0,0,0];
+pub const ALL_Z: [i64;6] = [0,0,-1,1,0,0];
+
+@inline(always)
+@overflow(wrap)
+pub fn Land.col(l: Land,x: i64,z: i64) -> u64 { (z-l.w.north).cast_unsigned()*l.w.wide+(x-l.w.west).cast_unsigned() }
+@inline(always)
+pub fn Land.at(l: Land,x: i64,y: i64,z: i64) -> u16 { if l.w.inside(x,z) { l.w.get(x,y,z) } else { 0 } }
+@inline(always)
+pub fn Land.top(l: Land,map: u64,x: i64,z: i64) -> i64 {
+    if !l.w.inside(x,z) { return -64 }
+    l.tops[l.col(x,z)*6+map].to_i64()
+}
+@inline(always)
+pub fn Painter.flag(p: Painter,l: Land,x: i64,y: i64,z: i64) -> u32 { p.data.flags[l.at(x,y,z).to_u64()] }
+@inline(always)
+pub fn Painter.airy(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool { p.flag(l,x,y,z)&IS_AIR!=0 }
+@inline(always)
+pub fn Painter.in_set(p: Painter,state: u16,set: u64) -> bool { p.garden.sets[set*p.garden.width+p.data.kind_of[state.to_u64()].to_u64()]!=0 }
+@inline(always)
+priv fn in_map(map: u64,flags: u32) -> bool {
+    match map {
+        1 => flags&IS_AIR==0,
+        3 => flags&BLOCKS_MOTION!=0,
+        4 => flags&(BLOCKS_MOTION|HAS_FLUID)!=0,
+        _ => flags&(BLOCKS_MOTION_BARE|HAS_FLUID)!=0,
+    }
+}
+priv const LIVE: [u64;4] = [1,3,4,5];
+@overflow(wrap)
+pub fn Painter.put(p: Painter,mut l: Land,x: i64,y: i64,z: i64,state: u16) {
+    if (x-l.x0).cast_unsigned()>=48 || (z-l.z0).cast_unsigned()>=48 || y< -64 || y>319 || !l.w.inside(x,z) { return }
+    l.w.set(x,y,z,state)
+    let at=l.col(x,z)*6
+    let flags=p.data.flags[state.to_u64()]
+    for map in LIVE {
+        let top=l.tops[at+map].to_i64()
+        if in_map(map,flags) {
+            if y>=top { l.tops[at+map]=(y+1).to_i32() }
+        } else if y==top-1 {
+            let down=y-1
+            while down>= -64 && !in_map(map,p.data.flags[l.w.get(x,down,z).to_u64()]) { down-=1 }
+            l.tops[at+map]=(down+1).to_i32()
+        }
+    }
+}
+pub fn Painter.land(p: Painter,move w: Wall) -> Land {
+    let tops=Vec.filled(w.wide*w.tall*6,-64i32)
+    for gz in 0u64..w.tall {
+        for gx in 0u64..w.wide {
+            let x=w.west+gx.to_i64()
+            let z=w.north+gz.to_i64()
+            let at=(gz*w.wide+gx)*6
+            let y=w.highest(x,z)
+            let left=4u64
+            while y>= -64 && left>0 {
+                let flags=p.data.flags[w.get(x,y,z).to_u64()]
+                for map in LIVE {
+                    if tops[at+map]== -64 && in_map(map,flags) {
+                        tops[at+map]=(y+1).to_i32()
+                        left-=1
+                    }
+                }
+                y-=1
+            }
+            tops[at]=tops[at+1]
+            tops[at+2]=tops[at+3]
+        }
+    }
+    let floor=Vec.filled(w.wide/8*(w.tall/8)*2,0i32)
+    for cz in 0u64..w.tall/8 { for cx in 0u64..w.wide/8 {
+        let lo=400i32
+        let hi= -400i32
+        for gz in cz*8..cz*8+8 { for gx in cx*8..cx*8+8 {
+            let y=tops[(gz*w.wide+gx)*6+2]
+            lo=std.num.min(lo,y)
+            hi=std.num.max(hi,y)
+        } }
+        floor[(cz*(w.wide/8)+cx)*2]=lo
+        floor[(cz*(w.wide/8)+cx)*2+1]=hi
+    } }
+    Land { x0:w.west,z0:w.north,w:move w,tops,dice:dice(0,false),mask:0,floor }
+}
+// Bounds on OCEAN_FLOOR_WG over n x n columns from (x,z): lowest, highest.
+// Outside the wall the caller must look column by column.
+@overflow(wrap)
+pub fn Land.floor_range(l: Land,x: i64,z: i64,n: i64) -> [i64;2] {
+    let cw=l.w.wide/8
+    let x0=(x-l.w.west).cast_unsigned()/8
+    let x1=(x+n-1-l.w.west).cast_unsigned()/8
+    let z0=(z-l.w.north).cast_unsigned()/8
+    let z1=(z+n-1-l.w.north).cast_unsigned()/8
+    let out: [i64;2]=[400,-400]
+    for cz in z0..z1+1 { for cx in x0..x1+1 {
+        out[0]=std.num.min(out[0],l.floor[(cz*cw+cx)*2].to_i64())
+        out[1]=std.num.max(out[1],l.floor[(cz*cw+cx)*2+1].to_i64())
+    } }
+    out
+}
+// Everything that grows on the wall, in rows of chunks.
+pub fn Painter.grow(p: Painter,mut l: Land) {
+    for cz in 1u64..l.w.tall/16-1 {
+        for cx in 1u64..l.w.wide/16-1 { p.grow_chunk(mut l,l.w.west+(cx*16).to_i64(),l.w.north+(cz*16).to_i64()) }
+    }
+}
+@overflow(wrap)
+priv fn Painter.grow_chunk(p: Painter,mut l: Land,x: i64,z: i64) {
+    l.x0=x-16
+    l.z0=z-16
+    // The game skips features whose biome is nowhere near. Caves below the
+    // surface matter only for azalea trees.
+    let near=1u64<<p.lush
+    for iz in -1i64..5 {
+        for ix in -1i64..5 {
+            let y=l.top(0,x+ix*4,z+iz*4)
+            near|=1u64<<p.biome(mut l.w,(x>>2)+ix,y>>2,(z>>2)+iz)
+        }
+    }
+    let seed=decoration_seed(l.w.seed.cast_unsigned(),x,z)
+    l.dice=dice(seed,false)
+    for t in p.garden.tops {
+        p.stamp_steps(mut l,x,z,t.step)
+        if t.biomes&near==0 { continue }
+        l.dice.again(seed+t.index+10000*t.step)
+        l.mask=t.biomes
+        let _=p.place(mut l,t.placed,Voxel { x,y:-64,z })
+    }
+}
+pub fn Painter.place(p: Painter,mut l: Land,at: u64,s: Voxel) -> bool { p.place_from(mut l,at,0,s) }
+priv fn Painter.place_from(p: Painter,mut l: Land,at: u64,i: u64,s: Voxel) -> bool {
+    if i>=p.garden.places[at].steps.len() { return p.build(mut l,p.garden.places[at].plant,s) }
+    p.step(mut l,at,i,p.garden.places[at].steps[i],s)
+}
+priv fn Painter.step(p: Painter,mut l: Land,at: u64,i: u64,t: PlaceStep,s: Voxel) -> bool {
+    match t.kind {
+        .Rarity => l.dice.real()<t.r[0].to_f32() && p.place_from(mut l,at,i+1,s),
+        .Square => {
+            let x=s.x+l.dice.below(16).to_i64()
+            let z=s.z+l.dice.below(16).to_i64()
+            p.place_from(mut l,at,i+1,Voxel { x,y:s.y,z })
+        },
+        .Top => {
+            let y=l.top(t.map,s.x,s.z)
+            y> -64 && p.place_from(mut l,at,i+1,Voxel { x:s.x,y,z:s.z })
+        },
+        .Biome => p.fits(mut l.w,s.x,s.y,s.z,l.mask) && p.place_from(mut l,at,i+1,s),
+        .Height => {
+            let y=t.a.whole(mut l.dice)
+            p.place_from(mut l,at,i+1,Voxel { x:s.x,y,z:s.z })
+        },
+        .Scan => {
+            let y=s.y
+            if !p.test(l,t.checks[1],s) { return false }
+            let found=false
+            for _ in 0i64..t.n[1] {
+                if p.test(l,t.checks[0],Voxel { x:s.x,y,z:s.z }) {
+                    found=true
+                    break
+                }
+                y+=t.n[0]
+                if y< -64 || y>319 { return false }
+                if !p.test(l,t.checks[1],Voxel { x:s.x,y,z:s.z }) { break }
+            }
+            (found || p.test(l,t.checks[0],Voxel { x:s.x,y,z:s.z })) && p.place_from(mut l,at,i+1,Voxel { x:s.x,y,z:s.z })
+        },
+        .Count => {
+            let n=t.a.whole(mut l.dice)
+            p.repeat(mut l,at,i,n,s)
+        },
+        .Offset => {
+            let x=s.x+t.a.whole(mut l.dice)
+            let y=s.y+t.b.whole(mut l.dice)
+            let z=s.z+t.c.whole(mut l.dice)
+            p.place_from(mut l,at,i+1,Voxel { x,y,z })
+        },
+        .Check => p.test(l,t.checks[0],s) && p.place_from(mut l,at,i+1,s),
+        .NoiseCount => {
+            let v=p.weather.edge.at(s.x.to_f64()/t.r[0],s.z.to_f64()/t.r[0]).to_f64()
+            p.repeat(mut l,at,i,((v+t.r[1])*t.n[0].to_f64()).ceil().to_i64(),s)
+        },
+        .EdgeCount => {
+            let v=p.weather.edge.at(s.x.to_f64()/200.0,s.z.to_f64()/200.0).to_f64()
+            p.repeat(mut l,at,i,if v<t.r[0] { t.n[0] } else { t.n[1] },s)
+        },
+        .Depth => l.top(1,s.x,s.z)-l.top(3,s.x,s.z)<=t.n[0] && p.place_from(mut l,at,i+1,s),
+        .NearTop => {
+            let y=l.top(t.map,s.x,s.z)
+            y+t.n[0]<=s.y && s.y<=y+t.n[1] && p.place_from(mut l,at,i+1,s)
+        },
+        .Chance => false,
+        .Pick => {
+            let k=l.dice.below(t.parts.len())
+            p.step(mut l,at,i,t.parts[k],s)
+        },
+        .Box => {
+            let tall=t.b.whole(mut l.dice)
+            let wide=t.a.whole(mut l.dice)
+            let long=t.a.whole(mut l.dice)
+            let any=false
+            for x in 0i64..wide { for y in 0i64..tall { for z in 0i64..long {
+                let fx=x==0 || x==wide-1
+                let fy=y==0 || y==tall-1
+                let fz=z==0 || z==long-1
+                if t.n[0]==0 && ((fx && fy) || (fz && fy) || (fx && fz)) { continue }
+                if t.n[1]==0 && !fx && !fy && !fz { continue }
+                if p.place_from(mut l,at,i+1,Voxel { x:s.x+x,y:s.y+y,z:s.z+z }) { any=true }
+            } } }
+            any
+        },
+    }
+}
+priv fn Painter.repeat(p: Painter,mut l: Land,at: u64,i: u64,n: i64,s: Voxel) -> bool {
+    let any=false
+    for _ in 0i64..n { if p.place_from(mut l,at,i+1,s) { any=true } }
+    any
+}
+pub fn Painter.test(p: Painter,l: Land,at: u64,s: Voxel) -> bool { p.try_check(l,p.garden.checks[at],s) }
+priv fn Painter.try_check(p: Painter,l: Land,c: Check,s: Voxel) -> bool {
+    let x=s.x+c.dx
+    let y=s.y+c.dy
+    let z=s.z+c.dz
+    match c.kind {
+        .Always => true,
+        .All => {
+            for k in c.parts { if !p.test(l,k,s) { return false } }
+            true
+        },
+        .Any => {
+            for k in c.parts { if p.test(l,k,s) { return true } }
+            false
+        },
+        .Not => !p.test(l,c.parts[0],s),
+        .Blocks => p.in_set(l.at(x,y,z),c.set),
+        .Fluid => {
+            let f=p.flag(l,x,y,z)
+            if c.set==0 { f&HAS_FLUID==0 } else { f&c.set.to_u32()!=0 && (!c.source || f&IS_SOURCE!=0) }
+        },
+        .Solid => p.flag(l,x,y,z)&IS_SOLID!=0,
+        .Replaceable => p.flag(l,x,y,z)&REPLACEABLE!=0,
+        .Survive => p.survives(l,c.state,x,y,z),
+        .BelowTop => s.y<l.top(c.set,s.x,s.z),
+        .Volume => {
+            for ox in c.low[0]..c.high[0]+1 { for oz in c.low[2]..c.high[2]+1 { for oy in c.low[1]..c.high[1]+1 {
+                if !p.test(l,c.parts[0],Voxel { x:s.x+ox,y:s.y+oy,z:s.z+oz }) { return false }
+            } } }
+            true
+        },
+        .InWorld => y>= -64 && y<320,
+        .Sturdy => p.flag(l,x,y,z)&(if c.set==0 { STURDY_BOTTOM } else { STURDY_TOP })!=0,
+    }
+}
+pub fn Painter.survives(p: Painter,l: Land,state: u16,x: i64,y: i64,z: i64) -> bool {
+    let k=p.data.kind_of[state.to_u64()].to_u64()
+    let need=p.garden.needs_of[k]
+    if need==0 { return true }
+    let below=l.at(x,y-1,z)
+    let flags=p.data.flags[below.to_u64()]
+    let based=p.garden.base_of[k]!=0 && p.in_set(below,p.garden.base_of[k])
+    match need {
+        1 => based,
+        2 => flags&STURDY_CENTER!=0,
+        3 => {
+            for i in 0u64..4 { if p.flag(l,x+SIDE_X[i],y,z+SIDE_Z[i])&(IS_SOLID|HAS_LAVA)!=0 { return false } }
+            (based || p.data.kind_of[below.to_u64()].to_u64()==k) && p.flag(l,x,y+1,z)&HAS_FLUID==0
+        },
+        4 => {
+            if p.data.kind_of[below.to_u64()].to_u64()==k { return true }
+            if !based { return false }
+            for i in 0u64..4 { if p.flag(l,x+SIDE_X[i],y-1,z+SIDE_Z[i])&HAS_WATER!=0 { return true } }
+            false
+        },
+        5 => flags&STURDY_TOP!=0,
+        6 => (flags&(HAS_WATER|IS_SOURCE)==(HAS_WATER|IS_SOURCE) || based) && p.flag(l,x,y,z)&HAS_FLUID==0,
+        7 => flags&IS_AIR==0,
+        _ => based || flags&STURDY_CENTER!=0,
+    }
+}
+// The block a provider picks here, or -1 for none.
+pub fn Painter.gift(p: Painter,mut l: Land,at: u64,s: Voxel) -> i64 { p.give(mut l,p.garden.givers[at],s) }
+// The same, but keeps the present block when nothing is picked.
+pub fn Painter.gift_or_same(p: Painter,mut l: Land,at: u64,s: Voxel) -> u16 {
+    let v=p.gift(mut l,at,s)
+    if v<0 { l.at(s.x,s.y,s.z) } else { v.to_u16() }
+}
+priv fn noise_pick(list: Vec<u16>,v: f32) -> u16 {
+    let t=std.num.clamp((1.0f32+v)/2.0,0.0f32,0.9999f32)
+    list[(t*list.len().to_f32()).to_u64()]
+}
+priv fn Painter.slow(p: Painter,g: Giver,x: i64,y: i64,z: i64) -> f32 {
+    let k=g.slow_scale
+    p.garden.stills[g.slow].at((x.to_f32()*k).to_f64(),(y.to_f32()*k).to_f64(),(z.to_f32()*k).to_f64())
+}
+priv fn Painter.give(p: Painter,mut l: Land,g: Giver,s: Voxel) -> i64 {
+    match g.kind {
+        .Plain => g.state.to_i64(),
+        .Weighted => {
+            let total=0u64
+            for w in g.weights { total+=w }
+            let v=l.dice.below(total)
+            for i in 0u64..g.weights.len() {
+                if v<g.weights[i] { return g.states[i].to_i64() }
+                v-=g.weights[i]
+            }
+            -1
+        },
+        .Noisy => noise_pick(g.states,p.quick(g,s)).to_i64(),
+        .Edge => {
+            if p.quick(g,s)<g.edge { return g.lows[l.dice.below(g.lows.len())].to_i64() }
+            if l.dice.real()<g.chance { g.states[l.dice.below(g.states.len())].to_i64() } else { g.state.to_i64() }
+        },
+        .Mixed => {
+            let v=p.slow(g,s.x,s.y,s.z).to_f64()
+            let low=g.variety[0].to_f64()
+            let high=(g.variety[1]+1).to_f64()
+            let n=(low+std.num.clamp((v+1.0)/2.0,0.0f64,1.0f64)*(high-low)).to_i64()
+            let list: Vec<u16> = []
+            for i in 0i64..n { list.push(noise_pick(g.states,p.slow(g,s.x+i*54545,s.y,s.z+i*34234))) }
+            noise_pick(list,p.quick(g,s)).to_i64()
+        },
+        .Random => if g.states.is_empty() { -1 } else { g.states[l.dice.below(g.states.len())].to_i64() },
+        .Number => {
+            let v=p.gift_or_same(mut l,g.parts[0],s)
+            p.data.with(v,g.field,"${g.values.whole(mut l.dice)}").to_i64()
+        },
+        .Turned => {
+            let side=if g.side>=0 { g.side } else { l.dice.below(6).to_i64() }
+            let v=p.gift_or_same(mut l,g.parts[0],s)
+            let name=(match side { 0 => "down", 1 => "up", 2 => "north", 3 => "south", 4 => "west", _ => "east" })
+            v=p.data.with(v,"axis",if side<2 { "y" } else if side<4 { "z" } else { "x" })
+            p.data.with(v,"facing",name).to_i64()
+        },
+        .Rules => {
+            for i in 0u64..g.checks.len() {
+                if !p.test(l,g.checks[i],s) { continue }
+                let v=p.gift(mut l,g.parts[i],s)
+                if v>=0 { return v }
+            }
+            if g.rest is .Some(other) { p.gift(mut l,other,s) } else { -1 }
+        },
+    }
+}
+priv fn Painter.quick(p: Painter,g: Giver,s: Voxel) -> f32 {
+    let k=g.scale.to_f64()
+    p.garden.stills[g.noise].at(s.x.to_f64()*k,s.y.to_f64()*k,s.z.to_f64()*k)
+}
+// Whether the biome of a block is in `mask`, as biome_of would say. The game
+// moves each 4-block cell centre by a hash of the cell, so which of the eight
+// cells around a block wins depends on the position alone. Working out only
+// that cell saves the climate search for the other seven.
+@overflow(wrap)
+priv fn Painter.fits(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,mask: u64) -> bool {
+    if p.in_tree&(~mask)==0 { return true }
+    let ax=x-2
+    let ay=std.num.clamp(y,-64i64,319i64)-2
+    let az=z-2
+    let pick=0u64
+    let best: f64=1000000.0
+    for i in 0u64..8 {
+        let ox=(i>>2).to_i64()
+        let oy=((i>>1)&1).to_i64()
+        let oz=(i&1).to_i64()
+        let qx=(ax>>2)+ox
+        let qy=(ay>>2)+oy
+        let qz=(az>>2)+oz
+        let s=shift_step(shift_step(shift_step(shift_step(shift_step(shift_step(w.zoom,qx),qy),qz),qx),qy),qz)
+        let dx=(ax&3).to_f64()/4.0-ox.to_f64()+shift_of(s)
+        s=shift_step(s,w.zoom.cast_signed())
+        let dy=(ay&3).to_f64()/4.0-oy.to_f64()+shift_of(s)
+        s=shift_step(s,w.zoom.cast_signed())
+        let dz=(az&3).to_f64()/4.0-oz.to_f64()+shift_of(s)
+        let far=dz*dz+dy*dy+dx*dx
+        if best>far { best=far; pick=i }
+    }
+    (mask>>p.biome(mut w,(ax>>2)+(pick>>2).to_i64(),(ay>>2)+((pick>>1)&1).to_i64(),(az>>2)+(pick&1).to_i64()))&1!=0
+}
+@overflow(wrap)
+@inline(always)
+priv fn shift_step(s: u64,add: i64) -> u64 { s*(s*6364136223846793005+1442695040888963407)+add.cast_unsigned() }
+@overflow(wrap)
+@inline(always)
+priv fn shift_of(s: u64) -> f64 { (((s.cast_signed()>>24)&1023).to_f64()/1024.0-0.5)*0.9 }

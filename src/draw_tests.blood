@@ -1,0 +1,167 @@
+namespace earthfinder;
+
+// Expected numbers come from Minecraft 26.4.1's own classes: WorldgenRandom,
+// XoroshiroRandomSource, Mth, BiomeManager, RandomState and Climate.
+priv const KNOWN_SEED: i64 = 1003488;
+priv const KNOWN_X: i64 = 12235456;
+priv const KNOWN_Z: i64 = -28569088;
+
+test "draw: feature streams match the game's WorldgenRandom over xoroshiro" {
+    let deco=decoration_seed(KNOWN_SEED.cast_unsigned(),KNOWN_X-16,KNOWN_Z+32)
+    assert deco==(-4699145723468958992i64).cast_unsigned()
+    let d=dice(deco,false)
+    d.again(deco+7+90000)
+    assert d.below(16)==4
+    assert d.below(10)==8
+    assert d.long()==6880466759254752110
+    assert d.real()==0.5395447f32
+    assert d.double()==0.17448509903868947
+    assert d.flip()
+    assert d.normal()==1.4316784301068997
+    // A new feature seed keeps the spare bell value.
+    d.again(deco+8+90000)
+    assert d.normal()== -0.0967099249347501
+    assert d.normal()== -0.13167791101214027
+}
+test "draw: carver streams match the game's WorldgenRandom over the 48-bit generator" {
+    let d=carver_dice(KNOWN_SEED.cast_unsigned(),-5,11)
+    assert d.below(15)==1
+    assert d.below(16)==9
+    assert d.long()==(-6837095634373545679i64).cast_unsigned()
+    assert d.real()==0.06056726f32
+    assert d.double()==0.6805300494215601
+}
+test "draw: positional streams, block hashes and the biome zoom seed match the game" {
+    let root=generator(KNOWN_SEED)
+    let named=root.named(label_key("minecraft:terrain"))
+    assert named.next()==3289140779814677086
+    assert named.next()==6689082340579407416
+    let at=root.at(KNOWN_X+3,-61,KNOWN_Z-5)
+    assert at.next()==(-6874831278323116077i64).cast_unsigned()
+    assert at.below(7)==2
+    assert at.real()==0.13518935f32
+    assert at.double()==0.6411382715219549
+    assert block_hash(KNOWN_X+3,-61,KNOWN_Z-5)==124645454228147
+    assert block_hash(-7,300,123456789)==41048933864070
+    assert zoom_seed(KNOWN_SEED.cast_unsigned())==7756140055559477943
+    assert zoom_seed((-1i64).cast_unsigned())==6759447113877070610
+}
+
+priv fn job_error(text: str) -> str {
+    if (try draw_jobs(text)).err() is .Some(e) { return e.message }
+    ""
+}
+test "draw: a job file names a frame, a seed and a centre on the map grid, each once" {
+    let jobs=draw_jobs("\n7 -12 64 0\n\n8 99 -29998912 29998848\n")?
+    assert jobs.len()==2
+    assert jobs[0].frame=="7" && jobs[0].seed== -12 && jobs[0].x==64 && jobs[0].z==0
+    assert jobs[1].frame=="8" && jobs[1].x== -29998912 && jobs[1].z==29998848
+    assert draw_jobs("")?.is_empty()
+    assert job_error("7 1 64").contains("needs a frame, a seed, x and z")
+    assert job_error("7 1 64 0 5").contains("needs a frame, a seed, x and z")
+    assert job_error("seven 1 64 0")!=""
+    assert job_error("7 one 64 0")!=""
+    assert job_error("7 1 0 0").contains("not centered")
+    assert job_error("7 1 64 64").contains("not centered")
+    assert job_error("7 1 30000064 0").contains("not centered")
+    assert job_error("7 1 64 0\n7 2 192 0").contains("listed twice")
+    assert job_error("7 1 64 0\n8 1 192 0").contains("used twice")
+}
+test "draw: a finished wall is one folder with the palette, twelve maps and their centres" {
+    provide { std.sys.Host } {
+        let t=std.test.TempDir.with_prefix("draw")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root=t.path()
+        let palette=[(i%251).to_u8() for i in 0u64..1024]
+        let pixels=[(i/16384*20+i%7).to_u8() for i in 0u64..WALL_PIXELS]
+        let job=DrawJob { frame:"31",seed:-5,x:-192,z:256 }
+        save_wall(root,job,palette,pixels)?
+        let names=[e.name.clone() for e in std.sys.Fs.list(root)?]
+        assert names.len()==1 && names[0]=="31"
+        let dir="$root/31"
+        assert std.sys.Fs.list(dir)?.len()==15
+        assert read_file("$dir/palette.bin")?==palette
+        for i in 0u64..12 { assert read_file("$dir/map-$i.bin")?==pixels[i*16384..(i+1)*16384].to_vec() }
+        assert read_text("$dir/center.txt")?=="-5 -192 256\n"
+        let maps=std.text.lines(read_text("$dir/maps.txt")?)
+        assert maps.len()==12
+        assert maps[0]=="0 -384 128" && maps[3]=="3 0 128" && maps[4]=="4 -384 256" && maps[11]=="11 0 384"
+        // A wall is never drawn over an old one.
+        assert (try save_wall(root,job,palette,pixels)).is_err()
+    }
+}
+test "film-draw explains how to make missing tables" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t=std.test.TempDir.with_prefix("draw")?
+        defer std.test.TempDir.close_quiet(move t)
+        let root=t.path()
+        write_text("$root/jobs.tsv","1 2 64 0\n")?
+        let e=(try film_draw(["$root/jobs.tsv","$root/out","$root/none"])).err()
+        assert e is .Some(p) && p.message.contains("verify/run.sh draw-tables $root/none")
+        assert !(std.sys.Fs.exists("$root/out") ?? true)
+    }
+}
+
+// Tables come from the player's own server jar: bash verify/run.sh draw-tables
+priv fn test_painter() -> Option<Painter> needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    let dir=std.sys.Env.var("DRAW_TABLES") ?? "${cache_root()}/draw-tables"
+    if !(std.sys.Fs.exists("$dir/states.bin") ?? false) {
+        std.sys.Stdio.eprintln("Skipped: no drawing tables in $dir. Make them with: bash verify/run.sh draw-tables")
+        return .None
+    }
+    .Some(load_painter(dir)?)
+}
+test "draw: noise, climate and biomes match the game at known places" {
+    provide { std.sys.Host } {
+        let .Some(p)=test_painter()? else { return }
+        let w=p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z)
+        let x=KNOWN_X.to_f64()
+        let z=KNOWN_Z.to_f64()
+        assert p.noise_at(w,p.surface_noise,x,z)== -0.1042171f32
+        assert p.noise_at(w,p.surface_noise,x+101.0,z-77.0)==0.29396737f32
+        assert p.noise_at(w,p.surface_noise,x-250.0,z+190.0)== -0.25367284f32
+        assert p.noise_at(w,p.second_noise,x,z)==0.24961822f32
+        assert p.noise_at(w,p.second_noise,x-250.0,z+190.0)== -0.06715515f32
+        assert p.noise_at(w,p.band_noise,x+101.0,z-77.0)== -0.08011487f32
+        let climate: [f32;6]=[0.44881657,0.043710966,0.124676965,-0.5673982,0.32568982,0.34162256]
+        for i in 0u64..6 { assert p.graph.eval(p.book,mut w.field,p.climate[i],KNOWN_X+40,64,KNOWN_Z-100)==climate[i] }
+        // Here a climate value sits above the top of a range. The game counts
+        // the top as outside, which makes these cells deep_dark, not savanna.
+        assert p.data.biomes[p.biome(mut w,3058823,-15,-7142250)]=="deep_dark"
+        assert p.data.biomes[p.biome(mut w,3058802,-10,-7142259)]=="deep_dark"
+        // Each block takes its biome from a nearby cell chosen by the zoom seed.
+        let fuzz: [i64;8]=[12235476,-28569268,12235396,-28569261,12235496,-28569261,12235251,-28569240]
+        let names: [str;4]=["forest","sparse_jungle","stony_peaks","jungle"]
+        for i in 0u64..4 { assert p.data.biomes[p.biome_of(mut w,fuzz[i*2],70,fuzz[i*2+1])]==names[i] }
+        assert p.data.biomes[p.biome(mut w,12235476>>2,70>>2,-28569268>>2)]=="stony_peaks"
+    }
+}
+priv fn heights(l: Land,x: i64,z: i64,want: [i64;4]) -> bool {
+    l.top(1,x,z)==want[0] && l.top(3,x,z)==want[1] && l.top(4,x,z)==want[2] && l.top(5,x,z)==want[3]
+}
+test "draw: height maps follow every block placed, as the game's do" {
+    provide { std.sys.Host } {
+        let .Some(p)=test_painter()? else { return }
+        let l=p.land(p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z))
+        let x=KNOWN_X+5
+        let z=KNOWN_Z+9
+        l.x0=(x>>4)*16-16
+        l.z0=(z>>4)*16-16
+        let leaves=p.data.state("oak_leaves")?
+        // World surface, ocean floor, motion blocking, and the same without leaves.
+        assert heights(l,x,z,[-64,-64,-64,-64])
+        p.put(mut l,x,10,z,p.stone)
+        assert heights(l,x,z,[11,11,11,11])
+        p.put(mut l,x,12,z,leaves)
+        assert heights(l,x,z,[13,13,13,11])
+        p.put(mut l,x,14,z,p.water)
+        assert heights(l,x,z,[15,13,15,15])
+        p.put(mut l,x,14,z,0)
+        assert heights(l,x,z,[13,13,13,11])
+        p.put(mut l,x,12,z,0)
+        assert heights(l,x,z,[11,11,11,11])
+        // Features may only change the 3 x 3 chunks around the current one.
+        p.put(mut l,l.x0+48,10,z,p.stone)
+        assert l.at(l.x0+48,10,z)==0 && l.top(1,l.x0+48,z)== -64
+    }
+}

@@ -1,0 +1,1244 @@
+namespace earthfinder;
+
+// Trees: a trunk, leaves around its ends, and decorations. The order of every
+// random draw follows the game, so each tree gets its own shape.
+pub enum TrunkKind { Straight, Forking, Giant, MegaJungle, DarkOak, Fancy, Cherry, Poplar, Bending, Upwards }
+pub enum LeafKind { Blob, Bush, Fancy, Acacia, Pine, Spruce, MegaJungle, MegaPine, DarkOak, Scatter, Cherry, Poplar }
+pub enum DecorKind { TrunkVine, Ground, OnLeaves, OnLogs, Hive, Cocoa, Heart, LeafVine, PaleMoss, Litter, Shelf }
+pub struct Decor { pub kind: DecorKind,pub giver: u64,pub chance: [f32;3],pub n: [i64;3],pub sides: Vec<i64> }
+pub struct Root {
+    pub rise: Spread
+    pub giver: u64
+    pub above: u64
+    pub above_chance: f32
+    pub through: u64
+    pub muddy_in: u64
+    pub muddy: u64
+    pub wide: i64
+    pub long: u64
+    pub skew: f32
+}
+pub struct Tree {
+    pub trunk: TrunkKind
+    pub base: i64
+    pub extra: [u64;2]
+    pub logs: u64
+    pub leaves: u64
+    pub below: u64
+    pub leaf: LeafKind
+    pub radius: Spread
+    pub offset: Spread
+    // Height of the leaves, or the bare trunk under them.
+    pub depth: Spread
+    pub tries: i64
+    pub holes: [f32;4]
+    // Trunk details by kind.
+    pub a: Spread
+    pub b: Spread
+    pub c: Spread
+    pub low_leaves: i64
+    pub branchy: f32
+    pub through: u64
+    pub limit: i64
+    pub upper_limit: i64
+    pub sizes: [i64;3]
+    pub layers: u64
+    pub clipped: i64
+    pub vines_ok: bool
+    pub decor: Vec<Decor>
+    pub root: Option<Root>
+}
+pub fn Garden.read_tree(mut g: Garden,d: DrawData,v: std.json.Value) -> u64 fails { Problem } {
+    let trunk=part(v,"trunk_placer")?
+    let leaf=part(v,"foliage_placer")?
+    let size=part(v,"minimum_size")?
+    let t=Tree { trunk:.Straight,base:get_int(trunk,"base_height")?,extra:[get_int(trunk,"height_rand_a")?.to_u64()+1,get_int(trunk,"height_rand_b")?.to_u64()+1],
+        logs:g.giver(d,part(v,"trunk_provider")?)?,leaves:g.giver(d,part(v,"foliage_provider")?)?,below:g.giver(d,part(v,"below_trunk_provider")?)?,
+        leaf:.Blob,radius:spread_of(leaf,"radius")?,offset:spread_of(leaf,"offset")?,depth:nothing_spread(),tries:0,holes:[0.0,0.0,0.0,0.0],
+        a:nothing_spread(),b:nothing_spread(),c:nothing_spread(),low_leaves:0,branchy:0.0,through:0,limit:opt_int(size,"limit",1)?,
+        upper_limit:opt_int(size,"upper_limit",1)?,sizes:[opt_int(size,"lower_size",0)?,opt_int(size,"middle_size",1)?,opt_int(size,"upper_size",1)?],
+        layers:if bare(get_text(size,"type")?)=="three_layers_feature_size" { 3 } else { 2 },clipped:opt_int(size,"min_clipped_height",-1)?,
+        vines_ok:opt_flag(v,"ignore_vines",false),decor:g.decor(d,part(v,"decorators")?)?,root:.None }
+    for key in ["height","foliage_height","crown_height","trunk_height"] { if leaf.get_view(key) is .Some(x) { t.depth=read_spread(x)? } }
+    let kind=bare(get_text(trunk,"type")?)
+    match kind {
+        "straight_trunk_placer" => {},
+        "forking_trunk_placer" => { t.trunk=.Forking },
+        "giant_trunk_placer" => { t.trunk=.Giant },
+        "mega_jungle_trunk_placer" => { t.trunk=.MegaJungle },
+        "dark_oak_trunk_placer" => { t.trunk=.DarkOak },
+        "fancy_trunk_placer" => { t.trunk=.Fancy },
+        "cherry_trunk_placer" => {
+            t.trunk=.Cherry
+            t.a=spread_of(trunk,"branch_count")?
+            t.b=spread_of(trunk,"branch_horizontal_length")?
+            t.c=spread_of(trunk,"branch_end_offset_from_top")?
+            let start=part(trunk,"branch_start_offset_from_top")?
+            t.low_leaves=get_int(start,"min_inclusive")?
+            t.tries=get_int(start,"max_inclusive")?
+        },
+        "poplar_trunk_placer" => {
+            t.trunk=.Poplar
+            t.a=spread_of(trunk,"trunk_height_above_branches")?
+            t.b=spread_of(trunk,"branch_amount")?
+        },
+        "bending_trunk_placer" => {
+            t.trunk=.Bending
+            t.low_leaves=get_int(trunk,"min_height_for_leaves")?
+            t.a=spread_of(trunk,"bend_length")?
+        },
+        "upwards_branching_trunk_placer" => {
+            t.trunk=.Upwards
+            t.a=spread_of(trunk,"extra_branch_steps")?
+            t.b=spread_of(trunk,"extra_branch_length")?
+            t.branchy=get_float(trunk,"place_branch_per_log_probability")?.to_f32()
+            t.through=g.block_set(d,part(trunk,"can_grow_through")?)?
+        },
+        _ => fail Problem { message:"Unknown trunk $kind" },
+    }
+    let shape=bare(get_text(leaf,"type")?)
+    match shape {
+        "blob_foliage_placer" => {},
+        "bush_foliage_placer" => { t.leaf=.Bush },
+        "fancy_foliage_placer" => { t.leaf=.Fancy },
+        "acacia_foliage_placer" => { t.leaf=.Acacia },
+        "pine_foliage_placer" => { t.leaf=.Pine },
+        "spruce_foliage_placer" => { t.leaf=.Spruce },
+        "jungle_foliage_placer" => { t.leaf=.MegaJungle },
+        "mega_pine_foliage_placer" => { t.leaf=.MegaPine },
+        "dark_oak_foliage_placer" => { t.leaf=.DarkOak },
+        "random_spread_foliage_placer" => {
+            t.leaf=.Scatter
+            t.tries=get_int(leaf,"leaf_placement_attempts")?
+        },
+        "cherry_foliage_placer" => {
+            t.leaf=.Cherry
+            t.holes=[get_float(leaf,"wide_bottom_layer_hole_chance")?.to_f32(),get_float(leaf,"corner_hole_chance")?.to_f32(),
+                get_float(leaf,"hanging_leaves_chance")?.to_f32(),get_float(leaf,"hanging_leaves_extension_chance")?.to_f32()]
+        },
+        "poplar_foliage_placer" => {
+            t.leaf=.Poplar
+            t.holes[0]=get_float(leaf,"side_hole_chance")?.to_f32()
+        },
+        _ => fail Problem { message:"Unknown leaves $shape" },
+    }
+    if v.get_view("root_placer") is .Some(r) {
+        let m=part(r,"mangrove_root_placement")?
+        let up=part(r,"above_root_placement")?
+        t.root=.Some(Root { rise:spread_of(r,"trunk_offset_y")?,giver:g.giver(d,part(r,"root_provider")?)?,above:g.giver(d,part(up,"above_root_provider")?)?,
+            above_chance:get_float(up,"above_root_placement_chance")?.to_f32(),through:g.block_set(d,part(m,"can_grow_through")?)?,
+            muddy_in:g.block_set(d,part(m,"muddy_roots_in")?)?,muddy:g.giver(d,part(m,"muddy_roots_provider")?)?,
+            wide:get_int(m,"max_root_width")?,long:get_int(m,"max_root_length")?.to_u64(),skew:get_float(m,"random_skew_chance")?.to_f32() })
+    }
+    g.trees.push(move t)
+    g.trees.len()-1
+}
+
+// A set of positions that lists its members in the order of the game's hash
+// sets, because later random draws walk that order.
+pub struct SpotSet { pub spots: Vec<Voxel>,pub next: Vec<u32>,pub heads: Vec<u32> }
+pub fn spot_set() -> SpotSet { SpotSet { spots:[],next:[],heads:Vec.filled(16,0u32) } }
+@overflow(wrap)
+priv fn spot_hash(s: Voxel) -> u64 {
+    let h=((s.y+s.z*31)*31+s.x).cast_unsigned()&0xffffffff
+    h^(h>>16)
+}
+priv fn SpotSet.chain(mut t: SpotSet,i: u64) {
+    let slot=spot_hash(t.spots[i])&(t.heads.len()-1)
+    let at=t.heads[slot].to_u64()
+    if at==0 {
+        t.heads[slot]=(i+1).to_u32()
+        return
+    }
+    while t.next[at-1]!=0 { at=t.next[at-1].to_u64() }
+    t.next[at-1]=(i+1).to_u32()
+}
+pub fn SpotSet.has(t: SpotSet,s: Voxel) -> bool {
+    let at=t.heads[spot_hash(s)&(t.heads.len()-1)].to_u64()
+    while at!=0 {
+        let o=t.spots[at-1]
+        if o.x==s.x && o.y==s.y && o.z==s.z { return true }
+        at=t.next[at-1].to_u64()
+    }
+    false
+}
+pub fn SpotSet.add(mut t: SpotSet,s: Voxel) -> bool {
+    if t.has(s) { return false }
+    t.spots.push(s)
+    t.next.push(0)
+    if t.spots.len()*4>t.heads.len()*3 {
+        t.heads=Vec.filled(t.heads.len()*2,0u32)
+        for i in 0u64..t.next.len() { t.next[i]=0 }
+        for i in 0u64..t.spots.len() { t.chain(i) }
+    } else { t.chain(t.spots.len()-1) }
+    true
+}
+pub fn SpotSet.listed(t: SpotSet) -> Vec<Voxel> {
+    let out: Vec<Voxel> = Vec.with_capacity(t.spots.len())
+    for head in t.heads {
+        let at=head.to_u64()
+        while at!=0 {
+            out.push(t.spots[at-1])
+            at=t.next[at-1].to_u64()
+        }
+    }
+    out
+}
+// Listed from the lowest up, keeping the set's order within a layer.
+pub fn SpotSet.rising(t: SpotSet) -> Vec<Voxel> {
+    let all=t.listed()
+    if all.is_empty() { return all }
+    let low=all[0].y
+    let high=low
+    for s in all {
+        low=std.num.min(low,s.y)
+        high=std.num.max(high,s.y)
+    }
+    let out: Vec<Voxel> = Vec.with_capacity(all.len())
+    for y in low..high+1 { for s in all { if s.y==y { out.push(s) } } }
+    out
+}
+priv fn shuffle_spots(mut v: Vec<Voxel>,mut d: Dice) {
+    for k in 1u64..v.len() {
+        let i=v.len()-k
+        let j=d.below(i+1)
+        let old=v[i]
+        v[i]=v[j]
+        v[j]=old
+    }
+}
+pub struct Grown { pub logs: SpotSet,pub leaves: SpotSet,pub roots: SpotSet }
+// Where leaves start: a position, extra radius, and whether the trunk is two wide.
+@derive(Copy)
+pub struct Bud { pub s: Voxel,pub more: i64,pub double: bool }
+
+@inline(always)
+pub fn Painter.tree_space(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool {
+    let state=l.at(x,y,z)
+    p.data.flags[state.to_u64()]&IS_AIR!=0 || p.in_set(state,p.garden.open)
+}
+priv fn Painter.trunk_space(p: Painter,l: Land,t: Tree,x: i64,y: i64,z: i64) -> bool {
+    p.tree_space(l,x,y,z) || (t.through!=0 && p.in_set(l.at(x,y,z),t.through))
+}
+priv fn Painter.trunk_free(p: Painter,l: Land,t: Tree,x: i64,y: i64,z: i64) -> bool {
+    p.trunk_space(l,t,x,y,z) || p.flag(l,x,y,z)&IS_LOG!=0
+}
+priv fn Painter.log(p: Painter,mut l: Land,t: Tree,mut g: Grown,x: i64,y: i64,z: i64,axis: u64) -> bool {
+    if !p.trunk_space(l,t,x,y,z) { return false }
+    let s=Voxel { x,y,z }
+    let state=p.gift_or_same(mut l,t.logs,s)
+    if axis==1 { state=p.garden.lie_x[state.to_u64()] } else if axis==2 { state=p.garden.lie_z[state.to_u64()] }
+    let _=g.logs.add(s)
+    p.put(mut l,x,y,z,state)
+    true
+}
+priv fn Painter.soil(p: Painter,mut l: Land,t: Tree,mut g: Grown,x: i64,y: i64,z: i64) {
+    let s=Voxel { x,y,z }
+    let v=p.gift(mut l,t.below,s)
+    if v<0 { return }
+    let _=g.logs.add(s)
+    p.put(mut l,x,y,z,v.to_u16())
+}
+pub fn Painter.tree(p: Painter,mut l: Land,t: Tree,s: Voxel) -> bool {
+    let tall=t.base+l.dice.below(t.extra[0]).to_i64()+l.dice.below(t.extra[1]).to_i64()
+    let depth=(match t.leaf {
+        .Blob | .Bush | .Fancy | .MegaJungle => t.depth.low.to_i64(),
+        .Acacia => 0,
+        .DarkOak => 4,
+        .Spruce => std.num.max(4i64,tall-t.depth.whole(mut l.dice)),
+        _ => t.depth.whole(mut l.dice),
+    })
+    let radius=t.radius.whole(mut l.dice)
+    if t.leaf is .Pine { radius+=l.dice.below(std.num.max(tall-depth+1,1i64).to_u64()).to_i64() }
+    let o=s
+    if t.root is .Some(r) { o.y+=r.rise.whole(mut l.dice) }
+    if std.num.min(s.y,o.y)< -63 || std.num.max(s.y,o.y)+tall+1>320 { return false }
+    let free=p.headroom(l,t,tall,o)
+    if free<tall && (t.clipped<0 || free<t.clipped) { return false }
+    let g=Grown { logs:spot_set(),leaves:spot_set(),roots:spot_set() }
+    if t.root is .Some(r) { if !p.root_tree(mut l,r,mut g,s,o) { return false } }
+    let buds=p.trunk(mut l,t,mut g,free,o)
+    for b in buds { p.leaves(mut l,t,mut g,b,depth,radius) }
+    if g.logs.spots.is_empty() && g.leaves.spots.is_empty() { return false }
+    let decor: Vec<Voxel> = []
+    if !t.decor.is_empty() { p.decorate(mut l,t.decor,g,mut decor) }
+    p.settle(mut l,g,decor)
+    true
+}
+priv fn Painter.headroom(p: Painter,l: Land,t: Tree,tall: i64,o: Voxel) -> i64 {
+    for y in 0i64..tall+2 {
+        let r=if y<t.limit { t.sizes[0] } else if t.layers==3 && y<tall-t.upper_limit { t.sizes[1] } else { t.sizes[2] }
+        for x in -r..r+1 { for z in -r..r+1 {
+            if !p.trunk_free(l,t,o.x+x,o.y+y,o.z+z) || (!t.vines_ok && p.data.kind_of[l.at(o.x+x,o.y+y,o.z+z).to_u64()]==p.data.kind_of[p.garden.vine[0].to_u64()]) {
+                return y-2
+            }
+        } }
+    }
+    tall
+}
+priv fn Painter.trunk(p: Painter,mut l: Land,t: Tree,mut g: Grown,tall: i64,o: Voxel) -> Vec<Bud> {
+    let buds: Vec<Bud> = []
+    match t.trunk {
+        .Straight => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            for y in 0i64..tall { let _=p.log(mut l,t,mut g,o.x,o.y+y,o.z,0) }
+            buds.push(Bud { s:Voxel { x:o.x,y:o.y+tall,z:o.z },more:0,double:false })
+        },
+        .Forking => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            let lean=l.dice.below(4)
+            let from=tall-l.dice.below(4).to_i64()-1
+            let steps=3-l.dice.below(3).to_i64()
+            let x=o.x
+            let z=o.z
+            let end=-1000i64
+            for y in 0i64..tall {
+                if y>=from && steps>0 {
+                    x+=SIDE_X[lean]
+                    z+=SIDE_Z[lean]
+                    steps-=1
+                }
+                if p.log(mut l,t,mut g,x,o.y+y,z,0) { end=o.y+y+1 }
+            }
+            if end> -1000 { buds.push(Bud { s:Voxel { x,y:end,z },more:1,double:false }) }
+            x=o.x
+            z=o.z
+            let side=l.dice.below(4)
+            if side!=lean {
+                let y=from-l.dice.below(2).to_i64()-1
+                let n=1+l.dice.below(3).to_i64()
+                end=-1000
+                while y<tall && n>0 {
+                    if y>=1 {
+                        x+=SIDE_X[side]
+                        z+=SIDE_Z[side]
+                        if p.log(mut l,t,mut g,x,o.y+y,z,0) { end=o.y+y+1 }
+                    }
+                    y+=1
+                    n-=1
+                }
+                if end> -1000 { buds.push(Bud { s:Voxel { x,y:end,z },more:0,double:false }) }
+            }
+        },
+        .Giant | .MegaJungle => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            p.soil(mut l,t,mut g,o.x+1,o.y-1,o.z)
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z+1)
+            p.soil(mut l,t,mut g,o.x+1,o.y-1,o.z+1)
+            for y in 0i64..tall {
+                let _=p.log(mut l,t,mut g,o.x,o.y+y,o.z,0)
+                if y<tall-1 {
+                    let _=p.log(mut l,t,mut g,o.x+1,o.y+y,o.z,0)
+                    let _=p.log(mut l,t,mut g,o.x+1,o.y+y,o.z+1,0)
+                    let _=p.log(mut l,t,mut g,o.x,o.y+y,o.z+1,0)
+                }
+            }
+            buds.push(Bud { s:Voxel { x:o.x,y:o.y+tall,z:o.z },more:0,double:true })
+            if t.trunk is .MegaJungle {
+                let y=tall-2-l.dice.below(4).to_i64()
+                while y>tall/2 {
+                    let angle=l.dice.real()*6.2831855f32
+                    let x=0i64
+                    let z=0i64
+                    for b in 0i64..5 {
+                        x=(1.5f32+cos_step(p.sines,angle)*b.to_f32()).to_i64()
+                        z=(1.5f32+sin_step(p.sines,angle)*b.to_f32()).to_i64()
+                        let _=p.log(mut l,t,mut g,o.x+x,o.y+y-3+b/2,o.z+z,0)
+                    }
+                    buds.push(Bud { s:Voxel { x:o.x+x,y:o.y+y,z:o.z+z },more:-2,double:false })
+                    y-=2+l.dice.below(4).to_i64()
+                }
+            }
+        },
+        .DarkOak => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            p.soil(mut l,t,mut g,o.x+1,o.y-1,o.z)
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z+1)
+            p.soil(mut l,t,mut g,o.x+1,o.y-1,o.z+1)
+            let lean=l.dice.below(4)
+            let from=tall-l.dice.below(4).to_i64()
+            let steps=2-l.dice.below(3).to_i64()
+            let x=o.x
+            let z=o.z
+            let end=o.y+tall-1
+            for y in 0i64..tall {
+                if y>=from && steps>0 {
+                    x+=SIDE_X[lean]
+                    z+=SIDE_Z[lean]
+                    steps-=1
+                }
+                if p.flag(l,x,o.y+y,z)&(IS_AIR|IS_LEAVES)==0 { continue }
+                let _=p.log(mut l,t,mut g,x,o.y+y,z,0)
+                let _=p.log(mut l,t,mut g,x+1,o.y+y,z,0)
+                let _=p.log(mut l,t,mut g,x,o.y+y,z+1,0)
+                let _=p.log(mut l,t,mut g,x+1,o.y+y,z+1,0)
+            }
+            buds.push(Bud { s:Voxel { x,y:end,z },more:0,double:true })
+            for ox in -1i64..3 { for oz in -1i64..3 {
+                if ox>=0 && ox<=1 && oz>=0 && oz<=1 { continue }
+                if l.dice.below(3)>0 { continue }
+                for b in 0i64..l.dice.below(3).to_i64()+2 { let _=p.log(mut l,t,mut g,o.x+ox,end-b-1,o.z+oz,0) }
+                buds.push(Bud { s:Voxel { x:o.x+ox,y:end,z:o.z+oz },more:0,double:false })
+            } }
+        },
+        .Fancy => { p.fancy(mut l,t,mut g,tall,o,mut buds) },
+        .Cherry => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            let first=std.num.max(0i64,tall-1+l.dice.span(t.low_leaves,t.tries))
+            let second=std.num.max(0i64,tall-1+l.dice.span(t.low_leaves,t.tries-1))
+            if second>=first { second+=1 }
+            let n=t.a.whole(mut l.dice)
+            let high=if n==3 { tall } else if n>=2 { std.num.max(first,second)+1 } else { first+1 }
+            for y in 0i64..high { let _=p.log(mut l,t,mut g,o.x,o.y+y,o.z,0) }
+            if n==3 { buds.push(Bud { s:Voxel { x:o.x,y:o.y+high,z:o.z },more:0,double:false }) }
+            let side=l.dice.below(4)
+            buds.push(p.cherry_branch(mut l,t,mut g,tall,o,side,side,first,first<high-1))
+            if n>=2 { buds.push(p.cherry_branch(mut l,t,mut g,tall,o,side,(side+2)%4,second,second<high-1)) }
+        },
+        .Poplar => {
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            let up=tall-t.a.whole(mut l.dice)
+            for y in 0i64..tall {
+                let _=p.log(mut l,t,mut g,o.x,o.y+y,o.z,0)
+                let order: [u64;6]=[0,1,2,3,4,5]
+                for k in 0u64..5 {
+                    let i=5-k
+                    let j=l.dice.below(i+1)
+                    let old=order[i]
+                    order[i]=order[j]
+                    order[j]=old
+                }
+                if up-1!=y { continue }
+                let n=t.b.whole(mut l.dice)
+                for i in order {
+                    if i<2 || n<=0 { continue }
+                    n-=1
+                    let _=p.log(mut l,t,mut g,o.x+ALL_X[i],o.y+y,o.z+ALL_Z[i],if i<4 { 2 } else { 1 })
+                }
+            }
+            buds.push(Bud { s:Voxel { x:o.x,y:o.y+up,z:o.z },more:0,double:false })
+        },
+        .Bending => {
+            let side=l.dice.below(4)
+            let high=tall-1
+            let c=o
+            p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+            for i in 0i64..high+1 {
+                if i+1>=high+l.dice.below(2).to_i64() {
+                    c.x+=SIDE_X[side]
+                    c.z+=SIDE_Z[side]
+                }
+                let _=p.log(mut l,t,mut g,c.x,c.y,c.z,0)
+                if i>=t.low_leaves { buds.push(Bud { s:c,more:0,double:false }) }
+                c.y+=1
+            }
+            for _ in 0i64..t.a.whole(mut l.dice)+1 {
+                let _=p.log(mut l,t,mut g,c.x,c.y,c.z,0)
+                buds.push(Bud { s:c,more:0,double:false })
+                c.x+=SIDE_X[side]
+                c.z+=SIDE_Z[side]
+            }
+        },
+        .Upwards => {
+            for h in 0i64..tall {
+                let y=o.y+h
+                if p.log(mut l,t,mut g,o.x,y,o.z,0) && h<tall-1 && l.dice.real()<t.branchy {
+                    let side=l.dice.below(4)
+                    let long=t.b.whole(mut l.dice)
+                    let from=std.num.max(0i64,long-t.b.whole(mut l.dice)-1)
+                    let steps=t.a.whole(mut l.dice)
+                    let end=y+from
+                    let x=o.x
+                    let z=o.z
+                    let i=from
+                    while i<tall && steps>0 {
+                        if i>=1 {
+                            x+=SIDE_X[side]
+                            z+=SIDE_Z[side]
+                            end=y+i
+                            if p.log(mut l,t,mut g,x,y+i,z,0) { end=y+i+1 }
+                            buds.push(Bud { s:Voxel { x,y:y+i,z },more:0,double:false })
+                        }
+                        i+=1
+                        steps-=1
+                    }
+                    if end-y>1 {
+                        buds.push(Bud { s:Voxel { x,y:end,z },more:0,double:false })
+                        buds.push(Bud { s:Voxel { x,y:end-2,z },more:0,double:false })
+                    }
+                }
+                if h==tall-1 { buds.push(Bud { s:Voxel { x:o.x,y:y+1,z:o.z },more:0,double:false }) }
+            }
+        },
+    }
+    buds
+}
+priv fn Painter.cherry_branch(p: Painter,mut l: Land,t: Tree,mut g: Grown,tall: i64,o: Voxel,axis_side: u64,side: u64,from: i64,on: bool) -> Bud {
+    let axis=if axis_side%2==1 { 1u64 } else { 2u64 }
+    let c=Voxel { x:o.x,y:o.y+from,z:o.z }
+    let end_at=tall-1+t.c.whole(mut l.dice)
+    let longer=on || end_at<from
+    let out=t.b.whole(mut l.dice)+(if longer { 1 } else { 0 })
+    let e=Voxel { x:o.x+SIDE_X[side]*out,y:o.y+end_at,z:o.z+SIDE_Z[side]*out }
+    for _ in 0u64..(if longer { 2u64 } else { 1u64 }) {
+        c.x+=SIDE_X[side]
+        c.z+=SIDE_Z[side]
+        let _=p.log(mut l,t,mut g,c.x,c.y,c.z,axis)
+    }
+    let up=if e.y>c.y { 1i64 } else { -1i64 }
+    loop {
+        let rise=(e.y-c.y).abs()
+        let far=(e.x-c.x).abs()+rise+(e.z-c.z).abs()
+        if far==0 { return Bud { s:Voxel { x:e.x,y:e.y+1,z:e.z },more:0,double:false } }
+        if l.dice.real()<rise.to_f32()/far.to_f32() {
+            c.y+=up
+            let _=p.log(mut l,t,mut g,c.x,c.y,c.z,0)
+        } else {
+            c.x+=SIDE_X[side]
+            c.z+=SIDE_Z[side]
+            let _=p.log(mut l,t,mut g,c.x,c.y,c.z,axis)
+        }
+    }
+}
+// A straight limb between two points, either tested or built.
+priv fn Painter.limb(p: Painter,mut l: Land,t: Tree,mut g: Grown,a: Voxel,b: Voxel,build: bool) -> bool {
+    let dx=b.x-a.x
+    let dy=b.y-a.y
+    let dz=b.z-a.z
+    let n=std.num.max(dx.abs(),std.num.max(dy.abs(),dz.abs()))
+    if n==0 {
+        if build { let _=p.log(mut l,t,mut g,a.x,a.y,a.z,0) }
+        return true
+    }
+    let sx=dx.to_f32()/n.to_f32()
+    let sy=dy.to_f32()/n.to_f32()
+    let sz=dz.to_f32()/n.to_f32()
+    for i in 0i64..n+1 {
+        let ox=(0.5f32+i.to_f32()*sx).floor().to_i64()
+        let oy=(0.5f32+i.to_f32()*sy).floor().to_i64()
+        let oz=(0.5f32+i.to_f32()*sz).floor().to_i64()
+        if build {
+            let axis=if ox==0 && oz==0 { 0u64 } else if ox.abs()>=oz.abs() { 1u64 } else { 2u64 }
+            let _=p.log(mut l,t,mut g,a.x+ox,a.y+oy,a.z+oz,axis)
+        } else if !p.trunk_free(l,t,a.x+ox,a.y+oy,a.z+oz) { return false }
+    }
+    true
+}
+priv fn Painter.fancy(p: Painter,mut l: Land,t: Tree,mut g: Grown,room: i64,o: Voxel,mut buds: Vec<Bud>) {
+    let tall=room+2
+    let trunk=(tall.to_f64()*0.618).floor().to_i64()
+    p.soil(mut l,t,mut g,o.x,o.y-1,o.z)
+    let share=tall.to_f64()/13.0
+    let per=std.num.min(1i64,(1.382+share*share).floor().to_i64())
+    let top=o.y+trunk
+    let y=tall-5
+    let ends: Vec<(Voxel,i64)> = [(Voxel { x:o.x,y:o.y+y,z:o.z },top)]
+    while y>=0 {
+        // Width of the crown at this height.
+        let shape= -1.0f32
+        if !(y.to_f32()<tall.to_f32()*0.3) {
+            let r=tall.to_f32()/2.0
+            let side=r-y.to_f32()
+            let d=(r*r-side*side).sqrt()
+            shape=if side==0.0 { r*0.5 } else if side.abs()>=r { 0.0 } else { d*0.5 }
+        }
+        if !(shape<0.0) {
+            for _ in 0i64..per {
+                let r=shape.to_f64()*(l.dice.real().to_f64()+0.328)
+                let turn=(l.dice.real()*2.0).to_f64()*3.141592653589793
+                let x=r*turn.sin()+0.5
+                let z=r*turn.cos()+0.5
+                let a=Voxel { x:o.x+x.floor().to_i64(),y:o.y+y-1,z:o.z+z.floor().to_i64() }
+                if !p.limb(mut l,t,mut g,a,Voxel { x:a.x,y:a.y+5,z:a.z },false) { continue }
+                let dx=o.x-a.x
+                let dz=o.z-a.z
+                let low=a.y.to_f64()-(dx*dx+dz*dz).to_f64().sqrt()*0.381
+                let base=Voxel { x:o.x,y:if low>top.to_f64() { top } else { low.to_i64() },z:o.z }
+                if p.limb(mut l,t,mut g,base,a,false) { ends.push((a,base.y)) }
+            }
+        }
+        y-=1
+    }
+    let _=p.limb(mut l,t,mut g,o,Voxel { x:o.x,y:o.y+trunk,z:o.z },true)
+    for e in ends {
+        let keep=(e.1-o.y).to_f64()>=tall.to_f64()*0.2
+        let same=e.0.x==o.x && e.0.z==o.z && e.0.y==e.1
+        if keep && !same { let _=p.limb(mut l,t,mut g,Voxel { x:o.x,y:e.1,z:o.z },e.0,true) }
+    }
+    for e in ends { if (e.1-o.y).to_f64()>=tall.to_f64()*0.2 { buds.push(Bud { s:e.0,more:0,double:false }) } }
+}
+priv fn Painter.leaf(p: Painter,mut l: Land,t: Tree,mut g: Grown,x: i64,y: i64,z: i64) -> bool {
+    if !p.tree_space(l,x,y,z) { return false }
+    let s=Voxel { x,y,z }
+    let wet=p.flag(l,x,y,z)&(HAS_WATER|IS_SOURCE)==(HAS_WATER|IS_SOURCE)
+    let state=p.gift_or_same(mut l,t.leaves,s)
+    if wet { state=p.garden.wet[state.to_u64()] }
+    let _=g.leaves.add(s)
+    p.put(mut l,x,y,z,state)
+    true
+}
+priv fn Painter.leaf_row(p: Painter,mut l: Land,t: Tree,mut g: Grown,o: Voxel,r: i64,y: i64,double: bool) {
+    let more=if double { 1i64 } else { 0i64 }
+    for dx in -r..r+more+1 { for dz in -r..r+more+1 {
+        let ax=if double { std.num.min(dx.abs(),(dx-1).abs()) } else { dx.abs() }
+        let az=if double { std.num.min(dz.abs(),(dz-1).abs()) } else { dz.abs() }
+        let corner=ax==r && az==r
+        let skip=(match t.leaf {
+            .Blob => corner && (l.dice.below(2)==0 || y==0),
+            .Bush => corner && l.dice.below(2)==0,
+            .Fancy => (ax.to_f32()+0.5)*(ax.to_f32()+0.5)+(az.to_f32()+0.5)*(az.to_f32()+0.5)>(r*r).to_f32(),
+            .Acacia => if y==0 { (ax>1 || az>1) && ax!=0 && az!=0 } else { corner && r>0 },
+            .Pine | .Spruce => corner && r>0,
+            .MegaJungle | .MegaPine => ax+az>=7 || ax*ax+az*az>r*r,
+            .DarkOak => {
+                if y==0 && double && (dx== -r || dx>=r) && (dz== -r || dz>=r) { true }
+                else if y== -1 && !double { corner } else { y==1 && ax+az>r*2-2 }
+            },
+            .Cherry => {
+                if y== -1 && (ax==r || az==r) && l.dice.real()<t.holes[0] { true }
+                else if r>2 { corner || (ax+az>r*2-2 && l.dice.real()<t.holes[1]) } else { corner && l.dice.real()<t.holes[1] }
+            },
+            _ => false,
+        })
+        if !skip { let _=p.leaf(mut l,t,mut g,o.x+dx,o.y+y,o.z+dz) }
+    } }
+}
+priv fn Painter.leaves(p: Painter,mut l: Land,t: Tree,mut g: Grown,b: Bud,depth: i64,radius: i64) {
+    let offset=t.offset.whole(mut l.dice)
+    let o=b.s
+    match t.leaf {
+        .Blob => {
+            let y=offset
+            while y>=offset-depth {
+                p.leaf_row(mut l,t,mut g,o,std.num.max(radius+b.more-1-y/2,0i64),y,b.double)
+                y-=1
+            }
+        },
+        .Bush => {
+            let y=offset
+            while y>=offset-depth {
+                p.leaf_row(mut l,t,mut g,o,radius+b.more-1-y,y,b.double)
+                y-=1
+            }
+        },
+        .Fancy => {
+            let y=offset
+            while y>=offset-depth {
+                p.leaf_row(mut l,t,mut g,o,radius+(if y!=offset && y!=offset-depth { 1 } else { 0 }),y,b.double)
+                y-=1
+            }
+        },
+        .Acacia => {
+            let c=Voxel { x:o.x,y:o.y+offset,z:o.z }
+            p.leaf_row(mut l,t,mut g,c,radius+b.more,-1-depth,b.double)
+            p.leaf_row(mut l,t,mut g,c,radius-1,-depth,b.double)
+            p.leaf_row(mut l,t,mut g,c,radius+b.more-1,0,b.double)
+        },
+        .Pine => {
+            let r=0i64
+            let y=offset
+            while y>=offset-depth {
+                p.leaf_row(mut l,t,mut g,o,r,y,b.double)
+                if r>=1 && y==offset-depth+1 { r-=1 } else if r<radius+b.more { r+=1 }
+                y-=1
+            }
+        },
+        .Spruce => {
+            let r=l.dice.below(2).to_i64()
+            let most=1i64
+            let least=0i64
+            let y=offset
+            while y>= -depth {
+                p.leaf_row(mut l,t,mut g,o,r,y,b.double)
+                if r>=most {
+                    r=least
+                    least=1
+                    most=std.num.min(most+1,radius+b.more)
+                } else { r+=1 }
+                y-=1
+            }
+        },
+        .MegaJungle => {
+            let n=if b.double { depth } else { 1+l.dice.below(2).to_i64() }
+            let y=offset
+            while y>=offset-n {
+                p.leaf_row(mut l,t,mut g,o,radius+b.more+1-y,y,b.double)
+                y-=1
+            }
+        },
+        .MegaPine => {
+            let last=0i64
+            for y in o.y-depth+offset..o.y+offset+1 {
+                let down=o.y-y
+                let r=radius+b.more+(down.to_f32()/depth.to_f32()*3.5).floor().to_i64()
+                let jag=if down>0 && r==last && y&1==0 { r+1 } else { r }
+                p.leaf_row(mut l,t,mut g,Voxel { x:o.x,y,z:o.z },jag,0,b.double)
+                last=r
+            }
+        },
+        .DarkOak => {
+            let c=Voxel { x:o.x,y:o.y+offset,z:o.z }
+            p.leaf_row(mut l,t,mut g,c,radius+2,-1,b.double)
+            if b.double {
+                p.leaf_row(mut l,t,mut g,c,radius+3,0,true)
+                p.leaf_row(mut l,t,mut g,c,radius+2,1,true)
+                if l.dice.flip() { p.leaf_row(mut l,t,mut g,c,radius,2,true) }
+            } else { p.leaf_row(mut l,t,mut g,c,radius+1,0,false) }
+        },
+        .Scatter => {
+            let n=radius.to_u64()
+            let h=depth.to_u64()
+            for _ in 0i64..t.tries {
+                let a=l.dice.below(n).to_i64()
+                let b2=l.dice.below(n).to_i64()
+                let c=l.dice.below(h).to_i64()
+                let d=l.dice.below(h).to_i64()
+                let e=l.dice.below(n).to_i64()
+                let f=l.dice.below(n).to_i64()
+                let _=p.leaf(mut l,t,mut g,o.x+a-b2,o.y+c-d,o.z+e-f)
+            }
+        },
+        .Cherry => {
+            let c=Voxel { x:o.x,y:o.y+offset,z:o.z }
+            let r=radius+b.more-1
+            p.leaf_row(mut l,t,mut g,c,r-2,depth-3,b.double)
+            p.leaf_row(mut l,t,mut g,c,r-1,depth-4,b.double)
+            let y=depth-5
+            while y>=0 {
+                p.leaf_row(mut l,t,mut g,c,r,y,b.double)
+                y-=1
+            }
+            p.hanging_row(mut l,t,mut g,c,r,-1,b.double)
+            p.hanging_row(mut l,t,mut g,c,r-1,-2,b.double)
+        },
+        .Poplar => {
+            let c=Voxel { x:o.x,y:o.y+offset,z:o.z }
+            let r=radius+b.more-1
+            let flip=l.dice.flip()
+            p.poplar_row(mut l,t,mut g,c,r-2,depth-1,depth,flip)
+            p.poplar_row(mut l,t,mut g,c,r-1,depth-2,depth,flip)
+            p.poplar_row(mut l,t,mut g,c,r-1,depth-3,depth,flip)
+            let y=depth-4
+            while y>=1 {
+                p.poplar_row(mut l,t,mut g,c,r,y,depth,flip)
+                y-=1
+            }
+            let leaf=p.garden.givers[t.leaves].state
+            for dx in -r..r+1 { for dz in -r..r+1 {
+                let ax=dx.abs()
+                let az=dz.abs()
+                if ax+az>r*2-poplar_cut(dx,dz,r,false,flip)-2 { continue }
+                if !((az==0 && r-ax>=4) || (ax==0 && r-az>=4)) { continue }
+                let s=Voxel { x:c.x+dx,y:c.y+depth-4,z:c.z+dz }
+                if l.at(s.x,s.y,s.z)!=leaf { continue }
+                let log=p.gift_or_same(mut l,t.logs,s).to_u64()
+                let _=g.leaves.add(s)
+                p.put(mut l,s.x,s.y,s.z,if az==0 { p.garden.lie_x[log] } else { p.garden.lie_z[log] })
+            } }
+            p.poplar_row(mut l,t,mut g,c,r-1,0,depth,flip)
+            p.poplar_row(mut l,t,mut g,c,std.num.clamp(r-2,1i64,2i64),-1,depth,flip)
+        },
+    }
+}
+priv fn poplar_cut(dx: i64,dz: i64,r: i64,edge: bool,flip: bool) -> i64 {
+    let small=if flip { dx*dz>0 } else { dx*dz<0 }
+    if small { r-1 } else if edge { r+1 } else { r }
+}
+priv fn Painter.poplar_row(p: Painter,mut l: Land,t: Tree,mut g: Grown,o: Voxel,r: i64,y: i64,depth: i64,flip: bool) {
+    let edge=depth-1==y || depth-2==y
+    for dx in -r..r+1 { for dz in -r..r+1 {
+        let ax=dx.abs()
+        let az=dz.abs()
+        if edge && (ax==r || az==r) { continue }
+        let more=if l.dice.real()<=t.holes[0] { 1i64 } else { 0i64 }
+        if ax+az<=r*2-(poplar_cut(dx,dz,r,edge,flip)+more) { let _=p.leaf(mut l,t,mut g,o.x+dx,o.y+y,o.z+dz) }
+    } }
+}
+priv fn Painter.hanging_row(p: Painter,mut l: Land,t: Tree,mut g: Grown,o: Voxel,r: i64,y: i64,double: bool) {
+    p.leaf_row(mut l,t,mut g,o,r,y,double)
+    let more=if double { 1i64 } else { 0i64 }
+    for along in 0u64..4 {
+        let edge=(along+1)%4
+        let far=if edge==1 || edge==2 { r+more } else { r }
+        let c=Voxel { x:o.x+SIDE_X[edge]*far-SIDE_X[along]*r,y:o.y+y-1,z:o.z+SIDE_Z[edge]*far-SIDE_Z[along]*r }
+        for _ in -r..r+more {
+            if g.leaves.has(Voxel { x:c.x,y:c.y+1,z:c.z }) && p.hang(mut l,t,mut g,o,c,t.holes[2]) {
+                let _=p.hang(mut l,t,mut g,o,Voxel { x:c.x,y:c.y-1,z:c.z },t.holes[3])
+            }
+            c.x+=SIDE_X[along]
+            c.z+=SIDE_Z[along]
+        }
+    }
+}
+priv fn Painter.hang(p: Painter,mut l: Land,t: Tree,mut g: Grown,o: Voxel,c: Voxel,chance: f32) -> bool {
+    if (c.x-o.x).abs()+(c.y-o.y+1).abs()+(c.z-o.z).abs()>=7 { return false }
+    if l.dice.real()>chance { return false }
+    p.leaf(mut l,t,mut g,c.x,c.y,c.z)
+}
+
+// Mangrove roots grow down from the raised trunk before the trunk is built.
+priv fn Painter.root_space(p: Painter,l: Land,r: Root,s: Voxel) -> bool { p.tree_space(l,s.x,s.y,s.z) || p.in_set(l.at(s.x,s.y,s.z),r.through) }
+priv fn Painter.root_tree(p: Painter,mut l: Land,r: Root,mut g: Grown,s: Voxel,o: Voxel) -> bool {
+    for y in s.y..o.y { if !p.root_space(l,r,Voxel { x:s.x,y,z:s.z }) { return false } }
+    let all: Vec<Voxel> = [Voxel { x:o.x,y:o.y-1,z:o.z }]
+    for side in 0u64..4 {
+        let at=Voxel { x:o.x+SIDE_X[side],y:o.y,z:o.z+SIDE_Z[side] }
+        let some: Vec<Voxel> = []
+        if !p.root_path(mut l,r,at,side,o,mut some,0) { return false }
+        for q in some { all.push(q) }
+        all.push(at)
+    }
+    for q in all {
+        let old=l.at(q.x,q.y,q.z)
+        if p.in_set(old,r.muddy_in) {
+            let state=p.gift_or_same(mut l,r.muddy,q)
+            let _=g.roots.add(q)
+            p.put(mut l,q.x,q.y,q.z,state)
+            continue
+        }
+        if !p.root_space(l,r,q) { continue }
+        let state=p.gift_or_same(mut l,r.giver,q)
+        if p.data.flags[old.to_u64()]&HAS_WATER!=0 { state=p.garden.wet[state.to_u64()] }
+        let _=g.roots.add(q)
+        p.put(mut l,q.x,q.y,q.z,state)
+        if l.dice.real()<r.above_chance && p.airy(l,q.x,q.y+1,q.z) {
+            let up=Voxel { x:q.x,y:q.y+1,z:q.z }
+            let moss=p.gift_or_same(mut l,r.above,up)
+            let _=g.roots.add(up)
+            p.put(mut l,up.x,up.y,up.z,moss)
+        }
+    }
+    true
+}
+priv fn Painter.root_path(p: Painter,mut l: Land,r: Root,s: Voxel,side: u64,o: Voxel,mut out: Vec<Voxel>,layer: u64) -> bool {
+    if layer==r.long || out.len()>r.long { return false }
+    let below=Voxel { x:s.x,y:s.y-1,z:s.z }
+    let next=Voxel { x:s.x+SIDE_X[side],y:s.y,z:s.z+SIDE_Z[side] }
+    let far=(s.x-o.x).abs()+(s.y-o.y).abs()+(s.z-o.z).abs()
+    let ways: Vec<Voxel> = []
+    if far>r.wide-3 && far<=r.wide {
+        ways.push(below)
+        if l.dice.real()<r.skew { ways.push(Voxel { x:next.x,y:next.y-1,z:next.z }) }
+    } else if far>r.wide || l.dice.real()<r.skew { ways.push(below) } else { ways.push(if l.dice.flip() { next } else { below }) }
+    for q in ways {
+        if !p.root_space(l,r,q) { continue }
+        out.push(q)
+        if !p.root_path(mut l,r,q,side,o,mut out,layer+1) { return false }
+    }
+    true
+}
+
+pub fn Painter.fallen(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let stump=p.gift_or_same(mut l,f.givers[0],s)
+    p.put(mut l,s.x,s.y,s.z,stump)
+    if !f.before.is_empty() {
+        let g=Grown { logs:spot_set(),leaves:spot_set(),roots:spot_set() }
+        let _=g.logs.add(s)
+        let spare: Vec<Voxel> = []
+        p.decorate(mut l,f.before,g,mut spare)
+    }
+    let side=l.dice.below(4)
+    let n=f.spreads[0].whole(mut l.dice)-2
+    let out=2+l.dice.below(2).to_i64()
+    let c=Voxel { x:s.x+SIDE_X[side]*out,y:s.y+1,z:s.z+SIDE_Z[side]*out }
+    for _ in 0u64..6 {
+        if p.tree_space(l,c.x,c.y,c.z) && p.flag(l,c.x,c.y-1,c.z)&STURDY_TOP!=0 { break }
+        c.y-=1
+    }
+    let gap=0u64
+    for i in 0i64..n {
+        let x=c.x+SIDE_X[side]*i
+        let z=c.z+SIDE_Z[side]*i
+        if !p.tree_space(l,x,c.y,z) { return true }
+        if p.flag(l,x,c.y-1,z)&STURDY_TOP==0 {
+            gap+=1
+            if gap>2 { return true }
+        } else { gap=0 }
+    }
+    let g=Grown { logs:spot_set(),leaves:spot_set(),roots:spot_set() }
+    for i in 0i64..n {
+        let q=Voxel { x:c.x+SIDE_X[side]*i,y:c.y,z:c.z+SIDE_Z[side]*i }
+        let log=p.gift_or_same(mut l,f.givers[0],q).to_u64()
+        p.put(mut l,q.x,q.y,q.z,if side%2==1 { p.garden.lie_x[log] } else { p.garden.lie_z[log] })
+        let _=g.logs.add(q)
+    }
+    let spare: Vec<Voxel> = []
+    if !f.after.is_empty() { p.decorate(mut l,f.after,g,mut spare) }
+    true
+}
+priv fn lowest(logs: Vec<Voxel>,roots: Vec<Voxel>) -> Vec<Voxel> {
+    let out: Vec<Voxel> = []
+    if roots.is_empty() || (!logs.is_empty() && roots[0].y==logs[0].y) { for s in logs { out.push(s) } }
+    for s in roots { out.push(s) }
+    out
+}
+// Decorations are listed in out, as the game needs them after the tree.
+pub fn Painter.decorate(p: Painter,mut l: Land,list: Vec<Decor>,g: Grown,mut out: Vec<Voxel>) {
+    let logs=g.logs.rising()
+    let leaves=g.leaves.rising()
+    let roots=g.roots.rising()
+    for d in list { p.decor_one(mut l,d,logs,leaves,roots,mut out) }
+}
+priv fn Painter.mark(p: Painter,mut l: Land,mut out: Vec<Voxel>,x: i64,y: i64,z: i64,state: u16) {
+    out.push(Voxel { x,y,z })
+    p.put(mut l,x,y,z,state)
+}
+priv fn Painter.vines_around(p: Painter,mut l: Land,s: Voxel,chance: f32,mut out: Vec<Voxel>) {
+    // West, east, north, south, each with the vine on the side of the tree.
+    for side in [3u64,1,0,2] {
+        let yes=if chance<0.0 { l.dice.below(3)>0 } else { l.dice.real()<chance }
+        if !yes { continue }
+        let x=s.x+SIDE_X[side]
+        let z=s.z+SIDE_Z[side]
+        if !p.airy(l,x,s.y,z) { continue }
+        let vine=p.garden.vine[(side+2)%4]
+        p.mark(mut l,mut out,x,s.y,z,vine)
+        if chance<0.0 { continue }
+        let y=s.y-1
+        for _ in 0u64..4 {
+            if !p.airy(l,x,y,z) { break }
+            p.mark(mut l,mut out,x,y,z,vine)
+            y-=1
+        }
+    }
+}
+priv fn Painter.moss_rope(p: Painter,mut l: Land,s: Voxel,mut out: Vec<Voxel>) {
+    let y=s.y
+    while p.airy(l,s.x,y-1,s.z) && !(l.dice.real()<0.5) {
+        p.mark(mut l,mut out,s.x,y,s.z,p.garden.moss_rope)
+        y-=1
+    }
+    p.mark(mut l,mut out,s.x,y,s.z,p.garden.moss_tip)
+}
+priv fn Painter.decor_one(p: Painter,mut l: Land,d: Decor,logs: Vec<Voxel>,leaves: Vec<Voxel>,roots: Vec<Voxel>,mut out: Vec<Voxel>) {
+    match d.kind {
+        .TrunkVine => { for s in logs { p.vines_around(mut l,s,-1.0,mut out) } },
+        .LeafVine => { for s in leaves { p.vines_around(mut l,s,d.chance[0],mut out) } },
+        .Ground => {
+            let base=lowest(logs,roots)
+            if base.is_empty() { return }
+            for s in base {
+                if s.y!=base[0].y { continue }
+                p.ground_ring(mut l,mut out,d,s.x-1,s.y,s.z-1)
+                p.ground_ring(mut l,mut out,d,s.x+2,s.y,s.z-1)
+                p.ground_ring(mut l,mut out,d,s.x-1,s.y,s.z+2)
+                p.ground_ring(mut l,mut out,d,s.x+2,s.y,s.z+2)
+                for _ in 0u64..5 {
+                    let v=l.dice.below(64).to_i64()
+                    let x=v%8
+                    let z=v/8
+                    if x==0 || x==7 || z==0 || z==7 { p.ground_ring(mut l,mut out,d,s.x-3+x,s.y,s.z-3+z) }
+                }
+            }
+        },
+        .OnLeaves => {
+            let taken=spot_set()
+            let all=leaves.clone()
+            shuffle_spots(mut all,mut l.dice)
+            for s in all {
+                let k=d.sides[l.dice.below(d.sides.len())].to_u64()
+                let at=Voxel { x:s.x+ALL_X[k],y:s.y+ALL_Y[k],z:s.z+ALL_Z[k] }
+                if taken.has(at) || !(l.dice.real()<d.chance[0]) { continue }
+                let free=true
+                for i in 1i64..d.n[2]+1 { if free && !p.airy(l,s.x+ALL_X[k]*i,s.y+ALL_Y[k]*i,s.z+ALL_Z[k]*i) { free=false } }
+                if !free { continue }
+                for z in -d.n[0]..d.n[0]+1 { for y in -d.n[1]..d.n[1]+1 { for x in -d.n[0]..d.n[0]+1 {
+                    let _=taken.add(Voxel { x:at.x+x,y:at.y+y,z:at.z+z })
+                } } }
+                let state=p.gift_or_same(mut l,d.giver,at)
+                p.mark(mut l,mut out,at.x,at.y,at.z,state)
+            }
+        },
+        .OnLogs => {
+            let all=logs.clone()
+            shuffle_spots(mut all,mut l.dice)
+            for s in all {
+                let k=d.sides[l.dice.below(d.sides.len())].to_u64()
+                let at=Voxel { x:s.x+ALL_X[k],y:s.y+ALL_Y[k],z:s.z+ALL_Z[k] }
+                if !(l.dice.real()<=d.chance[0]) || !p.airy(l,at.x,at.y,at.z) { continue }
+                let state=p.gift_or_same(mut l,d.giver,at)
+                p.mark(mut l,mut out,at.x,at.y,at.z,state)
+            }
+        },
+        .Hive => {
+            if logs.is_empty() || l.dice.real()>=d.chance[0] { return }
+            let y=if leaves.is_empty() { std.num.min(logs[0].y+1+l.dice.below(3).to_i64(),logs[logs.len()-1].y) } else { std.num.max(leaves[0].y-1,logs[0].y+1) }
+            let all: Vec<Voxel> = []
+            for s in logs {
+                if s.y!=y { continue }
+                for side in 1u64..4 { all.push(Voxel { x:s.x+SIDE_X[side],y,z:s.z+SIDE_Z[side] }) }
+            }
+            if all.is_empty() { return }
+            shuffle_spots(mut all,mut l.dice)
+            for s in all {
+                if !p.airy(l,s.x,s.y,s.z) || !p.airy(l,s.x,s.y,s.z+1) { continue }
+                p.mark(mut l,mut out,s.x,s.y,s.z,p.garden.bee_nest)
+                for _ in 0u64..l.dice.below(2)+2 { let _=l.dice.below(599) }
+                return
+            }
+        },
+        .Cocoa => {
+            if l.dice.real()>=d.chance[0] || logs.is_empty() { return }
+            for s in logs {
+                if s.y-logs[0].y>2 { continue }
+                for side in 0u64..4 {
+                    if l.dice.real()>0.25 { continue }
+                    let x=s.x-SIDE_X[side]
+                    let z=s.z-SIDE_Z[side]
+                    if !p.airy(l,x,s.y,z) { continue }
+                    let _=l.dice.below(3)
+                    p.mark(mut l,mut out,x,s.y,z,p.garden.cocoa[side])
+                }
+            }
+        },
+        .Heart => {
+            if logs.is_empty() || l.dice.real()>=d.chance[0] { return }
+            let all=logs.clone()
+            shuffle_spots(mut all,mut l.dice)
+            for s in all {
+                let inner=true
+                for i in 0u64..6 { if inner && p.flag(l,s.x+ALL_X[i],s.y+ALL_Y[i],s.z+ALL_Z[i])&IS_LOG==0 { inner=false } }
+                if inner {
+                    p.mark(mut l,mut out,s.x,s.y,s.z,p.garden.heart)
+                    return
+                }
+            }
+        },
+        .PaleMoss => {
+            let all=logs.clone()
+            shuffle_spots(mut all,mut l.dice)
+            if all.is_empty() { return }
+            let low=all[0]
+            for s in all { if s.y<low.y { low=s } }
+            if l.dice.real()<d.chance[2] { let _=p.build(mut l,p.garden.moss_patch,Voxel { x:low.x,y:low.y+1,z:low.z }) }
+            for s in logs { if l.dice.real()<d.chance[1] && p.airy(l,s.x,s.y-1,s.z) { p.moss_rope(mut l,Voxel { x:s.x,y:s.y-1,z:s.z },mut out) } }
+            for s in leaves { if l.dice.real()<d.chance[0] && p.airy(l,s.x,s.y-1,s.z) { p.moss_rope(mut l,Voxel { x:s.x,y:s.y-1,z:s.z },mut out) } }
+        },
+        .Litter => {
+            let base=lowest(logs,roots)
+            if base.is_empty() { return }
+            let a=base[0]
+            let b=base[0]
+            for s in base {
+                if s.y!=base[0].y { continue }
+                a.x=std.num.min(a.x,s.x)
+                a.z=std.num.min(a.z,s.z)
+                b.x=std.num.max(b.x,s.x)
+                b.z=std.num.max(b.z,s.z)
+            }
+            for _ in 0i64..d.n[0] {
+                let x=l.dice.span(a.x-d.n[1],b.x+d.n[1])
+                let y=l.dice.span(a.y-d.n[2],a.y+d.n[2])
+                let z=l.dice.span(a.z-d.n[1],b.z+d.n[1])
+                let above=l.at(x,y+1,z)
+                if p.data.flags[above.to_u64()]&IS_AIR==0 && p.data.kind_of[above.to_u64()]!=p.data.kind_of[p.garden.vine[0].to_u64()] { continue }
+                if p.flag(l,x,y,z)&SOLID_RENDER==0 || l.top(5,x,z)>y+1 { continue }
+                let state=p.gift_or_same(mut l,d.giver,Voxel { x,y:y+1,z })
+                p.mark(mut l,mut out,x,y+1,z,state)
+            }
+        },
+        .Shelf => { p.shelves(mut l,mut out,d,logs) },
+    }
+}
+priv fn Painter.ground_ring(p: Painter,mut l: Land,mut out: Vec<Voxel>,d: Decor,x: i64,y: i64,z: i64) {
+    for dx in -2i64..3 { for dz in -2i64..3 {
+        if dx.abs()==2 && dz.abs()==2 { continue }
+        for down in 0i64..6 {
+            let at=Voxel { x:x+dx,y:y+2-down,z:z+dz }
+            let v=p.gift(mut l,d.giver,at)
+            if v>=0 {
+                p.mark(mut l,mut out,at.x,at.y,at.z,v.to_u16())
+                break
+            }
+            if down>2 && !p.airy(l,at.x,at.y,at.z) { break }
+        }
+    } }
+}
+priv fn Painter.is_shelf(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool { p.in_set(l.at(x,y,z),p.garden.shelf) }
+priv fn Painter.shelf_space(p: Painter,l: Land,x: i64,y: i64,z: i64) -> bool {
+    if p.flag(l,x,y,z)&REPLACEABLE==0 { return false }
+    let water=p.data.kind_of[p.water.to_u64()]
+    if p.data.kind_of[l.at(x,y,z).to_u64()]==water { return false }
+    for i in 0u64..4 { if p.data.kind_of[l.at(x+SIDE_X[i],y,z+SIDE_Z[i]).to_u64()]==water { return false } }
+    true
+}
+priv fn Painter.shelves(p: Painter,mut l: Land,mut out: Vec<Voxel>,d: Decor,logs: Vec<Voxel>) {
+    if l.dice.real()>=d.chance[0] || logs.is_empty() { return }
+    let first=logs[0]
+    let last=logs[logs.len()-1]
+    let fallen=first.y==last.y
+    let sides: [u64;2]=[0,2]
+    if fallen { if first.x==last.x { sides=[1,3] } } else {
+        sides[0]=l.dice.below(4)
+        sides[1]=(sides[0]+1)%4
+    }
+    for s in logs {
+        if !fallen && (s.y-first.y<1 || s.y-first.y>4) { continue }
+        for side in sides {
+            if l.dice.real()>0.25 { continue }
+            let x=s.x+SIDE_X[side]
+            let z=s.z+SIDE_Z[side]
+            if !p.shelf_space(l,x,s.y,z) { continue }
+            if fallen {
+                let near=false
+                for i in 0u64..4 {
+                    if p.is_shelf(l,x+SIDE_X[i],s.y,z+SIDE_Z[i]) || p.is_shelf(l,s.x+SIDE_X[i],s.y,s.z+SIDE_Z[i]) { near=true }
+                }
+                if near { continue }
+            } else if p.is_shelf(l,x,s.y-1,z) { continue }
+            let _=l.dice.below(2)
+            p.mark(mut l,mut out,x,s.y,z,p.garden.shelf_mushroom)
+            if !fallen { break }
+        }
+    }
+}
+
+// The game ends each tree by setting leaf distances from the logs, then
+// updating the blocks on the outer faces of all it placed. That drops vines
+// and tall plants that lost their support.
+@inline(always)
+priv fn peek_at(l: Land,x: i64,y: i64,z: i64) -> u16 { if y< -64 || y>319 { 0 } else { l.at(x,y,z) } }
+priv fn box_grow(mut lo: Voxel,mut hi: Voxel,s: Voxel) {
+    lo.x=std.num.min(lo.x,s.x)
+    lo.y=std.num.min(lo.y,s.y)
+    lo.z=std.num.min(lo.z,s.z)
+    hi.x=std.num.max(hi.x,s.x)
+    hi.y=std.num.max(hi.y,s.y)
+    hi.z=std.num.max(hi.z,s.z)
+}
+@inline(always)
+priv fn box_at(lo: Voxel,sy: u64,sz: u64,s: Voxel) -> u64 { ((s.x-lo.x).to_u64()*sy+(s.y-lo.y).to_u64())*sz+(s.z-lo.z).to_u64() }
+priv fn BlockKind.seen(k: BlockKind) -> view BlockKind { k }
+// The state step and value of a leaf's distance, or a value of -1.
+priv fn Painter.leaf_step(p: Painter,state: u16) -> (u64,i64) {
+    let k=p.data.kinds[p.data.kind_of[state.to_u64()].to_u64()].seen()
+    for f in k.fields { if f.name=="distance" { return (f.stride,((state.to_u64()-k.first)/f.stride%f.values.len()).to_i64()+1) } }
+    (0,-1)
+}
+priv fn Painter.is_value(p: Painter,state: u16,name: str,value: str) -> bool {
+    let k=p.data.kinds[p.data.kind_of[state.to_u64()].to_u64()].seen()
+    for f in k.fields { if f.name==name { return f.values[(state.to_u64()-k.first)/f.stride%f.values.len()]==value } }
+    false
+}
+priv fn Painter.settle(p: Painter,mut l: Land,g: Grown,decor: Vec<Voxel>) {
+    let lo=Voxel { x:1i64<<40,y:1i64<<40,z:1i64<<40 }
+    let hi=Voxel { x:-(1i64<<40),y:-(1i64<<40),z:-(1i64<<40) }
+    for s in g.roots.spots { box_grow(mut lo,mut hi,s) }
+    for s in g.logs.spots { box_grow(mut lo,mut hi,s) }
+    for s in g.leaves.spots { box_grow(mut lo,mut hi,s) }
+    for s in decor { box_grow(mut lo,mut hi,s) }
+    if lo.x>hi.x { return }
+    let sx=(hi.x-lo.x+1).to_u64()
+    let sy=(hi.y-lo.y+1).to_u64()
+    let sz=(hi.z-lo.z+1).to_u64()
+    let full=Vec.filled(sx*sy*sz,false)
+    for s in g.logs.spots { full[box_at(lo,sy,sz,s)]=true }
+    for s in decor { full[box_at(lo,sy,sz,s)]=true }
+    for s in g.roots.spots { full[box_at(lo,sy,sz,s)]=true }
+    // Nearest first, so each leaf gets its distance from the closest log.
+    let todo=g.logs.spots.clone()
+    let far: Vec<i64> = Vec.filled(todo.len(),0i64)
+    let scan=0u64
+    while scan<todo.len() {
+        let s=todo[scan]
+        let nd=far[scan]+1
+        scan+=1
+        for i in 0u64..6 {
+            let n=Voxel { x:s.x+ALL_X[i],y:s.y+ALL_Y[i],z:s.z+ALL_Z[i] }
+            if n.x<lo.x || n.x>hi.x || n.y<lo.y || n.y>hi.y || n.z<lo.z || n.z>hi.z { continue }
+            let at=box_at(lo,sy,sz,n)
+            if full[at] { continue }
+            let state=peek_at(l,n.x,n.y,n.z)
+            if p.data.flags[state.to_u64()]&IS_LEAVES==0 { continue }
+            let step=p.leaf_step(state)
+            if step.1<nd { continue }
+            p.put(mut l,n.x,n.y,n.z,(state.to_u64()-(step.1-nd).to_u64()*step.0).to_u16())
+            full[at]=true
+            if nd+1<7 {
+                todo.push(n)
+                far.push(nd)
+            }
+        }
+    }
+    for s in g.leaves.spots { full[box_at(lo,sy,sz,s)]=true }
+    let vine=p.data.kind_of[p.garden.vine[0].to_u64()].to_u64()
+    // Faces along z, then y, then x, in the game's loop order.
+    for x in 0u64..sx { for y in 0u64..sy {
+        let last=false
+        for z in 0u64..sz+1 {
+            let now=z<sz && full[(x*sy+y)*sz+z]
+            if !last && now { p.touch(mut l,Voxel { x:lo.x+x.to_i64(),y:lo.y+y.to_i64(),z:lo.z+z.to_i64() },2,vine) }
+            if last && !now { p.touch(mut l,Voxel { x:lo.x+x.to_i64(),y:lo.y+y.to_i64(),z:lo.z+z.to_i64()-1 },3,vine) }
+            last=now
+        }
+    } }
+    for z in 0u64..sz { for x in 0u64..sx {
+        let last=false
+        for y in 0u64..sy+1 {
+            let now=y<sy && full[(x*sy+y)*sz+z]
+            if !last && now { p.touch(mut l,Voxel { x:lo.x+x.to_i64(),y:lo.y+y.to_i64(),z:lo.z+z.to_i64() },0,vine) }
+            if last && !now { p.touch(mut l,Voxel { x:lo.x+x.to_i64(),y:lo.y+y.to_i64()-1,z:lo.z+z.to_i64() },1,vine) }
+            last=now
+        }
+    } }
+    for y in 0u64..sy { for z in 0u64..sz {
+        let last=false
+        for x in 0u64..sx+1 {
+            let now=x<sx && full[(x*sy+y)*sz+z]
+            if !last && now { p.touch(mut l,Voxel { x:lo.x+x.to_i64(),y:lo.y+y.to_i64(),z:lo.z+z.to_i64() },4,vine) }
+            if last && !now { p.touch(mut l,Voxel { x:lo.x+x.to_i64()-1,y:lo.y+y.to_i64(),z:lo.z+z.to_i64() },5,vine) }
+            last=now
+        }
+    } }
+}
+// One face: the block inside reacts to its neighbour, then the neighbour to it.
+priv fn Painter.touch(p: Painter,mut l: Land,c: Voxel,dir: u64,vine: u64) {
+    let n=Voxel { x:c.x+ALL_X[dir],y:c.y+ALL_Y[dir],z:c.z+ALL_Z[dir] }
+    let state=peek_at(l,c.x,c.y,c.z)
+    let near=peek_at(l,n.x,n.y,n.z)
+    let now=p.reshape(l,state,c,dir,near,vine)
+    if now!=state { p.put(mut l,c.x,c.y,c.z,now) }
+    let then=p.reshape(l,near,n,dir^1,now,vine)
+    if then!=near { p.put(mut l,n.x,n.y,n.z,then) }
+}
+// A block's new state after its neighbour in direction dir changed.
+priv fn Painter.reshape(p: Painter,l: Land,state: u16,s: Voxel,dir: u64,near: u16,vine: u64) -> u16 {
+    if p.data.flags[state.to_u64()]&IS_AIR!=0 { return state }
+    let k=p.data.kind_of[state.to_u64()].to_u64()
+    if k==vine { return p.vine_shape(l,state,s,dir,vine) }
+    if p.garden.tall[k] {
+        let lower=p.is_value(state,"half","lower")
+        if dir<2 && lower==(dir==1) && !(p.data.kind_of[near.to_u64()].to_u64()==k && p.is_value(near,"half","lower")!=lower) { return p.garden.air }
+        let ok=if lower { p.survives(l,state,s.x,s.y,s.z) } else {
+            let below=peek_at(l,s.x,s.y-1,s.z)
+            p.data.kind_of[below.to_u64()].to_u64()==k && p.is_value(below,"half","lower")
+        }
+        return if ok { state } else { p.garden.air }
+    }
+    let need=p.garden.needs_of[k]
+    if need==0 || need==NEEDS_CACTUS || need==NEEDS_CANE { return state }
+    if k==p.data.kind_of[p.garden.snow.to_u64()].to_u64() {
+        // Snow also rests on leaves, as when it falls.
+        let below=peek_at(l,s.x,s.y-1,s.z)
+        let ok=!p.in_set(below,p.garden.no_snow) && (p.in_set(below,p.garden.yes_snow) || p.data.flags[below.to_u64()]&(STURDY_TOP|FULL_BLOCK)!=0)
+        return if ok { state } else { p.garden.air }
+    }
+    let name=p.data.kinds[k].seen().name
+    if name=="mangrove_propagule" || name=="bamboo" { return state }
+    if p.survives(l,state,s.x,s.y,s.z) { state } else { p.garden.air }
+}
+priv fn Painter.vine_shape(p: Painter,l: Land,state: u16,s: Voxel,dir: u64,vine: u64) -> u16 {
+    if dir==0 { return state }
+    let st=state
+    if p.is_value(st,"up","true") && p.data.flags[peek_at(l,s.x,s.y+1,s.z).to_u64()]&(FULL_BLOCK|STURDY_BOTTOM)==0 { st=p.data.with(st,"up","false") }
+    let above=peek_at(l,s.x,s.y+1,s.z)
+    let hung=p.data.kind_of[above.to_u64()].to_u64()==vine
+    let faces=if p.is_value(st,"up","true") { 1u64 } else { 0u64 }
+    for side in 0u64..4 {
+        let name=["north","east","south","west"][side]
+        if !p.is_value(st,name,"true") { continue }
+        let f=p.data.flags[peek_at(l,s.x+SIDE_X[side],s.y,s.z+SIDE_Z[side]).to_u64()]
+        if f&FULL_BLOCK!=0 || f&(STURDY_TOP|STURDY_BOTTOM)==(STURDY_TOP|STURDY_BOTTOM) || (hung && p.is_value(above,name,"true")) { faces+=1 } else { st=p.data.with(st,name,"false") }
+    }
+    if faces==0 { p.garden.air } else { st }
+}

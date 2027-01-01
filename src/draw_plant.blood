@@ -1,0 +1,439 @@
+namespace earthfinder;
+
+// Features other than trees.
+pub fn Painter.build(p: Painter,mut l: Land,at: u64,s: Voxel) -> bool { p.build_one(mut l,p.garden.plants[at],s) }
+priv fn Painter.build_one(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    match f.kind {
+        .Nothing | .Template => false,
+        .Tree => p.tree(mut l,p.garden.trees[f.tree],s),
+        .Fallen => p.fallen(mut l,f,s),
+        .Simple => p.single(mut l,f,s),
+        .Chances => {
+            for i in 0u64..f.chances.len() { if l.dice.real()<f.chances[i] { return p.place(mut l,f.placed[i],s) } }
+            p.place(mut l,f.placed[f.chances.len()],s)
+        },
+        .Alike => {
+            let k=f.placed[l.dice.below(f.placed.len())]
+            p.place(mut l,k,s)
+        },
+        .Weighted => {
+            let total=0u64
+            for w in f.weights { total+=w }
+            let v=l.dice.below(total)
+            for i in 0u64..f.weights.len() {
+                if v<f.weights[i] { return p.place(mut l,f.placed[i],s) }
+                v-=f.weights[i]
+            }
+            false
+        },
+        .Coin => {
+            let k=if l.dice.flip() { f.placed[0] } else { f.placed[1] }
+            p.place(mut l,k,s)
+        },
+        .Sequence => {
+            for k in f.placed { if !p.place(mut l,k,s) { return false } }
+            true
+        },
+        .Overlay => {
+            let any=false
+            for k in f.placed { if p.place(mut l,k,s) { any=true } }
+            any
+        },
+        .Column => p.column(mut l,f,s),
+        .Blob => p.boulder(mut l,f,s),
+        .Disk => p.disk(mut l,f,s),
+        .Lake => p.lake(mut l,f,s),
+        .Iceberg => p.drift(mut l,f.state,s),
+        .BlueIce => p.blue(mut l,s),
+        .Spike => p.spike(mut l,f,s),
+        .BrownCap | .RedCap => p.cap(mut l,f,s),
+        .Bamboo => p.bamboo(mut l,f.r[0],s),
+        .Vines => {
+            if !p.airy(l,s.x,s.y,s.z) { return false }
+            for i in [1u64,2,3,4,5] {
+                let flags=p.flag(l,s.x+ALL_X[i],s.y+ALL_Y[i],s.z+ALL_Z[i])
+                if flags&FULL_BLOCK!=0 {
+                    let side: [u64;6]=[0,4,0,2,3,1]
+                    p.put(mut l,s.x,s.y,s.z,p.garden.vine[side[i]])
+                    return true
+                }
+            }
+            false
+        },
+        .CoralClaw => p.claw(mut l,f.placed[0],s),
+        .CoralTree => p.coral_tree(mut l,f.placed[0],s),
+        .Patch => p.patch(mut l,f,s),
+        .Roots => p.roots(mut l,f,s),
+        .Spring => p.spring(mut l,f,s),
+        .Ore => p.ore(mut l,f,s),
+        .Freeze => p.freeze(mut l,s),
+    }
+}
+priv fn Painter.single(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let v=p.gift(mut l,f.givers[0],s)
+    if v<0 { return false }
+    let state=v.to_u16()
+    if !p.survives(l,state,s.x,s.y,s.z) { return false }
+    let k=p.data.kind_of[state.to_u64()].to_u64()
+    if p.garden.tall[k] {
+        let above=p.flag(l,s.x,s.y+1,s.z)
+        if above&IS_AIR==0 && (above&HAS_FLUID!=0 || above&REPLACEABLE==0) { return false }
+        p.put(mut l,s.x,s.y,s.z,p.data.with(state,"half","lower"))
+        p.put(mut l,s.x,s.y+1,s.z,p.data.with(state,"half","upper"))
+    } else { p.put(mut l,s.x,s.y,s.z,state) }
+    true
+}
+priv fn Painter.column(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let size=[h.whole(mut l.dice) for h in f.spreads]
+    let total=0i64
+    for h in size { total+=h }
+    if total==0 { return false }
+    let y=s.y+f.n[0]
+    for i in 0i64..total {
+        if !p.test(l,f.checks[0],Voxel { x:s.x,y,z:s.z }) {
+            let extra=total-i
+            for j in 0u64..size.len() {
+                let k=if f.n[1]==1 { j } else { size.len()-1-j }
+                let cut=std.num.min(size[k],extra)
+                extra-=cut
+                size[k]-=cut
+            }
+            break
+        }
+        y+=f.n[0]
+    }
+    y=s.y
+    for j in 0u64..size.len() {
+        for _ in 0i64..size[j] {
+            let state=p.gift_or_same(mut l,f.givers[j],Voxel { x:s.x,y,z:s.z })
+            p.put(mut l,s.x,y,s.z,state)
+            y+=f.n[0]
+        }
+    }
+    true
+}
+priv fn Painter.boulder(p: Painter,mut l: Land,f: Plant,s0: Voxel) -> bool {
+    let s=s0
+    while s.y> -61 && !p.test(l,f.checks[0],Voxel { x:s.x,y:s.y-1,z:s.z }) { s.y-=1 }
+    if s.y<= -61 { return false }
+    for _ in 0u64..3 {
+        let xr=l.dice.below(2).to_i64()
+        let yr=l.dice.below(2).to_i64()
+        let zr=l.dice.below(2).to_i64()
+        let r=(xr+yr+zr).to_f32()*0.333+0.5
+        for z in -zr..zr+1 { for y in -yr..yr+1 { for x in -xr..xr+1 {
+            if (x*x+y*y+z*z).to_f64()<=(r*r).to_f64() { p.put(mut l,s.x+x,s.y+y,s.z+z,f.state) }
+        } } }
+        let dx=l.dice.below(2).to_i64()-1
+        let dy=l.dice.below(2).to_i64()
+        let dz=l.dice.below(2).to_i64()-1
+        s=Voxel { x:s.x+dx,y:s.y-dy,z:s.z+dz }
+    }
+    true
+}
+priv fn Painter.disk(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let any=false
+    let r=f.spreads[0].whole(mut l.dice)
+    for dz in -r..r+1 { for dx in -r..r+1 {
+        if dx*dx+dz*dz>r*r { continue }
+        let y=s.y+f.n[0]
+        while y>s.y-f.n[0]-1 {
+            let at=Voxel { x:s.x+dx,y,z:s.z+dz }
+            if p.test(l,f.checks[0],at) {
+                let v=p.gift(mut l,f.givers[0],at)
+                if v>=0 {
+                    p.put(mut l,at.x,y,at.z,v.to_u16())
+                    any=true
+                }
+            }
+            y-=1
+        }
+    } }
+    any
+}
+priv fn rim(grid: Vec<bool>,x: u64,z: u64,y: u64) -> bool {
+    let at=(x*16+z)*8+y
+    !grid[at] && ((x<15 && grid[at+128]) || (x>0 && grid[at-128]) || (z<15 && grid[at+8]) || (z>0 && grid[at-8]) || (y<7 && grid[at+1]) || (y>0 && grid[at-1]))
+}
+priv fn Painter.lake(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    if s.y<= -60 { return false }
+    let o=Voxel { x:s.x-8,y:s.y-4,z:s.z-8 }
+    let grid=Vec.filled(2048,false)
+    for _ in 0u64..l.dice.below(4)+4 {
+        let xr=l.dice.double()*6.0+3.0
+        let yr=l.dice.double()*4.0+2.0
+        let zr=l.dice.double()*6.0+3.0
+        let xp=l.dice.double()*(16.0-xr-2.0)+1.0+xr/2.0
+        let yp=l.dice.double()*(8.0-yr-4.0)+2.0+yr/2.0
+        let zp=l.dice.double()*(16.0-zr-2.0)+1.0+zr/2.0
+        for x in 1u64..15 { for z in 1u64..15 { for y in 1u64..7 {
+            let a=(x.to_f64()-xp)/(xr/2.0)
+            let b=(y.to_f64()-yp)/(yr/2.0)
+            let c=(z.to_f64()-zp)/(zr/2.0)
+            if a*a+b*b+c*c<1.0 { grid[(x*16+z)*8+y]=true }
+        } } }
+    }
+    let fluid=p.gift_or_same(mut l,f.givers[0],o)
+    for x in 0u64..16 { for z in 0u64..16 { for y in 0u64..8 {
+        if !rim(grid,x,z,y) { continue }
+        let at=Voxel { x:o.x+x.to_i64(),y:o.y+y.to_i64(),z:o.z+z.to_i64() }
+        let state=l.at(at.x,at.y,at.z)
+        let flags=p.data.flags[state.to_u64()]
+        if y>=4 && (state==p.water || state==p.lava) { return false }
+        if y<4 && flags&IS_SOLID==0 && state!=fluid { return false }
+        if !p.test(l,f.checks[0],at) { return false }
+    } } }
+    for x in 0u64..16 { for z in 0u64..16 { for y in 0u64..8 {
+        if !grid[(x*16+z)*8+y] { continue }
+        let at=Voxel { x:o.x+x.to_i64(),y:o.y+y.to_i64(),z:o.z+z.to_i64() }
+        if p.test(l,f.checks[1],at) { p.put(mut l,at.x,at.y,at.z,if y>=4 { p.garden.cave_air } else { fluid }) }
+    } } }
+    let barrier=p.gift_or_same(mut l,f.givers[1],o)
+    if p.data.flags[barrier.to_u64()]&IS_AIR!=0 { return true }
+    for x in 0u64..16 { for z in 0u64..16 { for y in 0u64..8 {
+        if !rim(grid,x,z,y) || (y>=4 && l.dice.below(2)==0) { continue }
+        let at=Voxel { x:o.x+x.to_i64(),y:o.y+y.to_i64(),z:o.z+z.to_i64() }
+        if p.flag(l,at.x,at.y,at.z)&IS_SOLID!=0 && p.test(l,f.checks[2],at) { p.put(mut l,at.x,at.y,at.z,barrier) }
+    } } }
+    true
+}
+priv fn Painter.cap(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let brown=f.kind is .BrownCap
+    let wide=f.n[0]
+    let tall=l.dice.below(3).to_i64()+4
+    if l.dice.below(12)==0 { tall*=2 }
+    if s.y< -63 || s.y+tall+1>319 { return false }
+    if !p.test(l,f.checks[0],Voxel { x:s.x,y:s.y-1,z:s.z }) { return false }
+    for dy in 0i64..tall+1 {
+        // The game asks for the radius with a height of -1, so a red cap needs
+        // no free room around its stem.
+        let r=if brown && dy>3 { wide } else { 0 }
+        for dx in -r..r+1 { for dz in -r..r+1 {
+            if p.flag(l,s.x+dx,s.y+dy,s.z+dz)&(IS_AIR|IS_LEAVES)==0 { return false }
+        } }
+    }
+    let low=if brown { tall } else { tall-3 }
+    for dy in low..tall+1 {
+        let r=if brown || dy<tall { wide } else { wide-1 }
+        for dx in -r..r+1 { for dz in -r..r+1 {
+            let ex=dx== -r || dx==r
+            let ez=dz== -r || dz==r
+            if brown && ex && ez { continue }
+            if !brown && dy<tall && ex==ez { continue }
+            let state=p.gift_or_same(mut l,f.givers[0],s)
+            p.mushroom(mut l,s.x+dx,s.y+dy,s.z+dz,state)
+        } }
+    }
+    for dy in 0i64..tall {
+        let state=p.gift_or_same(mut l,f.givers[1],s)
+        p.mushroom(mut l,s.x,s.y+dy,s.z,state)
+    }
+    true
+}
+priv fn Painter.mushroom(p: Painter,mut l: Land,x: i64,y: i64,z: i64,state: u16) {
+    let old=l.at(x,y,z)
+    if p.data.flags[old.to_u64()]&IS_AIR!=0 || p.in_set(old,p.garden.mushroom_space) { p.put(mut l,x,y,z,state) }
+}
+priv fn Painter.bamboo(p: Painter,mut l: Land,chance: f32,s: Voxel) -> bool {
+    if !p.airy(l,s.x,s.y,s.z) { return false }
+    if !p.survives(l,p.garden.bamboo[0],s.x,s.y,s.z) { return true }
+    let tall=l.dice.below(12).to_i64()+5
+    if l.dice.real()<chance {
+        let r=l.dice.below(4).to_i64()+1
+        for dx in -r..r+1 { for dz in -r..r+1 {
+            if dx*dx+dz*dz>r*r { continue }
+            let y=l.top(1,s.x+dx,s.z+dz)-1
+            if p.in_set(l.at(s.x+dx,y,s.z+dz),p.garden.podzol_bamboo) { p.put(mut l,s.x+dx,y,s.z+dz,p.garden.podzol) }
+        } }
+    }
+    let y=s.y
+    while y<s.y+tall && p.airy(l,s.x,y,s.z) {
+        p.put(mut l,s.x,y,s.z,p.garden.bamboo[0])
+        y+=1
+    }
+    if y-s.y>=3 { for i in 0u64..3 { p.put(mut l,s.x,y-i.to_i64(),s.z,p.garden.bamboo[i+1]) } }
+    true
+}
+priv fn Painter.coral_tree(p: Painter,mut l: Land,part: u64,s: Voxel) -> bool {
+    let c=s
+    for _ in 0u64..l.dice.below(3)+1 {
+        if !p.place(mut l,part,c) { return true }
+        c.y+=1
+    }
+    let n=l.dice.below(3)+2
+    let sides: [u64;4]=[0,1,2,3]
+    for i in 0u64..3 {
+        let a=3-i
+        let b=l.dice.below(a+1)
+        let old=sides[a]
+        sides[a]=sides[b]
+        sides[b]=old
+    }
+    for i in 0u64..n {
+        let d=sides[i]
+        let at=Voxel { x:c.x+SIDE_X[d],y:c.y,z:c.z+SIDE_Z[d] }
+        let run=0u64
+        for j in 0u64..l.dice.below(5)+2 {
+            if !p.place(mut l,part,at) { break }
+            run+=1
+            at.y+=1
+            if j==0 || (run>=2 && l.dice.real()<0.25) {
+                at.x+=SIDE_X[d]
+                at.z+=SIDE_Z[d]
+                run=0
+            }
+        }
+    }
+    true
+}
+priv fn Painter.claw(p: Painter,mut l: Land,part: u64,s: Voxel) -> bool {
+    if !p.place(mut l,part,s) { return false }
+    let d=l.dice.below(4)
+    let n=l.dice.below(2)+2
+    let sides: [u64;3]=[d,(d+1)%4,(d+3)%4]
+    for i in 0u64..2 {
+        let a=2-i
+        let b=l.dice.below(a+1)
+        let old=sides[a]
+        sides[a]=sides[b]
+        sides[b]=old
+    }
+    for i in 0u64..n {
+        let b=sides[i]
+        let long=l.dice.below(2)+1
+        let at=Voxel { x:s.x+SIDE_X[b],y:s.y,z:s.z+SIDE_Z[b] }
+        let step=Voxel { x:SIDE_X[b],y:0,z:SIDE_Z[b] }
+        let inner=0u64
+        if b==d { inner=l.dice.below(3)+2 } else {
+            at.y+=1
+            if l.dice.below(2)==1 { step=Voxel { x:0,y:1,z:0 } }
+            inner=l.dice.below(3)+3
+        }
+        for _ in 0u64..long {
+            if !p.place(mut l,part,at) { break }
+            at=Voxel { x:at.x+step.x,y:at.y+step.y,z:at.z+step.z }
+        }
+        at=Voxel { x:at.x-step.x,y:at.y-step.y+1,z:at.z-step.z }
+        for _ in 0u64..inner {
+            at.x+=SIDE_X[d]
+            at.z+=SIDE_Z[d]
+            if !p.place(mut l,part,at) { break }
+            if l.dice.real()<0.25 { at.y+=1 }
+        }
+    }
+    true
+}
+pub fn Painter.patch(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    let down=f.n[0]
+    let xr=f.spreads[1].whole(mut l.dice)+1
+    let zr=f.spreads[1].whole(mut l.dice)+1
+    let ground=spot_set()
+    for dx in -xr..xr+1 { for dz in -zr..zr+1 {
+        let ex=dx== -xr || dx==xr
+        let ez=dz== -zr || dz==zr
+        if ex && ez { continue }
+        if (ex || ez) && (f.r[2]==0.0 || l.dice.real()>f.r[2]) { continue }
+        let at=Voxel { x:s.x+dx,y:s.y,z:s.z+dz }
+        let n=0i64
+        while p.airy(l,at.x,at.y,at.z) && n<f.n[1] {
+            at.y+=down
+            n+=1
+        }
+        n=0
+        while !p.airy(l,at.x,at.y,at.z) && n<f.n[1] {
+            at.y-=down
+            n+=1
+        }
+        let base=Voxel { x:at.x,y:at.y+down,z:at.z }
+        if !p.airy(l,at.x,at.y,at.z) || p.flag(l,base.x,base.y,base.z)&(if down<0 { STURDY_TOP } else { STURDY_BOTTOM })==0 { continue }
+        let depth=f.spreads[0].whole(mut l.dice)
+        if f.r[0]>0.0 && l.dice.real()<f.r[0] { depth+=1 }
+        let low=base
+        let good=true
+        for i in 0i64..depth {
+            let state=p.gift_or_same(mut l,f.givers[0],low)
+            let old=l.at(low.x,low.y,low.z)
+            if p.data.kind_of[state.to_u64()]==p.data.kind_of[old.to_u64()] { continue }
+            if !p.in_set(old,f.sets[0]) {
+                good=i!=0
+                break
+            }
+            p.put(mut l,low.x,low.y,low.z,state)
+            low.y+=down
+        }
+        if good { let _=ground.add(base) }
+    } }
+    for g in ground.listed() {
+        if f.r[1]>0.0 && l.dice.real()<f.r[1] { let _=p.place(mut l,f.placed[0],Voxel { x:g.x,y:g.y-down,z:g.z }) }
+    }
+    !ground.spots.is_empty()
+}
+// A tree above a cave. The roots hanging in the cave stay out of sight.
+priv fn Painter.roots(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    if !p.airy(l,s.x,s.y,s.z) { return false }
+    for up in 0i64..f.n[3] {
+        let at=Voxel { x:s.x,y:s.y+up+1,z:s.z }
+        if l.top(1,at.x,at.z)<at.y { return true }
+        if !p.test(l,f.checks[0],at) { continue }
+        let free=true
+        for i in 1i64..f.n[0]+1 {
+            let flags=p.flag(l,at.x,at.y+i,at.z)
+            if flags&IS_AIR==0 && !(i+1<=f.n[4] && flags&HAS_WATER!=0) { free=false }
+        }
+        if !free { continue }
+        let below=p.flag(l,at.x,at.y-1,at.z)
+        if below&HAS_LAVA!=0 || below&IS_SOLID==0 { return true }
+        if !p.place(mut l,f.placed[0],at) { continue }
+        for y in s.y..s.y+up {
+            for _ in 0i64..f.n[2] {
+                let n=f.n[1].to_u64()
+                let a=l.dice.below(n).to_i64()
+                let b=l.dice.below(n).to_i64()
+                let c=l.dice.below(n).to_i64()
+                let d=l.dice.below(n).to_i64()
+                let q=Voxel { x:s.x+a-b,y,z:s.z+c-d }
+                if !p.in_set(l.at(q.x,y,q.z),f.sets[0]) { continue }
+                let state=p.gift_or_same(mut l,f.givers[0],q)
+                p.put(mut l,q.x,y,q.z,state)
+            }
+        }
+        return true
+    }
+    true
+}
+priv fn Painter.spring(p: Painter,mut l: Land,f: Plant,s: Voxel) -> bool {
+    if !p.in_set(l.at(s.x,s.y+1,s.z),f.sets[0]) || (f.n[0]==1 && !p.in_set(l.at(s.x,s.y-1,s.z),f.sets[0])) { return false }
+    if !p.airy(l,s.x,s.y,s.z) && !p.in_set(l.at(s.x,s.y,s.z),f.sets[0]) { return false }
+    let rock=0i64
+    let hole=0i64
+    for i in [0u64,2,3,4,5] {
+        let state=l.at(s.x+ALL_X[i],s.y+ALL_Y[i],s.z+ALL_Z[i])
+        if p.in_set(state,f.sets[0]) { rock+=1 }
+        if p.data.flags[state.to_u64()]&IS_AIR!=0 { hole+=1 }
+    }
+    if rock!=f.n[1] || hole!=f.n[2] { return false }
+    p.put(mut l,s.x,s.y,s.z,f.state)
+    true
+}
+priv fn Painter.freeze(p: Painter,mut l: Land,s: Voxel) -> bool {
+    for dx in 0i64..16 { for dz in 0i64..16 {
+        let x=s.x+dx
+        let z=s.z+dz
+        let y=l.top(4,x,z)
+        let biome=p.biome_of(mut l.w,x,y,z)
+        // Most biomes never get cold enough, whatever the height.
+        if p.weather.warmth[biome]>0.6 && !p.weather.patchy[biome] { continue }
+        let below=l.at(x,y-1,z)
+        if p.data.kind_of[below.to_u64()]==p.data.kind_of[p.water.to_u64()] && p.data.flags[below.to_u64()]&IS_SOURCE!=0
+            && p.weather.temperature(biome,x,y-1,z)<0.15 {
+            p.put(mut l,x,y-1,z,p.garden.ice)
+            below=p.garden.ice
+        }
+        if !p.weather.rains[biome] || p.weather.temperature(biome,x,y,z)>=0.15 { continue }
+        let here=l.at(x,y,z)
+        if p.data.flags[here.to_u64()]&IS_AIR==0 && p.data.kind_of[here.to_u64()]!=p.data.kind_of[p.garden.snow.to_u64()] { continue }
+        if p.in_set(below,p.garden.no_snow) { continue }
+        if p.in_set(below,p.garden.yes_snow) || p.data.flags[below.to_u64()]&(STURDY_TOP|FULL_BLOCK)!=0 { p.put(mut l,x,y,z,p.garden.snow) }
+    } }
+    true
+}

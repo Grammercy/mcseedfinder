@@ -92,3 +92,27 @@ For these two commands, the finder passes `--skip-chunk-save` to the Java worker
 The [gallery writer](../src/gallery.blood) decodes the finished image, checks it against the packed colors and checks the map data saved by Minecraft before it writes the ZIP. It locks the maps so walking around the world won't change them.
 
 The saved colors are exact for that run. Generating the same seed again can change the vegetation. In one pair of 512 × 256 trials, 2,867 map colors changed and one pixel switched between water and another color. Compare saved maps against their own map data. When comparing fresh generations, measure the differences instead of requiring identical files.
+
+## Faster film captures
+
+`film-seeds` and `film-maps` skip work that a map cannot show. They leave out caves, ores and other hidden features, the Nether and the End, and lighting. They fill everything below Y 32 with stone. Land close to Y 128 triggers a second pass up to Y 320. One process loads the game data once for a whole job list, so long lists run faster than many short ones.
+
+For this, `run.sh` makes a local copy of the verified server file in which `NoiseBasedChunkGenerator` can be extended. The copy stays in the cache.
+
+Add `-Dsurvey.exact=true` to `JAVA_OPTS` for complete generation. Trees can differ between two captures of the same wall in either mode, because Minecraft places features from several threads. With features turned off, six walls showed the same land and water in both modes, and 6 of 1,179,648 pixels had a different material.
+
+## Tables for drawing walls without the game
+
+`film-draw` reads Minecraft's terrain settings, blocks, colors, biomes and features from tables. Make them from your own verified server file once:
+
+```bash
+bash verify/run.sh draw-tables
+```
+
+[DrawTables](src/DrawTables.java) and [DrawStructures](src/DrawStructures.java) write the tables to `~/.cache/mcseedfinder/draw-tables`, or to `$MCSEEDFINDER_CACHE/draw-tables` when that variable is set. `film-draw` looks there when you don't name a tables folder. Give a path after `draw-tables` to write somewhere else. The command replaces the folder only after every file is written. Run it again after a new bootstrap. The tables contain Mojang data, so they stay out of the repository.
+
+The `draw:` tests compare the drawing code with numbers from the game's own classes. Tests that need the tables print a message and pass without checking when the tables are missing. Set `DRAW_TABLES` to test another folder.
+
+```bash
+blood test --release -k draw
+```

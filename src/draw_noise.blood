@@ -1,0 +1,234 @@
+namespace earthfinder;
+
+// Noise exactly as the game adds it up: positions in f64, everything after
+// the fraction in f32, and no fused operations. A rounding difference can
+// move a shore by a block.
+pub struct NoiseBook {
+    pub names: std.Map<str,u64>
+    // Layers of noise i sit at starts[i]..starts[i+1].
+    pub starts: Vec<u64>
+    pub keys: Vec<Stream>
+    pub octaves: Vec<Stream>
+    pub frequency: Vec<f64>
+    pub amplitude: Vec<f32>
+    // Only the blended terrain noise smears its height.
+    pub smear: Vec<f64>
+}
+pub struct Noises {
+    pub shift: Vec<f64>
+    pub shuffled: Vec<u8>
+    // At height 0 the y part of every octave is fixed: its cell, fraction
+    // and fade.
+    pub ground_cell: Vec<u64>
+    pub ground_y: Vec<f32>
+    pub ground_fade: Vec<f32>
+}
+priv const PERLIN_SPREAD: f64 = 0.2702247831245211;
+priv const SECOND: f64 = 1.0181268882175227;
+pub const BLEND_LOW: u64 = 0;
+pub const BLEND_HIGH: u64 = 1;
+pub const BLEND_MAIN: u64 = 2;
+
+pub fn noise_book(d: DrawData) -> NoiseBook fails { Problem } {
+    let b=NoiseBook { names:std.Map.new(),starts:[0],keys:[],octaves:[],frequency:[],amplitude:[],smear:[] }
+    let .Some(blend)=d.entry("worldgen/density_function/overworld/base_3d_noise")?.get_view("smear_scale_multiplier") else {
+        fail Problem { message:"Unexpected terrain noise" }
+    }
+    let shape=d.entry("worldgen/density_function/overworld/base_3d_noise")?
+    let smear=684.412*get_float(shape,"y_scale")?*(blend.as_f64() ?? 8.0)
+    b.blended(16,smear,0.99998474f32.to_f64())
+    b.blended(16,smear,0.99998474f32.to_f64())
+    b.blended(8,smear/get_float(shape,"y_factor")?,12.75)
+    for key in d.json_keys("worldgen/noise/") {
+        let v=d.entry(key)?
+        let name=key[15..key.len()].clone()
+        let base=get_int(v,"base_octave")?
+        let count=if v.get_view("octave_count").is_some() { get_int(v,"octave_count")?.to_u64() } else { 1u64 }
+        let amp=get_float(v,"base_amplitude")?
+        let extra=v.get_view("amplitude_modifiers")
+        // Octaves halve in strength and together reach the base amplitude.
+        let step=amp
+        if v.get_view("normalize") is .Some(mode) {
+            fail Problem { message:"Noise $key has an unknown setting ${mode.encode()}" }
+        }
+        step=amp*((1u64<<(count-1)).to_f64()/((1u64<<count).to_f64()-1.0))
+        let freq: Vec<f64> = []
+        let gain: Vec<f64> = []
+        let ids: Vec<Stream> = []
+        let f: f64=1.0
+        for _ in 0i64..base.abs() { f=if base<0 { f*0.5 } else { f*2.0 } }
+        for i in 0u64..count {
+            let m: f64=1.0
+            if extra is .Some(list) { if list.at_view(i) is .Some(x) { m=x.as_f64() ?? 1.0 } }
+            if m!=0.0 {
+                freq.push(f)
+                gain.push(step*m)
+                ids.push(octave_key(base+i.to_i64()))
+            }
+            f=f*2.0
+            step=step*0.5
+        }
+        let peak: f64=0.0
+        let square: f64=0.0
+        for g in gain {
+            peak+=g.abs()
+            square+=(PERLIN_SPREAD*g.abs())*(PERLIN_SPREAD*g.abs())
+        }
+        let scale=(peak*0.3333333333333333)/(square.sqrt()*2.0f64.sqrt())
+        b.names.insert(name,b.starts.len()-1)
+        b.keys.push(label_key("minecraft:${key[15..key.len()]}"))
+        for i in 0u64..freq.len() {
+            for side in 0u64..2 {
+                b.octaves.push(ids[i])
+                b.frequency.push(if side==0 { freq[i] } else { freq[i]*SECOND })
+                b.amplitude.push((scale*gain[i]).to_f32())
+                b.smear.push(0.0)
+            }
+        }
+        b.starts.push(b.frequency.len())
+    }
+    b
+}
+pub fn DrawData.json_keys(d: DrawData,prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.json is .Object { keys,.. } {
+        for i in 0u64..keys.len() { if keys[i].starts_with(prefix) { out.push(keys[i].clone()) } }
+    }
+    out
+}
+priv fn NoiseBook.blended(mut b: NoiseBook,octaves: u64,smear: f64,value: f64) {
+    let factor: f64=1.0
+    let gain=value/((1u64<<octaves)-1).to_f64()
+    for _ in 0u64..octaves {
+        b.octaves.push(Stream { lo:0,hi:0 })
+        b.frequency.push(factor)
+        b.amplitude.push(gain.to_f32())
+        b.smear.push(smear*factor)
+        factor=factor/2.0
+        gain=gain*2.0
+    }
+    b.starts.push(b.frequency.len())
+}
+priv fn Noises.fill(mut n: Noises,i: u64,mut s: Stream) {
+    for axis in 0u64..3 { n.shift[i*3+axis]=s.double()*256.0 }
+    s.shuffle(mut n.shuffled.items.slice_mut(i*256,(i+1)*256))
+}
+pub fn NoiseBook.seed(b: NoiseBook,root: Stream) -> Noises {
+    let count=b.frequency.len()
+    let n=Noises { shift:Vec.filled(count*3,0.0f64),shuffled:Vec.filled(count*256,0u8),
+        ground_cell:Vec.filled(count,0u64),ground_y:Vec.filled(count,0.0f32),ground_fade:Vec.filled(count,0.0f32) }
+    let one=root.named(label_key("minecraft:terrain"))
+    for i in 0u64..b.starts[3] { n.fill(i,mut one) }
+    for k in 3u64..(b.starts.len()-1) {
+        let s=root.named(b.keys[k-3])
+        let first=s.fork()
+        let second=s.fork()
+        for i in b.starts[k]..b.starts[k+1] {
+            let own=if (i-b.starts[k])%2==0 { first.named(b.octaves[i]) } else { second.named(b.octaves[i]) }
+            n.fill(i,mut own)
+        }
+    }
+    // With y = 0 the octave's y is its shift, and the smear leaves it alone.
+    for i in 0u64..count {
+        let y=n.shift[i*3+1]
+        let fy=y.floor()
+        let rise=(y-fy).to_f32()
+        n.ground_cell[i]=fy.to_i64().cast_unsigned()&255
+        n.ground_y[i]=rise
+        n.ground_fade[i]=smooth(rise)
+    }
+    n
+}
+@inline(always)
+pub fn near_zero(x: f64) -> f64 {
+    if x>=-16777216.0 && x<=16777216.0 { x } else { x-(x/33554432.0+0.5).floor()*33554432.0 }
+}
+@inline(always)
+pub fn smooth(x: f32) -> f32 { x*x*x*(x*(x*6.0-15.0)+10.0) }
+@inline(always)
+pub fn blend(t: f32,a: f32,b: f32) -> f32 { a+t*(b-a) }
+
+priv const GX: [f32;16] = [1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,0.0,0.0,0.0,0.0,1.0,0.0,-1.0,0.0];
+priv const GY: [f32;16] = [1.0,1.0,-1.0,-1.0,0.0,0.0,0.0,0.0,1.0,-1.0,1.0,-1.0,1.0,-1.0,1.0,-1.0];
+priv const GZ: [f32;16] = [0.0,0.0,0.0,0.0,1.0,1.0,-1.0,-1.0,1.0,1.0,-1.0,-1.0,0.0,1.0,0.0,-1.0];
+
+@inline(always)
+priv fn lean(h: u64,x: f32,y: f32,z: f32) -> f32 {
+    let g=h&15
+    GX[g]*x+GZ[g]*z+GY[g]*y
+}
+@overflow(wrap)
+@inline(always)
+pub fn hill_noise(p: [u8],cx: u64,cy: u64,cz: u64,x: f32,y: f32,z: f32,rise: f32) -> f32 {
+    hill_core(p,cx,cy,cz,x,y,z,smooth(x),smooth(rise),smooth(z))
+}
+// `hill_noise` with the fades u, v, w already worked out.
+@overflow(wrap)
+@inline(always)
+pub fn hill_core(p: [u8],cx: u64,cy: u64,cz: u64,x: f32,y: f32,z: f32,u: f32,v: f32,w: f32) -> f32 {
+    let a=p[cx&255].to_u64()
+    let b=p[(cx+1)&255].to_u64()
+    let aa=p[(a+cy)&255].to_u64()+cz
+    let ab=p[(a+cy+1)&255].to_u64()+cz
+    let ba=p[(b+cy)&255].to_u64()+cz
+    let bb=p[(b+cy+1)&255].to_u64()+cz
+    let x1=x-1.0
+    let y1=y-1.0
+    let z1=z-1.0
+    let near=blend(v,blend(u,lean(p[aa&255].to_u64(),x,y,z),lean(p[ba&255].to_u64(),x1,y,z)),
+        blend(u,lean(p[ab&255].to_u64(),x,y1,z),lean(p[bb&255].to_u64(),x1,y1,z)))
+    let far=blend(v,blend(u,lean(p[(aa+1)&255].to_u64(),x,y,z1),lean(p[(ba+1)&255].to_u64(),x1,y,z1)),
+        blend(u,lean(p[(ab+1)&255].to_u64(),x,y1,z1),lean(p[(bb+1)&255].to_u64(),x1,y1,z1)))
+    blend(w,near,far)
+}
+// Sum of all layers at a position. `xz` and `y` scale the position first, in
+// the order the game multiplies.
+@overflow(wrap)
+pub fn NoiseBook.sample(b: NoiseBook,n: Noises,k: u64,bx: f64,by: f64,bz: f64,xz: f64,ys: f64) -> f32 {
+    if by==0.0 && ys==ys && ys.abs()<std.f64.INFINITY { return b.ground(n,k,bx,bz,xz) }
+    let sum=0.0f32
+    let shift=n.shift.view_of()
+    let shuffled=n.shuffled.view_of()
+    for i in b.starts[k]..b.starts[k+1] {
+        let f=b.frequency[i]
+        let high=by*(ys*f)
+        let x=near_zero(bx*(xz*f))+shift[i*3]
+        let y=near_zero(high)+shift[i*3+1]
+        let z=near_zero(bz*(xz*f))+shift[i*3+2]
+        let fx=x.floor()
+        let fy=y.floor()
+        let fz=z.floor()
+        let rise=y-fy
+        let bent=rise.to_f32()
+        // With a smear of 2 or more the floor below is 0, as limit < 1.
+        if k<3 && b.smear[i]<2.0 {
+            let limit=if high>=0.0 && high<rise { high } else { rise }
+            bent=(rise-(limit/b.smear[i]+1.0e-7f32.to_f64()).floor()*b.smear[i]).to_f32()
+        }
+        sum+=b.amplitude[i]*hill_noise(shuffled[i*256..i*256+256],fx.to_i64().cast_unsigned(),fy.to_i64().cast_unsigned(),
+            fz.to_i64().cast_unsigned(),(x-fx).to_f32(),bent,(z-fz).to_f32(),rise.to_f32())
+    }
+    sum
+}
+// `sample` at height 0.
+@overflow(wrap)
+priv fn NoiseBook.ground(b: NoiseBook,n: Noises,k: u64,bx: f64,bz: f64,xz: f64) -> f32 {
+    let sum=0.0f32
+    let shift=n.shift.view_of()
+    let shuffled=n.shuffled.view_of()
+    for i in b.starts[k]..b.starts[k+1] {
+        let f=b.frequency[i]
+        let x=near_zero(bx*(xz*f))+shift[i*3]
+        let z=near_zero(bz*(xz*f))+shift[i*3+2]
+        let fx=x.floor()
+        let fz=z.floor()
+        let a=(x-fx).to_f32()
+        let c=(z-fz).to_f32()
+        sum+=b.amplitude[i]*hill_core(shuffled[i*256..i*256+256],fx.to_i64().cast_unsigned(),n.ground_cell[i],fz.to_i64().cast_unsigned(),
+            a,n.ground_y[i],c,smooth(a),n.ground_fade[i],smooth(c))
+    }
+    sum
+}
+pub fn NoiseBook.id(b: NoiseBook,name: str) -> u64 fails { Problem } {
+    b.names.get(bare(name)) catch { _ => fail Problem { message:"Unknown noise $name" } }
+}

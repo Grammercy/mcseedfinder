@@ -1,0 +1,404 @@
+namespace earthfinder;
+
+// Random numbers described in data files: a constant or a small spread.
+pub enum SpreadKind { Fixed, Even, Hill, Low, Lower, Bell, Clamped, Choice }
+pub struct Spread {
+    pub kind: SpreadKind
+    pub low: f64
+    pub high: f64
+    pub flat: f64
+    pub inner: i64
+    pub weights: Vec<u64>
+    pub parts: Vec<Spread>
+}
+priv fn fixed_spread(v: f64) -> Spread { Spread { kind:.Fixed,low:v,high:v,flat:0.0,inner:1,weights:[],parts:[] } }
+priv fn height_of(v: std.json.Value) -> f64 fails { Problem } {
+    if v.as_f64() is .Some(x) { return x }
+    if v.get_view("absolute").is_some() { return get_float(v,"absolute")? }
+    if v.get_view("above_bottom").is_some() { return get_float(v,"above_bottom")?-64.0 }
+    if v.get_view("below_top").is_some() { return 319.0-get_float(v,"below_top")? }
+    fail Problem { message:"Unknown height ${v.encode()}" }
+}
+pub fn read_spread(v: std.json.Value) -> Spread fails { Problem } {
+    if v.as_f64() is .Some(x) { return fixed_spread(x) }
+    if v.get_view("type").is_none() { return fixed_spread(height_of(v)?) }
+    let s=fixed_spread(0.0)
+    let kind=bare(get_text(v,"type")?)
+    match kind {
+        "constant" => {
+            if v.get_view("value") is .Some(x) { return fixed_spread(height_of(x)?) }
+        },
+        "uniform" => { s.kind=.Even },
+        "trapezoid" => { s.kind=.Hill },
+        "biased_to_bottom" => { s.kind=.Low },
+        "very_biased_to_bottom" => { s.kind=.Lower },
+        "clamped_normal" => { s.kind=.Bell },
+        "clamped" => {
+            s.kind=.Clamped
+            if v.get_view("source") is .Some(x) { s.parts.push(read_spread(x)?) }
+        },
+        "weighted_list" => {
+            s.kind=.Choice
+            let .Some(list)=v.get_view("distribution") else { fail Problem { message:"Empty weighted list" } }
+            for i in 0u64..list.len() {
+                let .Some(one)=list.at_view(i) else { continue }
+                s.weights.push(get_int(one,"weight")?.to_u64())
+                if one.get_view("data") is .Some(x) { s.parts.push(read_spread(x)?) }
+            }
+            return s
+        },
+        _ => fail Problem { message:"Unknown random value $kind" },
+    }
+    for key in ["min_inclusive","min"] { if v.get_view(key) is .Some(x) { s.low=height_of(x)? } }
+    for key in ["max_inclusive","max_exclusive","max"] { if v.get_view(key) is .Some(x) { s.high=height_of(x)? } }
+    if kind=="clamped_normal" {
+        s.flat=get_float(v,"deviation")?
+        s.parts.push(fixed_spread(get_float(v,"mean")?))
+    } else if v.get_view("plateau").is_some() { s.flat=get_float(v,"plateau")? }
+    if v.get_view("inner").is_some() { s.inner=get_int(v,"inner")? }
+    s
+}
+pub fn Spread.whole(s: Spread,mut d: Dice) -> i64 {
+    let low=s.low.to_i64()
+    let high=s.high.to_i64()
+    match s.kind {
+        .Fixed => low,
+        .Even => if low>high { low } else { d.span(low,high) },
+        .Hill => {
+            let range=high-low
+            let flat=s.flat.to_i64()
+            if flat==0 && high== -low { return d.below((high+1).to_u64()).to_i64()-d.below((high+1).to_u64()).to_i64() }
+            if flat>=range { return d.span(low,high) }
+            let start=(range-flat)/2
+            let end=range-start
+            let a=d.span(0,end)
+            low+a+d.span(0,start)
+        },
+        .Low => {
+            let a=d.below((high-low+1).to_u64())
+            low+d.below(a+1).to_i64()
+        },
+        .Lower => {
+            let a=d.below((high-low+1).to_u64())
+            let b=d.below(a+1)
+            low+d.below(b+1).to_i64()
+        },
+        .Bell => {
+            let v=s.parts[0].low.to_f32()+d.normal().to_f32()*s.flat.to_f32()
+            std.num.clamp(v,s.low.to_f32(),s.high.to_f32()).to_i64()
+        },
+        .Clamped => std.num.clamp(s.parts[0].whole(mut d),low,high),
+        .Choice => {
+            let total=0u64
+            for w in s.weights { total+=w }
+            let at=d.below(total)
+            for i in 0u64..s.weights.len() {
+                if at<s.weights[i] { return s.parts[i].whole(mut d) }
+                at-=s.weights[i]
+            }
+            0
+        },
+    }
+}
+pub fn Spread.real(s: Spread,mut d: Dice) -> f32 {
+    let low=s.low.to_f32()
+    let high=s.high.to_f32()
+    match s.kind {
+        .Even => d.real()*(high-low)+low,
+        .Hill => {
+            let range=high-low
+            let start=(range-s.flat.to_f32())/2.0
+            let end=range-start
+            let a=low+d.real()*end
+            a+d.real()*start
+        },
+        .Bell => std.num.clamp(s.parts[0].low.to_f32()+d.normal().to_f32()*s.flat.to_f32(),low,high),
+        _ => low,
+    }
+}
+// Marsaglia's polar method. Every draw makes two values and keeps one.
+pub fn Dice.normal(mut d: Dice) -> f64 {
+    if d.kept {
+        d.kept=false
+        return d.spare
+    }
+    loop {
+        let x=2.0*d.double()-1.0
+        let y=2.0*d.double()-1.0
+        let r=x*x+y*y
+        if r<1.0 && r!=0.0 {
+            let m=(-2.0*r.ln()/r).sqrt()
+            d.spare=y*m
+            d.kept=true
+            return x*m
+        }
+    }
+}
+
+pub struct CaveShape {
+    pub canyon: bool
+    pub chance: f32
+    pub count: Spread
+    pub y: Spread
+    pub floor: Spread
+    pub wide: Spread
+    pub tall: Spread
+    pub room: Spread
+    pub thick: Spread
+    pub stretch: Spread
+    pub length: Spread
+    pub tilt: Spread
+    pub grain: u64
+    pub base: f32
+    pub middle: f32
+}
+pub fn load_carvers(d: DrawData) -> Vec<CaveShape> fails { Problem } {
+    let out: Vec<CaveShape> = []
+    let plains=d.entry("worldgen/biome/plains")?
+    let .Some(list)=plains.get_view("carvers") else { return out }
+    for i in 0u64..list.len() {
+        let .Some(one)=list.at_view(i) else { continue }
+        let v=d.entry("worldgen/carver/${bare(one.as_str() ?? "")}")?
+        let canyon=bare(get_text(v,"type")?)=="canyon"
+        let shape=if canyon { v.get_view("shape") ?? v } else { v }
+        let c=CaveShape { canyon,chance:get_float(v,"probability")?.to_f32(),count:spread_at(v,"count")?,y:spread_at(v,"y")?,
+            floor:spread_at(v,"floor_level")?,wide:spread_at(shape,if canyon { "horizontal_radius_factor" } else { "horizontal_radius_multiplier" })?,
+            tall:spread_at(v,"vertical_radius_multiplier")?,room:spread_at(v,"room_vertical_radius_multiplier")?,thick:spread_at(shape,"thickness")?,
+            stretch:spread_at(shape,if canyon { "y_scale" } else { "start_vertical_radius_multiplier" })?,length:spread_at(shape,"distance_factor")?,
+            tilt:spread_at(v,"vertical_rotation")?,grain:1,base:1.0,middle:0.0 }
+        if !canyon && v.get_view("start_vertical_radius_multiplier").is_none() { c.stretch=fixed_spread(1.0) }
+        if canyon {
+            c.grain=get_int(shape,"width_smoothness")?.to_u64()
+            c.base=get_float(shape,"vertical_radius_default_factor")?.to_f32()
+            c.middle=get_float(shape,"vertical_radius_center_factor")?.to_f32()
+        }
+        out.push(move c)
+    }
+    out
+}
+priv fn spread_at(v: std.json.Value,key: str) -> Spread fails { Problem } {
+    if v.get_view(key) is .Some(x) { read_spread(x)? } else { fixed_spread(0.0) }
+}
+
+// The game's sine table has 65,536 steps, and caves follow its rounding.
+pub fn sine_table() -> Vec<f32> {
+    let out=[(i.to_f64()/10430.378350470453).sin().to_f32() for i in 0u64..65536]
+    out[0]=0.0
+    out[16384]=1.0
+    out[32768]=0.0
+    out[49152]= -1.0
+    out
+}
+pub fn sin_step(t: [f32],v: f32) -> f32 {
+    let x=v.to_f64()
+    if x>=0.0 { t[((x*10430.378350470453+0.5).to_i64()&65535).to_u64()] } else { -t[((-x*10430.378350470453+0.5).to_i64()&65535).to_u64()] }
+}
+pub fn cos_step(t: [f32],v: f32) -> f32 {
+    let x=v.to_f64().abs()
+    t[((x*10430.378350470453+16384.0+0.5).to_i64()&65535).to_u64()]
+}
+
+// Carved blocks of a wall, six words per column. Only heights above `low`
+// are marked, because nothing deeper can be seen from above.
+pub struct Mask { pub low: i64,pub cut: Vec<u8>,pub bits: Vec<u64> }
+priv struct Tunnel { thick: f32,dist: u64,floor: f64,canyon: bool,widths: Vec<f32> }
+@derive(Copy)
+priv struct Step { x: f64,z: f64,at: u64,thick: f32 }
+priv const PI: f32 = 3.1415927;
+
+pub fn Painter.carve(p: Painter,mut w: Wall,low: i64) {
+    w.mask.low=low
+    let path: Vec<Step> = []
+    for cx in (w.west>>4)-8..((w.west>>4)+(w.wide/16).to_i64()+8) {
+        for cz in (w.north>>4)-8..((w.north>>4)+(w.tall/16).to_i64()+8) {
+            for i in 0u64..p.carvers.len() {
+                let d=carver_dice(w.seed.cast_unsigned().wrapping_add(i),cx,cz)
+                if d.real()<=p.carvers[i].chance {
+                    path.clear()
+                    if p.carvers[i].canyon { p.canyon(mut w,p.carvers[i],mut d,cx,cz,mut path) } else { p.caves(mut w,p.carvers[i],mut d,cx,cz,mut path) }
+                }
+            }
+        }
+    }
+}
+priv fn Painter.caves(p: Painter,mut w: Wall,c: CaveShape,mut d: Dice,cx: i64,cz: i64,mut path: Vec<Step>) {
+    let t=p.sines.view_of()
+    for _ in 0i64..c.count.whole(mut d) {
+        let x=(cx*16+d.below(16).to_i64()).to_f64()
+        let y=c.y.whole(mut d).to_f64()
+        let z=(cz*16+d.below(16).to_i64()).to_f64()
+        let wide=c.wide.real(mut d).to_f64()
+        let tall=c.tall.real(mut d).to_f64()
+        let stretch=c.stretch.real(mut d).to_f64()
+        let floor=c.floor.real(mut d).to_f64()
+        let count=1u64
+        if d.below(4)==0 {
+            let flat=c.room.real(mut d).to_f64()
+            let thick=1.0+d.real()*6.0
+            let r=1.5+(sin_step(t,PI/2.0)*thick).to_f64()
+            path.clear()
+            w.cut(x+1.0,y,z,r,r*flat,Tunnel { thick,dist:0,floor,canyon:false,widths:[] },path)
+            count+=d.below(4)
+        }
+        for _ in 0u64..count {
+            let turn=d.real()*(PI*2.0)
+            let tilt=(d.real()-0.5)/4.0
+            let thick=c.thick.real(mut d)
+            if d.below(10)==0 { thick=thick*(d.real()*d.real()*3.0+1.0) }
+            let dist=112-d.below(28)
+            path.clear()
+            p.tunnel(mut w,d.long(),x,y,z,wide,tall,turn,tilt,0,stretch,Tunnel { thick,dist,floor,canyon:false,widths:[] },mut path)
+        }
+    }
+}
+@overflow(wrap)
+priv fn Painter.tunnel(p: Painter,mut w: Wall,seed: u64,x0: f64,y0: f64,z0: f64,wide: f64,tall: f64,turn0: f32,tilt0: f32,from: u64,stretch: f64,c: Tunnel,mut path: Vec<Step>) {
+    let t=p.sines.view_of()
+    let d=dice(seed,true)
+    let split=d.below(c.dist/2)+c.dist/4
+    let steep=d.below(6)==0
+    let x=x0
+    let y=y0
+    let z=z0
+    let turn=turn0
+    let tilt=tilt0
+    let bend=0.0f32
+    let lift=0.0f32
+    for i in from..c.dist {
+        let r=1.5+(sin_step(t,PI*i.to_f32()/c.dist.to_f32())*c.thick).to_f64()
+        let v=r*stretch
+        let flat=cos_step(t,tilt)
+        x+=(cos_step(t,turn)*flat).to_f64()
+        y+=sin_step(t,tilt).to_f64()
+        z+=(sin_step(t,turn)*flat).to_f64()
+        tilt=tilt*(if steep { 0.92f32 } else { 0.7f32 })
+        tilt+=lift*0.1
+        turn+=bend*0.1
+        lift=lift*0.9
+        bend=bend*0.75
+        let a=d.real()-d.real()
+        lift+=a*d.real()*2.0
+        let b=d.real()-d.real()
+        bend+=b*d.real()*4.0
+        if i==split && c.thick>1.0 {
+            let n=path.len()
+            let quarter=PI/2.0
+            for side in 0u64..2 {
+                let s=d.long()
+                let thin=d.real()*0.5+0.5
+                path.truncate(n)
+                p.tunnel(mut w,s,x,y,z,wide,tall,if side==0 { turn-quarter } else { turn+quarter },tilt/3.0,i,1.0,
+                    Tunnel { thick:thin,dist:c.dist,floor:c.floor,canyon:false,widths:[] },mut path)
+            }
+            return
+        }
+        if d.below(4)!=0 {
+            path.push(Step { x,z,at:i,thick:c.thick })
+            w.cut(x,y,z,r*wide,v*tall,c,path)
+        }
+    }
+}
+@overflow(wrap)
+priv fn Painter.canyon(p: Painter,mut w: Wall,c: CaveShape,mut d: Dice,cx: i64,cz: i64,mut path: Vec<Step>) {
+    let t=p.sines.view_of()
+    let x=(cx*16+d.below(16).to_i64()).to_f64()
+    let y=c.y.whole(mut d).to_f64()
+    let z=(cz*16+d.below(16).to_i64()).to_f64()
+    let turn=d.real()*(PI*2.0)
+    let tilt=c.tilt.real(mut d)
+    let stretch=c.stretch.real(mut d).to_f64()
+    let thick=c.thick.real(mut d)
+    let dist=(112.0*c.length.real(mut d)).to_i64().to_u64()
+    let own=dice(d.long(),true)
+    let widths=Vec.filled(384,1.0f32)
+    let width=1.0f32
+    for i in 0u64..384 {
+        if i==0 || own.below(c.grain)==0 { width=1.0+own.real()*own.real() }
+        widths[i]=width*width
+    }
+    let shape=Tunnel { thick,dist,floor:0.0,canyon:true,widths }
+    let bend=0.0f32
+    let lift=0.0f32
+    for i in 0u64..dist {
+        let r=1.5+(sin_step(t,i.to_f32()*PI/dist.to_f32())*thick).to_f64()
+        let v=r*stretch
+        r=r*c.wide.real(mut own).to_f64()
+        let part=1.0-(0.5-i.to_f32()/dist.to_f32()).abs()*2.0
+        let factor=c.base+c.middle*part
+        v=factor.to_f64()*v*(own.real()*0.25+0.75).to_f64()
+        let flat=cos_step(t,tilt)
+        let rise=sin_step(t,tilt)
+        x+=(cos_step(t,turn)*flat).to_f64()
+        y+=rise.to_f64()
+        z+=(sin_step(t,turn)*flat).to_f64()
+        tilt=tilt*0.7
+        tilt+=lift*0.05
+        turn+=bend*0.05
+        lift=lift*0.8
+        bend=bend*0.5
+        let a=own.real()-own.real()
+        lift+=a*own.real()*2.0
+        let b=own.real()-own.real()
+        bend+=b*own.real()*4.0
+        if own.below(4)!=0 {
+            path.push(Step { x,z,at:i,thick })
+            w.cut(x,y,z,r,v,shape,path)
+        }
+    }
+}
+// Each chunk of the game drops a tunnel for good once it looks too far away,
+// even if the tunnel then heads straight for it.
+priv fn reached(path: [Step],dist: u64,cx: i64,cz: i64) -> bool {
+    let mx=(cx*16+8).to_f64()
+    let mz=(cz*16+8).to_f64()
+    for s in path {
+        let dx=s.x-mx
+        let dz=s.z-mz
+        let left=(dist-s.at).to_f64()
+        let r=(s.thick+2.0+16.0).to_f64()
+        if dx*dx+dz*dz-left*left>r*r { return false }
+    }
+    true
+}
+@overflow(wrap)
+priv fn Wall.cut(mut w: Wall,x: f64,y: f64,z: f64,r: f64,v: f64,c: Tunnel,path: [Step]) {
+    if y+v+1.0<w.mask.low.to_f64() { return }
+    let x0=std.num.max((x-r).floor().to_i64()-1,w.west)
+    let x1=std.num.min((x+r).floor().to_i64(),w.west+w.wide.to_i64()-1)
+    let z0=std.num.max((z-r).floor().to_i64()-1,w.north)
+    let z1=std.num.min((z+r).floor().to_i64(),w.north+w.tall.to_i64()-1)
+    if x0>x1 || z0>z1 { return }
+    let y0=std.num.max((y-v).floor().to_i64()-1,std.num.max(-63i64,w.mask.low-1))
+    let y1=std.num.min((y+v).floor().to_i64()+1,312i64)
+    for cx in x0>>4..((x1>>4)+1) {
+        for cz in z0>>4..((z1>>4)+1) {
+            if !reached(path,c.dist,cx,cz) { continue }
+            for bx in std.num.max(x0,cx*16)..(std.num.min(x1,cx*16+15)+1) {
+                let dx=(bx.to_f64()+0.5-x)/r
+                for bz in std.num.max(z0,cz*16)..(std.num.min(z1,cz*16+15)+1) {
+                    let dz=(bz.to_f64()+0.5-z)/r
+                    if dx*dx+dz*dz>=1.0 { continue }
+                    let col=((bz-w.north)*w.wide.to_i64()+bx-w.west).cast_unsigned()
+                    let by=y1
+                    while by>y0 {
+                        let dy=(by.to_f64()-0.5-y)/v
+                        let miss=if c.canyon {
+                            (dx*dx+dz*dz)*c.widths[(by+63).cast_unsigned()].to_f64()+dy*dy/6.0>=1.0
+                        } else { dy<=c.floor || dx*dx+dy*dy+dz*dz>=1.0 }
+                        if !miss {
+                            let at=(by+64).cast_unsigned()
+                            w.mask.bits[col*6+at/64]|=1u64<<(at%64)
+                            w.mask.cut[col]=1
+                        }
+                        by-=1
+                    }
+                }
+            }
+        }
+    }
+}
+@overflow(wrap)
+pub fn Mask.carved(m: Mask,col: u64,y: i64) -> bool {
+    let at=(y+64).cast_unsigned()
+    (m.bits[col*6+at/64]>>(at%64))&1==1
+}

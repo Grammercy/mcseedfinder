@@ -1,0 +1,240 @@
+namespace earthfinder;
+
+// Structures that shape the ground. Near their pieces the game adds a density
+// that fills ground below them and clears it above, as its Beardifier does.
+// Sums are f32 in the game's order: piece boxes first, then junctions.
+@derive(Copy)
+pub struct ShapeStart { pub cx: i64,pub cz: i64,pub reach: Cuboid,pub shape: u8,pub first: u64,pub end: u64 }
+@derive(Copy)
+pub struct ShapePiece { pub place: Cuboid,pub ground: i64,pub rigid: bool,pub first: u64,pub end: u64 }
+@derive(Copy)
+pub struct ShapeLink { pub x: i64,pub y: i64,pub z: i64 }
+// A piece box that shapes the chunk being filled. `ground` is its ground height.
+@derive(Copy)
+pub struct ShapeBox { pub place: Cuboid,pub shape: u8,pub ground: i64 }
+pub struct Shaper {
+    // Every structure start found around the wall.
+    pub found: Vec<Begun>
+    // Those that shape the ground, with their pieces and junctions.
+    pub starts: Vec<ShapeStart>
+    pub pieces: Vec<ShapePiece>
+    pub joins: Vec<ShapeLink>
+    // What shapes the chunk being filled, and the blocks it can reach.
+    pub some: bool
+    pub reach: Cuboid
+    pub boxes: Vec<ShapeBox>
+    pub links: Vec<ShapeLink>
+    // Of those, the ones close enough to one column.
+    pub near_boxes: Vec<u64>
+    pub near_links: Vec<u64>
+    // The chunk whose structure blocks are being placed, the next generation
+    // step to place there, and the blocks of one piece.
+    pub stamp_x: i64
+    pub stamp_z: i64
+    pub stamp_step: u64
+    pub stamp_buf: Vec<StampBlock>
+}
+pub fn no_shaper() -> Shaper {
+    Shaper { found:[],starts:[],pieces:[],joins:[],some:false,reach:Cuboid { x0:0,y0:0,z0:0,x1:-1,y1:-1,z1:-1 },
+        boxes:[],links:[],near_boxes:[],near_links:[],stamp_x:0x7fffffff,stamp_z:0,stamp_step:0,stamp_buf:[] }
+}
+// Find the structures that can reach any chunk of the wall. The game looks
+// for starts up to 8 chunks away.
+pub fn Painter.find_shapes(p: Painter,mut w: Wall) {
+    let cx0=(w.west>>4)-8
+    let cz0=(w.north>>4)-8
+    let cx1=((w.west+w.wide.to_i64()-1)>>4)+8
+    let cz1=((w.north+w.tall.to_i64()-1)>>4)+8
+    let found=p.find_sites(mut w,cx0,cz0,cx1,cz1)
+    let sh=no_shaper()
+    for g in found {
+        let shape=p.sites.kinds[g.kind].shape
+        if shape==SHAPE_NONE || g.pieces.is_empty() { continue }
+        let first=sh.pieces.len()
+        for q in g.pieces {
+            let l0=sh.joins.len()
+            for l in q.links { sh.joins.push(ShapeLink { x:l.x,y:l.y,z:l.z }) }
+            sh.pieces.push(ShapePiece { place:q.place,ground:q.ground,rigid:q.rigid,first:l0,end:sh.joins.len() })
+        }
+        let b=g.whole
+        let reach=Cuboid { x0:b.x0-12,y0:b.y0-12,z0:b.z0-12,x1:b.x1+12,y1:b.y1+12,z1:b.z1+12 }
+        sh.starts.push(ShapeStart { cx:g.cx,cz:g.cz,reach,shape,first,end:sh.pieces.len() })
+    }
+    sh.found=move found
+    w.shaper=move sh
+}
+// Pick what shapes chunk cx, cz, as the game does once per chunk. Returns the
+// highest cell where the shaping can add ground, or 0.
+@overflow(wrap)
+pub fn Painter.shape_chunk(p: Painter,mut w: Wall,cx: i64,cz: i64) -> u64 {
+    w.shaper.some=false
+    if w.shaper.starts.is_empty() { return 0 }
+    w.shaper.boxes.clear()
+    w.shaper.links.clear()
+    let x0=cx*16
+    let z0=cz*16
+    let top= -1000i64
+    let all=Cuboid { x0:0,y0:0,z0:0,x1:-1,y1:-1,z1:-1 }
+    let any=false
+    for si in 0u64..w.shaper.starts.len() {
+        let st=w.shaper.starts[si]
+        let r=st.reach
+        if (st.cx-cx).abs()>8 || (st.cz-cz).abs()>8 || r.x1<x0 || r.x0>x0+15 || r.z1<z0 || r.z0>z0+15 { continue }
+        for pi in st.first..st.end {
+            let q=w.shaper.pieces[pi]
+            let b=q.place
+            if b.x1<x0-12 || b.x0>x0+27 || b.z1<z0-12 || b.z0>z0+27 { continue }
+            if q.rigid {
+                let ground=b.y0+q.ground
+                w.shaper.boxes.push(ShapeBox { place:b,shape:st.shape,ground })
+                all=if any { all.join(b) } else { b }
+                any=true
+                // Beards add ground only up to the ground height; burying reaches 11 blocks further.
+                let lift=if st.shape==SHAPE_BURY { ground+11 } else if st.shape==SHAPE_WRAP { b.y1+11 } else { ground }
+                top=std.num.max(top,lift)
+            }
+            for li in q.first..q.end {
+                let l=w.shaper.joins[li]
+                if l.x>x0-12 && l.z>z0-12 && l.x<x0+27 && l.z<z0+27 {
+                    w.shaper.links.push(l)
+                    let point=Cuboid { x0:l.x,y0:l.y,z0:l.z,x1:l.x,y1:l.y,z1:l.z }
+                    all=if any { all.join(point) } else { point }
+                    any=true
+                    top=std.num.max(top,l.y)
+                }
+            }
+        }
+    }
+    if !any { return 0 }
+    w.shaper.reach=Cuboid { x0:all.x0-24,y0:all.y0-24,z0:all.z0-24,x1:all.x1+24,y1:all.y1+24,z1:all.z1+24 }
+    w.shaper.some=true
+    top=std.num.min(std.num.min(top,w.shaper.reach.y1),319)
+    if top< -64 { return 0 }
+    ((top+64)/8).to_u64()
+}
+// Fill one cell like fill_cell, with the shaping added to the density.
+// Returns false, doing nothing, when nothing shapes this cell.
+@overflow(wrap)
+pub fn Painter.shaped_cell(p: Painter,mut w: Wall,mut s: Scratch,x0: i64,z0: i64,qx: u64,qz: u64,i: u64,j: u64,cell: u64,open: i64) -> bool {
+    if !w.shaper.some { return false }
+    let xa=x0+(i*4).to_i64()
+    let za=z0+(j*4).to_i64()
+    let ya=(cell*8).to_i64()-64
+    let r=w.shaper.reach
+    if xa+3<r.x0 || xa>r.x1 || za+3<r.z0 || za>r.z1 || ya+7<r.y0 || ya>r.y1 { return false }
+    let slot=p.graph.nodes[p.body].slot
+    let c: [f32;8]=[0.0;8]
+    for n in 0u64..8 {
+        c[n]=p.graph.corner(p.book,mut w.field,slot,qx+(n&1),qz+((n>>1)&1),cell+(n>>2))
+    }
+    for dx in 0u64..4 {
+        let u=dx.to_f32()/4.0
+        let a=(1.0-u)*c[0]+u*c[1]
+        let b=(1.0-u)*c[2]+u*c[3]
+        let e=(1.0-u)*c[4]+u*c[5]
+        let f=(1.0-u)*c[6]+u*c[7]
+        let x=xa+dx.to_i64()
+        for dz in 0u64..4 {
+            let t=dz.to_f32()/4.0
+            let low=(1.0-t)*a+t*b
+            let step=((1.0-t)*e+t*f-low)*0.125
+            let z=za+dz.to_i64()
+            let inside=x>=r.x0 && x<=r.x1 && z>=r.z0 && z<=r.z1
+            if inside { w.shaper.pick_near(x,z) }
+            for dy in 0u64..8 {
+                let y=ya+dy.to_i64()
+                let at=(cell*8+dy)*256+(j*4+dz)*16+i*4+dx
+                let v=squeeze(low+step*dy.to_f32())
+                let add=if inside && y>=r.y0 && y<=r.y1 { w.shaper.beard(p.sites.kernel,x,y,z) } else { 0.0f32 }
+                if v+add>0.0 {
+                    let thin=p.graph.eval(p.book,mut w.field,p.noodle,x,y,z)
+                    if thin<v { v=thin }
+                    v=v+add
+                    if v>0.0 { s.kind[at]=FILL_SOLID; continue }
+                } else if y>open {
+                    s.kind[at]=if y<SEA { FILL_WATER } else { FILL_AIR }
+                    continue
+                } else {
+                    let thin=p.graph.eval(p.book,mut w.field,p.noodle,x,y,z)
+                    if thin<v { v=thin }
+                    v=v+add
+                }
+                s.kind[at]=p.fill(mut w,x,y,z,v.to_f64(),open)
+            }
+        }
+    }
+    true
+}
+// Keep only what can reach column x, z: every part of the sum is 0 from 12
+// blocks away.
+@overflow(wrap)
+priv fn Shaper.pick_near(mut sh: Shaper,x: i64,z: i64) {
+    sh.near_boxes.clear()
+    sh.near_links.clear()
+    for n in 0u64..sh.boxes.len() {
+        let b=sh.boxes[n].place
+        if x>b.x0-12 && x<b.x1+12 && z>b.z0-12 && z<b.z1+12 { sh.near_boxes.push(n) }
+    }
+    for n in 0u64..sh.links.len() {
+        let dx=x-sh.links[n].x
+        let dz=z-sh.links[n].z
+        if dx>= -12 && dx<12 && dz>= -12 && dz<12 { sh.near_links.push(n) }
+    }
+}
+@overflow(wrap)
+priv fn Shaper.beard(sh: Shaper,kernel: [f32],x: i64,y: i64,z: i64) -> f32 {
+    let sum: f32=0.0
+    for n in sh.near_boxes {
+        let q=sh.boxes[n]
+        let b=q.place
+        let dx=std.num.max(0i64,std.num.max(b.x0-x,x-b.x1))
+        let dz=std.num.max(0i64,std.num.max(b.z0-z,z-b.z1))
+        let to=y-q.ground
+        if q.shape==SHAPE_THIN {
+            sum=sum+beard_at(kernel,dx,to,dz,to)*0.8
+        } else if q.shape==SHAPE_BOX {
+            let dy=std.num.max(0i64,std.num.max(q.ground-y,y-b.y1))
+            sum=sum+beard_at(kernel,dx,dy,dz,to)*0.8
+        } else if q.shape==SHAPE_BURY {
+            sum=sum+bury_at(dx.to_f32(),to.to_f32()/2.0,dz.to_f32())
+        } else if q.shape==SHAPE_WRAP {
+            let dy=std.num.max(0i64,std.num.max(b.y0-y,y-b.y1))
+            sum=sum+bury_at(dx.to_f32()/2.0,dy.to_f32()/2.0,dz.to_f32()/2.0)*0.8
+        }
+    }
+    for n in sh.near_links {
+        let l=sh.links[n]
+        let dy=y-l.y
+        sum=sum+beard_at(kernel,x-l.x,dy,z-l.z,dy)*0.4
+    }
+    sum
+}
+priv fn bury_at(dx: f32,dy: f32,dz: f32) -> f32 {
+    let d=dx*dx+dy*dy+dz*dz
+    if d>=36.0 { 0.0 } else { 1.0-d.to_f64().sqrt().to_f32()/6.0 }
+}
+@overflow(wrap)
+priv fn beard_at(kernel: [f32],dx: i64,dy: i64,dz: i64,to: i64) -> f32 {
+    let xi=dx+12
+    let yi=dy+12
+    let zi=dz+12
+    if xi<0 || xi>=24 || yi<0 || yi>=24 || zi<0 || zi>=24 { return 0.0 }
+    let h=to.to_f32()+0.5
+    let fx=dx.to_f32()
+    let fz=dz.to_f32()
+    let d=fx*fx+h*h+fz*fz
+    let value= -h*fast_inv_sqrt((d/2.0).to_f64()).to_f32()/2.0
+    value*kernel[(zi*576+xi*24+yi).cast_unsigned()]
+}
+// The game's approximate 1/sqrt(x) with one Newton step.
+@overflow(wrap)
+priv fn fast_inv_sqrt(x: f64) -> f64 {
+    let half=0.5*x
+    let y=std.f64.from_bits((6910469410427058090i64-(x.to_bits().cast_signed()>>1)).cast_unsigned())
+    y*(1.5-half*y*y)
+}
+pub fn load_beard_kernel(dir: str) -> Vec<f32> needs { std.sys.Fs } fails { Problem } {
+    let raw=read_file("$dir/beard_kernel.bin")?
+    if raw.len()!=13824*4 { fail Problem { message:"The tables have no terrain shaping kernel; run the table setup again" } }
+    [std.f32.from_bits(std.bytes.load_u32_be(raw,i*4)) for i in 0u64..13824]
+}

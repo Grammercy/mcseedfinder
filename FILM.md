@@ -119,6 +119,20 @@ Optional spare worlds help when a tree line or a frozen lake changes the shape i
 
 To try a spare, copy the first four fields to a new tab-separated job list and run `film-seeds` in a fresh directory. Use each frame number and each seed at most once in that list. Append the new capture paths after the original set for `film-refine`.
 
+## Draw walls without Minecraft
+
+`film-draw` takes the same job list as `film-seeds` and writes the same wall folders, without starting the game. It needs tables from your server file. Make them once with `bash verify/run.sh draw-tables`. See [the verification notes](verify/README.md#tables-for-drawing-walls-without-the-game).
+
+```bash
+"$bin" film-draw "$d/jobs.tsv" "$d/drawn"
+```
+
+A third argument names another tables folder. Add `bare` after it to draw the terrain without structures, trees or plants.
+
+Trees grow in a different order in each game run, so two captures of the same wall never match exactly. In a check on 12 walls with many different biomes, drawn walls differed from a game capture in 7.9% of pixels. Two game captures differed from each other in 8.3%. Without features, 0.05% of pixels differed.
+
+Ocean monuments are not drawn. A wall with one shows open water there. To see which structures reach your walls, run `film-sites` with the job list and the tables folder.
+
 ## Inspect the maps offline
 
 The player contains the native palette and every map pixel. Switch between terrain, outline and both views with the 1, 2 and 3 keys. Use the arrow keys to advance one frame and press G to select a map and read its individual center. The coordinates printed on the film always refer to the full wall.

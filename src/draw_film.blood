@@ -1,0 +1,195 @@
+namespace earthfinder;
+
+// Draw map walls without running the game. Each job names a frame, a seed
+// and the centre of a 512 x 384 wall of twelve maps.
+pub const WALL_PIXELS: u64 = 196608;
+pub struct DrawJob { pub frame: str,pub seed: i64,pub x: i64,pub z: i64 }
+
+pub fn draw_jobs(text: str) -> Vec<DrawJob> fails { Problem } {
+    let out: Vec<DrawJob> = []
+    let frames: Set<str> = Set.new()
+    let seeds: Set<i64> = Set.new()
+    for line in std.text.lines(text) {
+        let v=std.text.split_whitespace(line)
+        if v.is_empty() { continue }
+        if v.len()!=4 { fail Problem { message:"A wall needs a frame, a seed, x and z: $line" } }
+        let _=arg_u64(v[0])?
+        let j=DrawJob { frame:v[0].clone(),seed:arg_i64(v[1])?,x:arg_i64(v[2])?,z:arg_i64(v[3])? }
+        if (j.x-64)%128!=0 || j.z%128!=0 || j.x.abs()>29999000 || j.z.abs()>29999000 {
+            fail Problem { message:"Frame ${j.frame} is not centered on the map grid" }
+        }
+        if !frames.insert(j.frame.clone()) { fail Problem { message:"Frame ${j.frame} is listed twice" } }
+        if !seeds.insert(j.seed) { fail Problem { message:"Seed ${j.seed} is used twice" } }
+        out.push(move j)
+    }
+    out
+}
+// Terrain of a whole wall, with a margin of chunks around the maps.
+pub fn Painter.terrain(p: Painter,seed: i64,x: i64,z: i64) -> Wall {
+    let s=p.scratch()
+    p.terrain_in(mut s,seed,x,z)
+}
+pub fn Painter.terrain_in(p: Painter,mut s: Scratch,seed: i64,x: i64,z: i64) -> Wall {
+    let w=p.wall(seed,x,z)
+    p.find_shapes(mut w)
+    p.carve(mut w,24)
+    for cz in 0u64..w.tall/16 {
+        for cx in 0u64..w.wide/16 { p.fill_chunk(mut w,mut s,(w.west>>4)+cx.to_i64(),(w.north>>4)+cz.to_i64()) }
+    }
+    w
+}
+// The colors a fully explored map shows, as the game picks them.
+@overflow(wrap)
+pub fn Painter.shade(p: Painter,w: Wall,x: i64,z: i64,mut out: [u8]) {
+    for px in 0u64..512 {
+        let before=0i64
+        for pz in 0u64..385 {
+            let bx=x-256+px.to_i64()
+            let bz=z-193+pz.to_i64()
+            let y=w.highest(bx,bz)
+            let state=w.get(bx,y,bz).to_u64()
+            while p.data.colors[state]==0 && y> -64 {
+                y-=1
+                state=w.get(bx,y,bz).to_u64()
+            }
+            let color=p.data.colors[state].to_u64()
+            let depth=0u64
+            let flags=p.data.flags[state]
+            if y> -64 && flags&HAS_FLUID!=0 {
+                let under=y-1
+                loop {
+                    let next=w.get(bx,under,bz).to_u64()
+                    under-=1
+                    depth+=1
+                    if under<= -64 || p.data.flags[next]&HAS_FLUID==0 { break }
+                }
+                if flags&STURDY_TOP==0 { color=p.data.colors[(if flags&HAS_LAVA!=0 { p.lava } else { p.water }).to_u64()].to_u64() }
+            }
+            let odd=((px+pz+127)&1).to_f64()
+            let light=1u64
+            if color==12 {
+                let d=depth.to_f64()*0.1+odd*0.2
+                if d<0.5 { light=2 } else if d>0.9 { light=0 }
+            } else {
+                let d=(y-before).to_f64()*4.0/5.0+(odd-0.5)*0.4
+                if d>0.6 { light=2 } else if d< -0.6 { light=0 }
+            }
+            before=y
+            if pz>0 {
+                let row=pz-1
+                out[(row/128*4+px/128)*16384+row%128*128+px%128]=(color*4+light).to_u8()
+            }
+        }
+    }
+}
+// Highest block that is not air.
+@overflow(wrap)
+pub fn Wall.highest(w: Wall,x: i64,z: i64) -> i64 {
+    let at=w.cube(x,0,z)-4
+    let k=24u64
+    while k>0 {
+        k-=1
+        let c=w.cubes[at+k].to_u64()
+        if c==0 { continue }
+        let base=c*4096+((z&15)*16+(x&15)).cast_unsigned()
+        let y=16u64
+        while y>0 {
+            y-=1
+            if w.blocks[base+y*256]!=0 { return (k*16+y).to_i64()-64 }
+        }
+    }
+    -65
+}
+pub fn film_draw(args: [str]) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    if args.len()<2 { fail Problem { message:"Use film-draw JOBS.tsv OUT_DIR [TABLES_DIR [bare]]" } }
+    let bare_ground=args.len()>3 && args[3]=="bare"
+    let tables=if args.len()>2 { args[2].clone() } else { "${cache_root()}/draw-tables" }
+    draw_walls(draw_jobs(read_text(args[0])?)?,args[1],tables,bare_ground)?
+}
+// Draw the maps behind wide views. Each view becomes a folder of walls
+// that touch. Lines hold seed, x, z and width, as the world search writes them.
+pub fn world_draw(args: [str]) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    if args.len()<2 { fail Problem { message:"Use world-draw VIEWS.tsv OUT_DIR [TABLES_DIR [bare]]" } }
+    let list: Vec<DrawJob> = []
+    mkdir(args[1])?
+    for line in std.text.lines(read_text(args[0])?) {
+        let v=std.text.split_whitespace(line)
+        if v.is_empty() { continue }
+        if v.len()!=4 { fail Problem { message:"A view needs a seed, x, z and a width: $line" } }
+        let f=Frame { seed:arg_i64(v[0])?,x:arg_i64(v[1])?,z:arg_i64(v[2])?,width:arg_u64(v[3])? }
+        if !f.valid() { fail Problem { message:"The view leaves the world: $line" } }
+        let dir="${f.seed}_${f.x}_${f.z}_${f.width}"
+        mkdir("${args[1]}/$dir")?
+        // Maps start at -64 plus a multiple of 128.
+        let z=floor_div(f.north()+64,128)*128-64
+        while z<f.north()+f.height().to_i64() {
+            let x=floor_div(f.west()+64,128)*128-64
+            while x<f.west()+f.width.to_i64() {
+                list.push(DrawJob { frame:"$dir/${x}_$z",seed:f.seed,x:x+256,z:z+192 })
+                x+=512
+            }
+            z+=384
+        }
+    }
+    let tables=if args.len()>2 { args[2].clone() } else { "${cache_root()}/draw-tables" }
+    draw_walls(move list,args[1],tables,args.len()>3 && args[3]=="bare")?
+}
+// Terrain alone can be drawn to check it without plants.
+priv fn draw_walls(move list: Vec<DrawJob>,out_dir: str,tables: str,bare_ground: bool) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    let start=std.sys.Clock.now()
+    if !(std.sys.Fs.exists("$tables/states.bin") ?? false) {
+        fail Problem { message:"No drawing tables in $tables. Make them with: bash verify/run.sh draw-tables $tables" }
+    }
+    let p=load_painter(tables)?
+    mkdir(out_dir)?
+    say("Tables ready after ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s")
+    // One queue of walls for all threads. Each thread keeps its buffers and
+    // writes its own walls. Counts: next wall, walls done, failed.
+    let count=Vec.zeroed_atomic_u64(3)
+    let root=out_dir.clone()
+    let workers=std.num.max(std.num.min(std.tasks.Tasks.width(),list.len()),1u64)
+    let out=std.tasks.run_workers(workers,|_k: u64| -> str {
+        let pixels=Vec.filled(WALL_PIXELS,0u8)
+        let s=p.scratch()
+        loop {
+            if tally(count,2,0)!=0 { break }
+            let i=tally(count,0,1)
+            if i>=list.len() { break }
+            let j=list[i].view_of()
+            let w=p.terrain_in(mut s,j.seed,j.x,j.z)
+            if bare_ground { p.shade(w,j.x,j.z,mut pixels) } else {
+                let land=p.land(move w)
+                p.grow(mut land)
+                p.shade(land.w,j.x,j.z,mut pixels)
+            }
+            let problem=try { save_wall(root,j,p.data.palette,pixels.view_of())?; "" } catch { Problem { message } => message }
+            if !problem.is_empty() {
+                let _=tally(count,2,1)
+                return problem
+            }
+            let done=tally(count,1,1)+1
+            if done%48==0 && done<list.len() { say("$done/${list.len()} walls, ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s") }
+        }
+        ""
+    })
+    for problem in out { if !problem.is_empty() { fail Problem { message:problem.clone() } } }
+    say("${list.len()}/${list.len()} walls, ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s")
+}
+priv fn DrawJob.view_of(j: DrawJob) -> view DrawJob { j }
+// Add to one shared count and give its value before.
+priv fn tally(c: [std.sync.Atomic<u64>],i: u64,add: u64) -> u64 { c[i].fetch_add(add,.Relaxed) }
+priv fn save_wall(root: str,j: DrawJob,palette: Vec<u8>,pixels: [u8]) needs { std.sys.Fs } fails { Problem } {
+    let final="$root/${j.frame}"
+    if std.sys.Fs.exists(final) ?? true { fail Problem { message:"$final already exists" } }
+    let dir="$final.part"
+    mkdir(dir)?
+    write_file("$dir/palette.bin",palette)?
+    let index=""
+    for i in 0u64..12 {
+        write_file("$dir/map-$i.bin",pixels[i*16384..(i+1)*16384].to_vec())?
+        index.push("$i ${j.x-192+(i%4).to_i64()*128} ${j.z-128+(i/4).to_i64()*128}\n")
+    }
+    write_text("$dir/maps.txt",index)?
+    write_text("$dir/center.txt","${j.seed} ${j.x} ${j.z}\n")?
+    replace(dir,final)?
+}

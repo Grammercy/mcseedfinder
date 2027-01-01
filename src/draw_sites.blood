@@ -1,0 +1,775 @@
+namespace earthfinder;
+
+// Where structures start. Each structure set offers at most one chunk in every
+// grid cell of chunks; the structure then checks biome and ground height there.
+// Sets, structures and pools come from the game's data files.
+pub const SHAPE_NONE: u8 = 0;
+pub const SHAPE_BURY: u8 = 1;
+pub const SHAPE_THIN: u8 = 2;
+pub const SHAPE_BOX: u8 = 3;
+pub const SHAPE_WRAP: u8 = 4;
+
+pub const SITE_OTHER: u8 = 0;
+pub const SITE_JIGSAW: u8 = 1;
+pub const SITE_PYRAMID: u8 = 2;
+pub const SITE_JUNGLE: u8 = 3;
+pub const SITE_HUT: u8 = 4;
+pub const SITE_IGLOO: u8 = 5;
+pub const SITE_WRECK: u8 = 6;
+pub const SITE_RUIN: u8 = 7;
+pub const SITE_PORTAL: u8 = 8;
+pub const SITE_MONUMENT: u8 = 9;
+pub const SITE_MANSION: u8 = 10;
+pub const SITE_TREASURE: u8 = 11;
+
+pub struct SiteKind {
+    pub name: str
+    pub kind: u8
+    pub biomes: u64
+    pub shape: u8
+    // Generation step, as the game numbers them, and the place among the
+    // structures of that step that seeds the chunk's random.
+    pub step: u64
+    pub rank: u64
+    // Jigsaw settings.
+    pub pool: u64
+    pub depth: i64
+    pub low: i64
+    pub high: i64
+    pub project: bool
+    pub reach: i64
+    pub reach_y: i64
+    pub hack: bool
+    pub anchor: u64
+    pub pad_low: i64
+    pub pad_high: i64
+    // Beached shipwreck, warm ocean ruin.
+    pub flag: bool
+    // Ocean ruin sizes.
+    pub large: f32
+    pub cluster: f32
+    pub setups: Vec<PortalSetup>
+}
+// Ruined portal placements: on land, partly buried, ocean floor, in a mountain, underground.
+pub const PORTAL_LAND: u8 = 0;
+pub const PORTAL_BURIED: u8 = 1;
+pub const PORTAL_FLOOR: u8 = 2;
+pub const PORTAL_MOUNTAIN: u8 = 3;
+pub const PORTAL_UNDER: u8 = 4;
+pub const PORTAL_NETHER: u8 = 5;
+pub struct PortalSetup { pub place: u8,pub air: f32,pub weight: f32,pub cold: bool,pub overgrown: bool,pub vines: bool }
+pub struct SiteSet {
+    pub name: str
+    pub salt: i64
+    pub spacing: i64
+    pub separation: i64
+    pub triangular: bool
+    pub frequency: f32
+    pub reducer: u8
+    pub other: u64
+    pub apart: i64
+    pub kinds: Vec<u64>
+    pub weights: Vec<i64>
+}
+pub struct SiteBook { pub sets: Vec<SiteSet>,pub kinds: Vec<SiteKind>,pub jigs: Jigsaws,pub monument_ring: u64,pub kernel: Vec<f32>,pub stamps: StampBook }
+// A structure that starts in a chunk, with its pieces when they are known.
+pub struct Begun {
+    pub kind: u64
+    pub cx: i64
+    pub cz: i64
+    pub x: i64
+    pub y: i64
+    pub z: i64
+    pub whole: Cuboid
+    pub pieces: Vec<JigPiece>
+    // A single template piece: which, how it is turned and mirrored, and
+    // for ruined portals the setup, air pocket and cold biome.
+    pub template: u64
+    pub turn: u8
+    pub flip: bool
+    pub setup: u64
+    pub pocket: bool
+    pub cold: bool
+    // Shipwrecks settle on the ground when first placed.
+    pub fixed: bool
+    pub height: i64
+    // Template pieces of structures that are not jigsaws.
+    pub stones: Vec<Stone>
+}
+// One template piece: where its corner goes, how it is turned, and the share
+// of its blocks that survive.
+@derive(Copy)
+pub struct Stone { pub template: u64,pub x: i64,pub y: i64,pub z: i64,pub turn: u8,pub keep: f32,pub place: Cuboid }
+pub const NO_SET: u64 = 0xffffffff;
+
+priv fn site_shape(v: std.json.Value) -> u8 {
+    let .Some(s)=v.get_view("terrain_adaptation") else { return SHAPE_NONE }
+    match s.as_str() ?? "" {
+        "bury" => SHAPE_BURY, "beard_thin" => SHAPE_THIN, "beard_box" => SHAPE_BOX, "encapsulate" => SHAPE_WRAP, _ => SHAPE_NONE,
+    }
+}
+priv fn site_step(v: std.json.Value) -> u64 {
+    let names=["raw_generation","lakes","local_modifications","underground_structures","surface_structures","strongholds",
+        "underground_ores","underground_decoration","fluid_springs","vegetal_decoration","top_layer_modification"]
+    let text=if v.get_view("step") is .Some(s) { s.as_str() ?? "" } else { "" }
+    for i in 0u64..names.len() { if names[i]==text { return i } }
+    4
+}
+priv fn site_anchor(v: std.json.Value,key: str) -> i64 fails { Problem } {
+    let .Some(a)=v.get_view(key) else { fail Problem { message:"Missing $key" } }
+    if a.get_view("absolute") is .Some(x) { return x.as_i64() ?? 0 }
+    fail Problem { message:"Unexpected structure height ${a.encode()}" }
+}
+pub fn load_sites(d: DrawData,dir: str,mut garden: Garden) -> SiteBook needs { std.sys.Fs } fails { Problem } {
+    let jigs=load_jigsaws(d,dir)?
+    let kinds: Vec<SiteKind> = []
+    let kind_at: std.Map<str,u64> = std.Map.new()
+    for key in d.json_keys("worldgen/structure/") {
+        let v=d.entry(key)?
+        let name=key[19..key.len()].clone()
+        let k=SiteKind { name:name.clone(),kind:SITE_OTHER,biomes:d.biome_set(part(v,"biomes")?)?,shape:site_shape(v),step:site_step(v),rank:0,pool:NO_POOL,depth:0,low:0,high:0,
+            project:false,reach:0,reach_y:0,hack:false,anchor:NO_NAME,pad_low:0,pad_high:0,flag:false,large:0.0,cluster:0.0,setups:[] }
+        match bare(get_text(v,"type")?) {
+            "jigsaw" => {
+                k.kind=SITE_JIGSAW
+                k.pool=jigs.pool_at.lookup(bare(get_text(v,"start_pool")?)) ?? NO_POOL
+                k.depth=get_int(v,"size")?
+                let h=part(v,"start_height")?
+                if h.get_view("absolute") is .Some(x) { k.low=x.as_i64() ?? 0; k.high=k.low } else {
+                    k.low=site_anchor(h,"min_inclusive")?
+                    k.high=site_anchor(h,"max_inclusive")?
+                }
+                k.project=v.get_view("project_start_to_heightmap").is_some()
+                let r=part(v,"max_distance_from_center")?
+                if r.as_i64() is .Some(x) { k.reach=x; k.reach_y=x } else {
+                    k.reach=get_int(r,"horizontal")?
+                    k.reach_y=opt_int(r,"vertical",384)?
+                }
+                k.hack=opt_flag(v,"use_expansion_hack",false)
+                if v.get_view("start_jigsaw_name") is .Some(a) { k.anchor=jigs.names.lookup(a.as_str() ?? "") ?? NO_NAME }
+                if v.get_view("dimension_padding") is .Some(pad) {
+                    if pad.as_i64() is .Some(x) { k.pad_low=x; k.pad_high=x } else {
+                        k.pad_low=opt_int(pad,"bottom",0)?
+                        k.pad_high=opt_int(pad,"top",0)?
+                    }
+                }
+            },
+            "desert_pyramid" => { k.kind=SITE_PYRAMID },
+            "jungle_temple" => { k.kind=SITE_JUNGLE },
+            "swamp_hut" => { k.kind=SITE_HUT },
+            "igloo" => { k.kind=SITE_IGLOO },
+            "shipwreck" => { k.kind=SITE_WRECK; k.flag=opt_flag(v,"is_beached",false) },
+            "ocean_ruin" => {
+                k.kind=SITE_RUIN
+                k.flag=(v.get_view("biome_temp") is .Some(t)) && (t.as_str() ?? "")=="warm"
+                k.large=opt_float(v,"large_probability",0.0)?.to_f32()
+                k.cluster=opt_float(v,"cluster_probability",0.0)?.to_f32()
+            },
+            "ruined_portal" => {
+                k.kind=SITE_PORTAL
+                let list=part(v,"setups")?
+                for i in 0u64..list.len() {
+                    let .Some(e)=list.at_view(i) else { continue }
+                    let place=match get_text(e,"placement")? { "partly_buried" => PORTAL_BURIED, "on_ocean_floor" => PORTAL_FLOOR,
+                        "in_mountain" => PORTAL_MOUNTAIN, "underground" => PORTAL_UNDER, "in_nether" => PORTAL_NETHER, _ => PORTAL_LAND }
+                    k.setups.push(PortalSetup { place,air:get_float(e,"air_pocket_probability")?.to_f32(),weight:get_float(e,"weight")?.to_f32(),
+                        cold:opt_flag(e,"can_be_cold",false),overgrown:opt_flag(e,"overgrown",false),vines:opt_flag(e,"vines",false) })
+                }
+            },
+            "ocean_monument" => { k.kind=SITE_MONUMENT },
+            "woodland_mansion" => { k.kind=SITE_MANSION },
+            "buried_treasure" => { k.kind=SITE_TREASURE },
+            _ => {},
+        }
+        for o in kinds { if o.step==k.step { k.rank+=1 } }
+        kind_at.insert("minecraft:$name",kinds.len())
+        kinds.push(move k)
+    }
+    let stamps=load_stamps(d,dir,jigs,mut garden)?
+    let sets: Vec<SiteSet> = []
+    let set_at: std.Map<str,u64> = std.Map.new()
+    let keys=d.json_keys("worldgen/structure_set/")
+    for key in keys { set_at.insert("minecraft:${key[23..key.len()]}",set_at.len()) }
+    for key in keys {
+        let v=d.entry(key)?
+        let pl=part(v,"placement")?
+        let s=SiteSet { name:key[23..key.len()].clone(),salt:get_int(pl,"salt")?,spacing:0,separation:0,triangular:false,
+            frequency:opt_float(pl,"frequency",1.0)?.to_f32(),reducer:0,other:NO_SET,apart:0,kinds:[],weights:[] }
+        if bare(get_text(pl,"type")?)=="random_spread" {
+            s.spacing=get_int(pl,"spacing")?
+            s.separation=get_int(pl,"separation")?
+            if pl.get_view("spread_type") is .Some(t) { s.triangular=(t.as_str() ?? "")=="triangular" }
+        }
+        if pl.get_view("frequency_reduction_method") is .Some(m) {
+            s.reducer=match m.as_str() ?? "" { "legacy_type_1" => 1u8, "legacy_type_2" => 2u8, "legacy_type_3" => 3u8, _ => 0u8 }
+        }
+        if pl.get_view("exclusion_zone") is .Some(e) {
+            s.other=set_at.lookup(get_text(e,"other_set")?) ?? NO_SET
+            s.apart=get_int(e,"chunk_count")?
+        }
+        let list=part(v,"structures")?
+        for i in 0u64..list.len() {
+            let .Some(e)=list.at_view(i) else { continue }
+            s.kinds.push(kind_at.lookup(get_text(e,"structure")?) ?? NO_SET)
+            s.weights.push(get_int(e,"weight")?)
+        }
+        sets.push(move s)
+    }
+    SiteBook { sets,kinds,jigs,monument_ring:d.biome_set(std.json.Value.Str("#minecraft:required_ocean_monument_surrounding"))?,kernel:load_beard_kernel(dir)?,stamps }
+}
+
+// The game's seeded random helpers for structures.
+@overflow(wrap)
+pub fn salted_dice(seed: i64,x: i64,z: i64,salt: i64) -> Dice {
+    dice((x*341873128712+z*132897987541+seed+salt).cast_unsigned(),true)
+}
+pub fn chunk_dice(seed: i64,x: i64,z: i64) -> Dice { carver_dice(seed.cast_unsigned(),x,z) }
+
+@overflow(wrap)
+pub fn SiteSet.candidate(s: SiteSet,seed: i64,gx: i64,gz: i64) -> (i64,i64) {
+    let r=salted_dice(seed,gx,gz,s.salt)
+    let room=(s.spacing-s.separation).to_u64()
+    let ax=0i64
+    let az=0i64
+    if s.triangular {
+        ax=((r.below(room)+r.below(room))/2).to_i64()
+        az=((r.below(room)+r.below(room))/2).to_i64()
+    } else {
+        ax=r.below(room).to_i64()
+        az=r.below(room).to_i64()
+    }
+    (gx*s.spacing+ax,gz*s.spacing+az)
+}
+@overflow(wrap)
+pub fn SiteBook.passes(b: SiteBook,k: u64,seed: i64,x: i64,z: i64) -> bool {
+    let s=b.sets[k].view_of()
+    if s.frequency<1.0 {
+        let keep=match s.reducer {
+            1 => {
+                let r=dice(((x>>4)^((z>>4)<<4)^seed).cast_unsigned(),true)
+                let _=r.bits(32)
+                r.below((1.0f32/s.frequency).to_i64().to_u64())==0
+            },
+            2 => {
+                let r=salted_dice(seed,x,z,10387320)
+                r.real()<s.frequency
+            },
+            3 => {
+                let r=chunk_dice(seed,x,z)
+                r.double()<s.frequency.to_f64()
+            },
+            _ => {
+                let r=salted_dice(seed,s.salt,x,z)
+                r.real()<s.frequency
+            },
+        }
+        if !keep { return false }
+    }
+    if s.other!=NO_SET && b.set_near(s.other,seed,x,z,s.apart) { return false }
+    true
+}
+priv fn SiteSet.view_of(s: SiteSet) -> view SiteSet { s }
+// Does the set place a structure chunk within `r` chunks of x, z?
+pub fn SiteBook.set_near(b: SiteBook,k: u64,seed: i64,x: i64,z: i64,r: i64) -> bool {
+    let s=b.sets[k].view_of()
+    if s.spacing==0 { return false }
+    for gx in floor_div(x-r,s.spacing)..(floor_div(x+r,s.spacing)+1) {
+        for gz in floor_div(z-r,s.spacing)..(floor_div(z+r,s.spacing)+1) {
+            let c=s.candidate(seed,gx,gz)
+            if (c.0-x).abs()<=r && (c.1-z).abs()<=r && b.passes(k,seed,c.0,c.1) { return true }
+        }
+    }
+    false
+}
+
+// A small world around one structure, for heights outside the wall's window.
+pub fn Painter.site_wall(p: Painter,w: Wall,cx: i64,cz: i64,r: i64) -> Wall {
+    let west=(cx-r)*16
+    let north=(cz-r)*16
+    let wide=((2*r+1)*16).cast_unsigned()
+    let fw=wide/4+2
+    Wall { seed:w.seed,root:w.root,west,north,wide,tall:wide,field:new_field(p.graph,p.book.seed(w.root),west,north,fw,fw),
+        springs:new_springs(fw,fw,w.root),mask:Mask { low:0,cut:[],bits:[] },bands:[],cubes:[],blocks:[],
+        leaf_at:Vec.filled(fw*fw*96,0u16),zoom:w.zoom,leaf:0,shaper:no_shaper() }
+}
+// Can the wall's own caches answer heights for chunks cx0..cx1, cz0..cz1?
+pub fn Wall.covers(w: Wall,cx0: i64,cz0: i64,cx1: i64,cz1: i64) -> bool {
+    let x1=w.field.west+4*w.field.wide.to_i64()
+    let z1=w.field.north+4*w.field.tall.to_i64()
+    cx0*16>=w.field.west+16 && cz0*16>=w.field.north+16 && cx1*16+16<=x1-16 && cz1*16+16<=z1-16
+}
+// Above this height a single column holds only open water and air.
+pub fn Painter.column_open(p: Painter,mut w: Wall,x: i64,z: i64) -> i64 {
+    let gx=(x-5)>>4
+    let gz=(z-5)>>4
+    let most=-1000i64
+    let ax=gx*16
+    while ax<=(gx+1)*16+9 {
+        let az=gz*16
+        while az<=(gz+1)*16+9 {
+            most=std.num.max(most,p.surface_level(mut w,ax,az))
+            az+=4
+        }
+        ax+=4
+    }
+    (floor_div(most+8+12,12)+1)*12+11-1
+}
+// The same bound on land as the wall fill uses.
+priv const SITE_LIFT: f32 = -1.3;
+// What one block of a column holds before structures shape the ground.
+@overflow(wrap)
+pub fn Painter.site_fill(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,open: i64) -> u8 {
+    if y< -64 || y>319 { return FILL_AIR }
+    let slot=p.graph.nodes[p.body].slot
+    let gx=(x-w.field.west).cast_unsigned()
+    let gz=(z-w.field.north).cast_unsigned()
+    let qx=gx/4
+    let qz=gz/4
+    let ky=(y+64).cast_unsigned()/8
+    let c: [f32;8]=[0.0;8]
+    for n in 0u64..8 { c[n]=p.graph.corner(p.book,mut w.field,slot,qx+(n&1),qz+((n>>1)&1),ky+(n>>2)) }
+    let u=(gx&3).to_f32()/4.0
+    let t=(gz&3).to_f32()/4.0
+    let a=(1.0-u)*c[0]+u*c[1]
+    let b=(1.0-u)*c[2]+u*c[3]
+    let e=(1.0-u)*c[4]+u*c[5]
+    let f=(1.0-u)*c[6]+u*c[7]
+    let low=(1.0-t)*a+t*b
+    let step=((1.0-t)*e+t*f-low)*0.125
+    let v=squeeze(low+step*((y+64)&7).to_f32())
+    if v>0.0 {
+        let thin=p.graph.eval(p.book,mut w.field,p.noodle,x,y,z)
+        if thin<v { v=thin }
+        if v>0.0 { return FILL_SOLID }
+    } else if y>open {
+        return if y<SEA { FILL_WATER } else { FILL_AIR }
+    } else {
+        let thin=p.graph.eval(p.book,mut w.field,p.noodle,x,y,z)
+        if thin<v { v=thin }
+    }
+    p.fill(mut w,x,y,z,v.to_f64(),open)
+}
+// Highest block that is not air, or with `floor` the highest solid block, as
+// the game finds them before structures shape the ground.
+@overflow(wrap)
+pub fn Painter.site_top(p: Painter,mut w: Wall,x: i64,z: i64,floor: bool) -> i64 {
+    let gx=(x-w.field.west).cast_unsigned()
+    let gz=(z-w.field.north).cast_unsigned()
+    let qx=gx/4
+    let qz=gz/4
+    let open=p.column_open(mut w,x,z)
+    let k=15u64
+    for n in 0u64..4 {
+        let ax=w.field.west+4*(qx+(n&1)).to_i64()
+        let az=w.field.north+4*(qz+(n>>1)).to_i64()
+        let top=LEVELS-2
+        w.field.stamp+=1
+        while top>0 && p.graph.eval(p.book,mut w.field,p.coarse,ax,8*top.to_i64()-64,az)<=SITE_LIFT { top-=1; w.field.stamp+=1 }
+        k=std.num.max(k,top)
+    }
+    let y=(k*8+7).to_i64()-64
+    while y>= -64 {
+        let kind=p.site_fill(mut w,x,y,z,open)
+        if kind==FILL_SOLID || (!floor && kind!=FILL_AIR) { return y }
+        y-=1
+    }
+    -65
+}
+// Is the structure's biome anywhere in the column, from y = low to high?
+pub fn Painter.biome_in_column(p: Painter,mut w: Wall,mask: u64,x: i64,z: i64,low: i64,high: i64) -> bool {
+    let qy=std.num.clamp(16i64,low>>2,high>>2)
+    while qy<=high>>2 {
+        if (mask>>p.biome(mut w,x>>2,qy,z>>2))&1!=0 { return true }
+        qy+=1
+    }
+    qy=std.num.min(15i64,high>>2)
+    while qy>=low>>2 {
+        if (mask>>p.biome(mut w,x>>2,qy,z>>2))&1!=0 { return true }
+        qy-=1
+    }
+    false
+}
+pub fn Painter.biome_at(p: Painter,mut w: Wall,mask: u64,x: i64,y: i64,z: i64) -> bool { (mask>>p.biome(mut w,x>>2,y>>2,z>>2))&1!=0 }
+
+// All structure starts in chunks cx0..cx1, cz0..cz1.
+pub fn Painter.find_sites(p: Painter,mut w: Wall,cx0: i64,cz0: i64,cx1: i64,cz1: i64) -> Vec<Begun> {
+    let out: Vec<Begun> = []
+    let b=p.sites.view_of()
+    for k in 0u64..b.sets.len() {
+        let s=b.sets[k].view_of()
+        if s.spacing==0 || !b.wanted(k) { continue }
+        for gx in floor_div(cx0,s.spacing)..(floor_div(cx1,s.spacing)+1) {
+            for gz in floor_div(cz0,s.spacing)..(floor_div(cz1,s.spacing)+1) {
+                let c=s.candidate(w.seed,gx,gz)
+                if c.0<cx0 || c.0>cx1 || c.1<cz0 || c.1>cz1 || !b.passes(k,w.seed,c.0,c.1) { continue }
+                if p.try_set(mut w,k,c.0,c.1) is .Some(g) { out.push(move g) }
+            }
+        }
+    }
+    out
+}
+priv fn SiteBook.view_of(b: SiteBook) -> view SiteBook { b }
+priv fn SiteKind.view_of(k: SiteKind) -> view SiteKind { k }
+// Sets with a structure this program can start.
+pub fn SiteBook.wanted(b: SiteBook,k: u64) -> bool {
+    for i in b.sets[k].kinds { if i!=NO_SET && b.kinds[i].kind!=SITE_OTHER { return true } }
+    false
+}
+priv fn Painter.try_set(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> Option<Begun> {
+    let s=p.sites.sets[k].view_of()
+    if s.kinds.len()==1 { return p.try_kind(mut w,s.kinds[0],cx,cz) }
+    let left=[i for i in 0u64..s.kinds.len()]
+    let r=chunk_dice(w.seed,cx,cz)
+    let total=0i64
+    for x in s.weights { total+=x }
+    while !left.is_empty() {
+        let pick=r.below(total.to_u64()).to_i64()
+        let i=0u64
+        while i<left.len() {
+            pick-=s.weights[left[i]]
+            if pick<0 { break }
+            i+=1
+        }
+        let chosen=left[i]
+        if s.kinds[chosen]!=NO_SET {
+            if p.try_kind(mut w,s.kinds[chosen],cx,cz) is .Some(g) { return .Some(move g) }
+        }
+        let _=left.remove(i) catch { _ => 0u64 }
+        total-=s.weights[chosen]
+    }
+    .None
+}
+priv fn Painter.try_kind(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> Option<Begun> {
+    let kind=p.sites.kinds[k].kind
+    let r=if kind==SITE_JIGSAW { (p.sites.kinds[k].reach+63)/16 } else { 3i64 }
+    if w.covers(cx-r,cz-r,cx+r,cz+r) { return p.start_kind(mut w,k,cx,cz) }
+    // The first biome test needs no heights, so most far candidates need no world of their own.
+    if !p.first_test(mut w,k,cx,cz) { return .None }
+    let far=p.site_wall(w,cx,cz,r+1)
+    p.start_kind(mut far,k,cx,cz)
+}
+priv fn Painter.first_test(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> bool {
+    let sk=p.sites.kinds[k].view_of()
+    if sk.kind==SITE_PORTAL { return true }
+    if sk.kind==SITE_MANSION { return p.biome_in_column(mut w,sk.biomes,cx*16+7,cz*16+7,-65,319) }
+    if sk.kind!=SITE_JIGSAW { return p.biome_in_column(mut w,sk.biomes,cx*16+8,cz*16+8,-65,319) }
+    let .Some(c)=p.jig_center(w.seed,k,cx,cz) else { return false }
+    if sk.project { return p.biome_in_column(mut w,sk.biomes,c.mx,c.mz,-64,319) }
+    p.biome_at(mut w,sk.biomes,c.mx,c.py+c.ay,c.mz)
+}
+priv fn begun(k: u64,cx: i64,cz: i64,x: i64,y: i64,z: i64) -> Begun {
+    Begun { kind:k,cx,cz,x,y,z,whole:Cuboid { x0:x,y0:y,z0:z,x1:x,y1:y,z1:z },pieces:[],template:0,turn:0,flip:false,setup:0,pocket:false,cold:false,fixed:false,height:0,stones:[] }
+}
+priv fn Painter.start_kind(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> Option<Begun> {
+    let sk=p.sites.kinds[k].view_of()
+    let mx=cx*16+8
+    let mz=cz*16+8
+    if sk.kind==SITE_JIGSAW { return p.start_jigsaw(mut w,k,cx,cz) }
+    if sk.kind==SITE_PYRAMID || sk.kind==SITE_JUNGLE {
+        if !p.biome_in_column(mut w,sk.biomes,mx,mz,-65,319) { return .None }
+        let sx=if sk.kind==SITE_PYRAMID { 21i64 } else { 12i64 }
+        let sz=if sk.kind==SITE_PYRAMID { 21i64 } else { 15i64 }
+        let x0=cx*16
+        let z0=cz*16
+        let low=std.num.min(std.num.min(p.site_top(mut w,x0,z0,false),p.site_top(mut w,x0,z0+sz,false)),
+            std.num.min(p.site_top(mut w,x0+sx,z0,false),p.site_top(mut w,x0+sx,z0+sz,false)))
+        if low<SEA { return .None }
+        let y=p.site_top(mut w,mx,mz,false)
+        if !p.biome_at(mut w,sk.biomes,mx,y,mz) { return .None }
+        return .Some(begun(k,cx,cz,mx,y,mz))
+    }
+    if sk.kind==SITE_HUT || sk.kind==SITE_IGLOO || sk.kind==SITE_WRECK || sk.kind==SITE_RUIN || sk.kind==SITE_TREASURE || sk.kind==SITE_MONUMENT {
+        if !p.biome_in_column(mut w,sk.biomes,mx,mz,-65,319) { return .None }
+        if sk.kind==SITE_MONUMENT && !p.monument_ring(mut w,cx*16+9,cz*16+9) { return .None }
+        let floor=sk.kind==SITE_RUIN || sk.kind==SITE_TREASURE || sk.kind==SITE_MONUMENT || (sk.kind==SITE_WRECK && !sk.flag)
+        let y=p.site_top(mut w,mx,mz,floor)
+        if !p.biome_at(mut w,sk.biomes,mx,y,mz) { return .None }
+        let g=begun(k,cx,cz,mx,y,mz)
+        if sk.kind==SITE_WRECK {
+            let r=chunk_dice(w.seed,cx,cz)
+            g.turn=r.below(4).to_u8()
+            let name=if sk.flag { WRECKS_BEACHED[r.below(11)] } else { WRECKS_OCEAN[r.below(20)] }
+            let j=p.sites.jigs.view_of()
+            g.template=j.template_at.lookup("shipwreck/$name") ?? 0
+            let t=j.templates[g.template].view_of()
+            g.whole=pivot_box(t.sx,t.sy,t.sz,4,15,g.turn,false).moved(cx*16,90,cz*16)
+        }
+        if sk.kind==SITE_RUIN { p.ruin_pieces(mut g,w.seed) }
+        if sk.kind==SITE_MONUMENT {
+            // Facing north, east, south or west; the building is 58 square.
+            let r=chunk_dice(w.seed,cx,cz)
+            g.turn=r.below(4).to_u8()
+            g.whole=Cuboid { x0:cx*16-29,y0:39,z0:cz*16-29,x1:cx*16-29+57,y1:39+22,z1:cz*16-29+57 }
+        }
+        return .Some(move g)
+    }
+    if sk.kind==SITE_PORTAL { return p.start_portal(mut w,k,cx,cz) }
+    if sk.kind==SITE_MANSION {
+        let x=cx*16+7
+        let z=cz*16+7
+        if !p.biome_in_column(mut w,sk.biomes,x,z,-65,319) { return .None }
+        let r=chunk_dice(w.seed,cx,cz)
+        let t=r.below(4)
+        let ox=if t==1 || t==2 { -5i64 } else { 5i64 }
+        let oz=if t==2 || t==3 { -5i64 } else { 5i64 }
+        let y=std.num.min(std.num.min(p.site_top(mut w,x,z,false),p.site_top(mut w,x,z+oz,false)),
+            std.num.min(p.site_top(mut w,x+ox,z,false),p.site_top(mut w,x+ox,z+oz,false)))
+        if y<60 || !p.biome_at(mut w,sk.biomes,x,y,z) { return .None }
+        return .Some(begun(k,cx,cz,x,y,z))
+    }
+    .None
+}
+@overflow(wrap)
+priv fn Painter.start_portal(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> Option<Begun> {
+    let sk=p.sites.kinds[k].view_of()
+    let r=chunk_dice(w.seed,cx,cz)
+    let pick=0u64
+    if sk.setups.len()>1 {
+        let total: f32=0.0
+        for e in sk.setups { total+=e.weight }
+        let roll=r.real()
+        pick=std.u64.MAX
+        for i in 0u64..sk.setups.len() {
+            roll-=sk.setups[i].weight/total
+            if roll<0.0 && pick==std.u64.MAX { pick=i }
+        }
+        if pick==std.u64.MAX { return .None }
+    }
+    let place=sk.setups[pick].place
+    let air=sk.setups[pick].air
+    let pocket=if air==0.0 { false } else if air==1.0 { true } else { r.real()<air }
+    let name=if r.real()<0.05 { "ruined_portal/giant_portal_${r.below(3)+1}" } else { "ruined_portal/portal_${r.below(10)+1}" }
+    let j=p.sites.jigs.view_of()
+    let tm=j.template_at.lookup(name) ?? 0
+    let sx=j.templates[tm].sx
+    let sy=j.templates[tm].sy
+    let sz=j.templates[tm].sz
+    let turn=r.below(4).to_u8()
+    let flip=!(r.real()<0.5)
+    let place_box=portal_box(sx,sy,sz,turn,flip).moved(cx*16,0,cz*16)
+    let mx=place_box.x0+(place_box.x1-place_box.x0+1)/2
+    let mz=place_box.z0+(place_box.z1-place_box.z0+1)/2
+    let surface=p.site_top(mut w,mx,mz,place==PORTAL_FLOOR)
+    let span=place_box.y1-place_box.y0+1
+    let low= -64+15
+    let y=surface
+    if place==PORTAL_MOUNTAIN || place==PORTAL_UNDER {
+        let least=if place==PORTAL_MOUNTAIN { 70i64 } else { low }
+        let most=surface-span
+        y=if least<most { least+r.below((most-least+1).to_u64()).to_i64() } else { most }
+    } else if place==PORTAL_BURIED {
+        y=surface-span+2+r.below(7).to_i64()
+    } else if place==PORTAL_NETHER {
+        return .None
+    }
+    let xs: [i64;4]=[place_box.x0,place_box.x1,place_box.x0,place_box.x1]
+    let zs: [i64;4]=[place_box.z0,place_box.z0,place_box.z1,place_box.z1]
+    let opens: [i64;4]=[0;4]
+    for i in 0u64..4 { opens[i]=p.column_open(mut w,xs[i],zs[i]) }
+    let found=false
+    while y>low && !found {
+        let count=0u64
+        for i in 0u64..4 {
+            let kind=p.site_fill(mut w,xs[i],y,zs[i],opens[i])
+            if (place==PORTAL_FLOOR && kind==FILL_SOLID) || (place!=PORTAL_FLOOR && kind!=FILL_AIR) { count+=1 }
+        }
+        if count>=3 { found=true } else { y-=1 }
+    }
+    let biome=p.biome(mut w,cx*4,y>>2,cz*4)
+    if (sk.biomes>>biome)&1==0 { return .None }
+    let g=begun(k,cx,cz,cx*16,y,cz*16)
+    g.whole=place_box.moved(0,y,0)
+    g.template=tm
+    g.turn=turn
+    g.flip=flip
+    g.setup=pick
+    g.pocket=pocket
+    g.cold=sk.setups[pick].cold && p.weather.temperature(biome,cx*16,y,cz*16)<0.15
+    .Some(move g)
+}
+pub const WRECKS_BEACHED: [str;11] = ["with_mast","sideways_full","sideways_fronthalf","sideways_backhalf","rightsideup_full","rightsideup_fronthalf",
+    "rightsideup_backhalf","with_mast_degraded","rightsideup_full_degraded","rightsideup_fronthalf_degraded","rightsideup_backhalf_degraded"]
+pub const WRECKS_OCEAN: [str;20] = ["with_mast","upsidedown_full","upsidedown_fronthalf","upsidedown_backhalf","sideways_full","sideways_fronthalf",
+    "sideways_backhalf","rightsideup_full","rightsideup_fronthalf","rightsideup_backhalf","with_mast_degraded","upsidedown_full_degraded",
+    "upsidedown_fronthalf_degraded","upsidedown_backhalf_degraded","sideways_full_degraded","sideways_fronthalf_degraded","sideways_backhalf_degraded",
+    "rightsideup_full_degraded","rightsideup_fronthalf_degraded","rightsideup_backhalf_degraded"]
+// Ocean ruins: one ruin, or for cold ones three layers of it, and around a
+// large one sometimes a cluster of small ones.
+@overflow(wrap)
+priv fn Painter.ruin_pieces(p: Painter,mut g: Begun,seed: i64) {
+    let sk=p.sites.kinds[g.kind].view_of()
+    let r=chunk_dice(seed,g.cx,g.cz)
+    let x=g.cx*16
+    let z=g.cz*16
+    let turn=r.below(4).to_u8()
+    let large=r.real()<=sk.large
+    p.ruin_piece(mut g,mut r,x,z,turn,large,if large { 0.9f32 } else { 0.8f32 })
+    if large && r.real()<=sk.cluster {
+        let ex=turn_x(turn,15,15)+x
+        let ez=turn_z(turn,15,15)+z
+        let parent=Cuboid { x0:std.num.min(x,ex),y0:90,z0:std.num.min(z,ez),x1:std.num.max(x,ex),y1:90,z1:std.num.max(z,ez) }
+        let bx=parent.x0
+        let bz=parent.z0
+        let spots: Vec<(i64,i64)> = []
+        spots.push(ruin_spot(mut r,bx,bz,-16,1,8,16,1,7))
+        spots.push(ruin_spot(mut r,bx,bz,-16,1,8,0,1,7))
+        spots.push(ruin_spot(mut r,bx,bz,-16,1,8,-16,4,8))
+        spots.push(ruin_spot(mut r,bx,bz,0,1,7,16,1,7))
+        spots.push(ruin_spot(mut r,bx,bz,0,1,7,-16,4,6))
+        spots.push(ruin_spot(mut r,bx,bz,16,1,7,16,3,8))
+        spots.push(ruin_spot(mut r,bx,bz,16,1,7,0,1,7))
+        spots.push(ruin_spot(mut r,bx,bz,16,1,7,-16,4,8))
+        let count=4+r.below(5)
+        for _ in 0u64..count {
+            if spots.is_empty() { break }
+            let i=r.below(spots.len())
+            let at=spots.remove(i) catch { _ => (0i64,0i64) }
+            let t=r.below(4).to_u8()
+            let cx=turn_x(t,5,6)+at.0
+            let cz=turn_z(t,5,6)+at.1
+            let next=Cuboid { x0:std.num.min(at.0,cx),y0:90,z0:std.num.min(at.1,cz),x1:std.num.max(at.0,cx),y1:90,z1:std.num.max(at.1,cz) }
+            if !next.meets(parent) { p.ruin_piece(mut g,mut r,at.0,at.1,t,false,0.8) }
+        }
+    }
+    g.whole=g.stones[0].place
+    for s in g.stones { g.whole=g.whole.join(s.place) }
+}
+@overflow(wrap)
+priv fn ruin_spot(mut r: Dice,bx: i64,bz: i64,ox: i64,xa: i64,xb: i64,oz: i64,za: i64,zb: i64) -> (i64,i64) {
+    let dx=xa+r.below((xb-xa+1).to_u64()).to_i64()
+    let dz=za+r.below((zb-za+1).to_u64()).to_i64()
+    (bx+ox+dx,bz+oz+dz)
+}
+priv fn Painter.ruin_piece(p: Painter,mut g: Begun,mut r: Dice,x: i64,z: i64,turn: u8,large: bool,keep: f32) {
+    let warm=p.sites.kinds[g.kind].flag
+    if warm {
+        let name=if large { "big_warm_${4+r.below(4)}" } else { "warm_${1+r.below(8)}" }
+        p.ruin_stone(mut g,"underwater_ruin/$name",x,z,turn,keep)
+        return
+    }
+    let i=r.below(if large { 4u64 } else { 8u64 })
+    let n=if large && i==3 { 8u64 } else { i+1 }
+    let big=if large { "big_" } else { "" }
+    p.ruin_stone(mut g,"underwater_ruin/${big}brick_$n",x,z,turn,keep)
+    p.ruin_stone(mut g,"underwater_ruin/${big}cracked_$n",x,z,turn,0.7)
+    p.ruin_stone(mut g,"underwater_ruin/${big}mossy_$n",x,z,turn,0.5)
+}
+priv fn Painter.ruin_stone(p: Painter,mut g: Begun,name: str,x: i64,z: i64,turn: u8,keep: f32) {
+    let j=p.sites.jigs.view_of()
+    let tm=j.template_at.lookup(name) ?? 0
+    let t=j.templates[tm].view_of()
+    g.stones.push(Stone { template:tm,x,y:90,z,turn,keep,place:pivot_box(t.sx,t.sy,t.sz,0,0,turn,false).moved(x,90,z) })
+}
+// A portal template's box around the chunk corner, turned about its middle.
+pub fn portal_box(sx: i64,sy: i64,sz: i64,turn: u8,flip: bool) -> Cuboid { pivot_box(sx,sy,sz,sx/2,sz/2,turn,flip) }
+// A template's box, mirrored and turned about pivot px, pz.
+pub fn pivot_box(sx: i64,sy: i64,sz: i64,px: i64,pz: i64,turn: u8,flip: bool) -> Cuboid {
+    let ax=portal_x(0,0,px,pz,turn,flip)
+    let az=portal_z(0,0,px,pz,turn,flip)
+    let bx=portal_x(sx-1,sz-1,px,pz,turn,flip)
+    let bz=portal_z(sx-1,sz-1,px,pz,turn,flip)
+    Cuboid { x0:std.num.min(ax,bx),y0:std.num.min(0,sy-1),z0:std.num.min(az,bz),x1:std.num.max(ax,bx),y1:std.num.max(0,sy-1),z1:std.num.max(az,bz) }
+}
+pub fn portal_x(x: i64,z: i64,px: i64,pz: i64,turn: u8,flip: bool) -> i64 {
+    let mx=if flip { -x } else { x }
+    if turn==3 { px-pz+z } else if turn==1 { px+pz-z } else if turn==2 { px+px-mx } else { mx }
+}
+pub fn portal_z(x: i64,z: i64,px: i64,pz: i64,turn: u8,flip: bool) -> i64 {
+    let mx=if flip { -x } else { x }
+    if turn==3 { px+pz-mx } else if turn==1 { pz-px+mx } else if turn==2 { pz+pz-z } else { z }
+}
+// Every biome within 29 blocks of the centre at sea level must suit a monument.
+priv fn Painter.monument_ring(p: Painter,mut w: Wall,x: i64,z: i64) -> bool {
+    let ring=p.sites.monument_ring
+    for qx in ((x-29)>>2)..(((x+29)>>2)+1) {
+        for qz in ((z-29)>>2)..(((z+29)>>2)+1) {
+            for qy in ((SEA-29)>>2)..(((SEA+29)>>2)+1) {
+                if (ring>>p.biome(mut w,qx,qy,qz))&1==0 { return false }
+            }
+        }
+    }
+    true
+}
+// The centre piece before any height is known.
+pub struct JigStart { pub r: Dice,pub part: u64,pub turn: u8,pub height: i64,pub px: i64,pub py: i64,pub pz: i64,pub ay: i64,pub place: Cuboid,pub mx: i64,pub mz: i64 }
+@overflow(wrap)
+pub fn Painter.jig_center(p: Painter,seed: i64,k: u64,cx: i64,cz: i64) -> Option<JigStart> {
+    let sk=p.sites.kinds[k].view_of()
+    let j=p.sites.jigs.view_of()
+    let r=chunk_dice(seed,cx,cz)
+    let height=if sk.low==sk.high { sk.low } else { sk.low+r.below((sk.high-sk.low+1).to_u64()).to_i64() }
+    let turn=r.below(4).to_u8()
+    if sk.pool==NO_POOL || j.pools[sk.pool].parts.is_empty() { return .None }
+    let part=j.pools[sk.pool].parts[r.below(j.pools[sk.pool].parts.len())]
+    if j.parts[part].kind==PART_EMPTY { return .None }
+    let x=cx*16
+    let z=cz*16
+    let ax=0i64
+    let ay=0i64
+    let az=0i64
+    if sk.anchor!=NO_NAME {
+        let found=false
+        for q in j.shuffled_joints(part,x,height,z,turn,mut r) {
+            if q.name==sk.anchor && !found { ax=q.x-x; ay=q.y-height; az=q.z-z; found=true }
+        }
+        if !found { return .None }
+    }
+    let place=j.part_box(part,x-ax,height-ay,z-az,turn)
+    .Some(JigStart { r,part,turn,height,px:x-ax,py:height-ay,pz:z-az,ay,place,mx:(place.x1+place.x0)/2,mz:(place.z1+place.z0)/2 })
+}
+@overflow(wrap)
+priv fn Painter.start_jigsaw(p: Painter,mut w: Wall,k: u64,cx: i64,cz: i64) -> Option<Begun> {
+    let sk=p.sites.kinds[k].view_of()
+    let .Some(c)=p.jig_center(w.seed,k,cx,cz) else { return .None }
+    let r=c.r
+    let bottom=c.py
+    if sk.project {
+        if !p.biome_in_column(mut w,sk.biomes,c.mx,c.mz,-64,319) { return .None }
+        bottom=c.height+p.site_top(mut w,c.mx,c.mz,false)+1
+    }
+    let shift=bottom-(c.place.y0+1)
+    let place=c.place.moved(0,shift,0)
+    if (sk.pad_low!=0 || sk.pad_high!=0) && (place.y0< -64+sk.pad_low || place.y1>319-sk.pad_high) { return .None }
+    let my=bottom+c.ay
+    if !p.biome_at(mut w,sk.biomes,c.mx,my,c.mz) { return .None }
+    let g=begun(k,cx,cz,c.mx,my,c.mz)
+    let a=new_assembly()
+    a.pieces.push(JigPiece { part:c.part,x:c.px,y:c.py+shift,z:c.pz,turn:c.turn,place,ground:1,rigid:p.sites.jigs.parts[c.part].rigid,links:[] })
+    let outer=Cuboid { x0:c.mx-sk.reach,y0:std.num.max(my-sk.reach_y,-64+sk.pad_low),z0:c.mz-sk.reach,
+        x1:c.mx+sk.reach,y1:std.num.min(my+sk.reach_y+1,320-sk.pad_high)-1,z1:c.mz+sk.reach }
+    a.rooms.push(Room { outer,taken:[place] })
+    if sk.depth>0 { p.assemble(mut w,mut r,mut a,sk.depth,sk.hack) }
+    g.whole=a.pieces[0].place
+    for q in a.pieces { g.whole=g.whole.join(q.place) }
+    g.pieces=move a.pieces
+    .Some(move g)
+}
+
+// Print the starts and pieces around each wall, to compare with the game.
+pub fn film_sites(args: [str]) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
+    if args.len()<2 { fail Problem { message:"Use film-sites JOBS.tsv TABLES_DIR [MARGIN_CHUNKS]" } }
+    let p=load_painter(args[1])?
+    let m=if args.len()>2 { arg_i64(args[2])? } else { 8i64 }
+    for j in draw_jobs(read_text(args[0])?)? {
+        let w=p.wall(j.seed,j.x,j.z)
+        say("WALL ${j.frame}")
+        let list=p.find_sites(mut w,((j.x-256)>>4)-m,((j.z-192)>>4)-m,((j.x+255)>>4)+m,((j.z+191)>>4)+m)
+        for g in list {
+            let b=g.whole
+            say("START minecraft:${p.sites.kinds[g.kind].name} chunk ${g.cx} ${g.cz} box ${b.x0}..${b.x1} ${b.y0}..${b.y1} ${b.z0}..${b.z1} at ${g.x} ${g.y} ${g.z}")
+            for st in g.stones {
+                say("  P ${st.place.x0}..${st.place.x1} ${st.place.y0}..${st.place.y1} ${st.place.z0}..${st.place.z1} ${p.sites.jigs.templates[st.template].name} t${st.turn}")
+            }
+            for q in g.pieces {
+                let line="  P ${q.place.x0}..${q.place.x1} ${q.place.y0}..${q.place.y1} ${q.place.z0}..${q.place.z1} "
+                let pp=p.sites.jigs.parts[q.part].view_of()
+                if pp.kind==PART_SINGLE { line.push(p.sites.jigs.templates[pp.template].name) }
+                else if pp.kind==PART_FEATURE { line.push("feature ${pp.feature}${if p.sites.stamps.feature_of[q.part]==NO_FEATURE { " (not placed)" } else { "" }}") }
+                else { line.push("kind${pp.kind}") }
+                line.push(" t${q.turn} g${q.ground}")
+                for l in q.links { line.push(" J${l.x},${l.y},${l.z}") }
+                say(line)
+            }
+        }
+    }
+}

@@ -147,12 +147,15 @@ earthfinder film-keys GUIDE.gray COUNT POSES.gray
 earthfinder film-search GUIDE.gray SEED START REGIONS KEEP OUT.json
 earthfinder film-probe CENTERS.tsv OUT.gray
 earthfinder film-pick GUIDE.gray SEARCH.json SHOTS.tsv
+earthfinder film-draw SHOTS.tsv OUT_DIR [TABLES_DIR [bare]]
+earthfinder film-sites SHOTS.tsv TABLES_DIR [MARGIN_CHUNKS]
 earthfinder film-still WALL_DIR OUT.png
 earthfinder film-compose GUIDE.gray WALLS.txt FPS OUT_DIR
 earthfinder film-sequence GUIDE.gray ORDERED_WALLS.txt FPS OUT_DIR
 earthfinder film-player DIR TITLE POSTER_FRAME
 earthfinder film-play DIR
 earthfinder film-pixels DIR
+earthfinder world-draw VIEWS.tsv OUT_DIR [TABLES_DIR [bare]]
 earthfinder map-wall SURVEY --out DIR [--tiles RAW_DIR] [--threads N]
 earthfinder wall-capture [MASK] --seed N --frame X Z WIDTH --out DIR [--fit | --fit-window] [--pick N]
 earthfinder wall-capture [MASK] (--seed N | --from DIR) --window X Z WIDTH --out DIR
