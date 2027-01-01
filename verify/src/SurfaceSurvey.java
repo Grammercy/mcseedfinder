@@ -55,6 +55,7 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.WorldGenSettings;
 import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.level.levelgen.structure.placement.ConcentricRingsStructurePlacement;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.storage.LevelData;
@@ -131,10 +132,26 @@ public final class SurfaceSurvey {
     return ready.get();
   }
 
+  /**
+   * Strongholds lie within about 25,000 blocks of the origin. Finding all 128 is slow and is repeated for every seed, so
+   * worlds that are only viewed far away go without them. The game skips the search when the count is zero.
+   */
+  static void skipStrongholds(WorldStem world) throws Exception {
+    var count = ConcentricRingsStructurePlacement.class.getDeclaredField("count");
+    count.setAccessible(true);
+    for (var set : world.registries().compositeAccess().lookupOrThrow(Registries.STRUCTURE_SET).listElements().toList())
+      if (set.value().placement() instanceof ConcentricRingsStructurePlacement rings) {
+        if (rings.distance() > 32 || rings.count() > 128) throw new IllegalStateException("unexpected stronghold rings");
+        count.setInt(rings, 0);
+        if (rings.count() != 0) throw new IllegalStateException("could not skip strongholds");
+      }
+  }
+
   static GameTestServer testWorld(LevelStorageSource.LevelStorageAccess access, long seed, boolean reopen,
-      boolean display, boolean surface) throws Exception {
+      boolean display, boolean surface, boolean remote) throws Exception {
     var packs = ServerPacksSource.createPackRepository(access);
     var world = stem(access, packs, seed, reopen, display);
+    if (remote) skipStrongholds(world);
     if (surface)
       world.worldDataAndGenSettings().data().overworldData().setInitialized(true);
     // GameTestServer.create does not accept a custom WorldStem.
@@ -330,13 +347,15 @@ public final class SurfaceSurvey {
     var index = new StringBuilder();
     long start = System.nanoTime();
     int count = 0;
+    // Request every row up front so that the workers stay busy. The first row is the northern shading sample.
+    var src = level.getChunkSource();
+    int top = firstZ * 8 - 5;
+    var rows = new ArrayList<CompletableFuture<ChunkResult<ChunkAccess>>[]>();
+    for (int z = top; z < lastZ * 8 + 4; z++)
+      rows.add(request(src, firstX * 8 - 4, lastX * 8 + 3, z, ChunkStatus.FULL));
     for (int j = firstZ; j <= lastZ; j++) {
-      // Load the eight rows of this strip and its northern shading sample.
-      for (int z = j * 8 - 5; z < j * 8 + 4; z++) {
-        for (int x = firstX * 8 - 4; x < lastX * 8 + 4; x++) {
-          level.getChunkSource().getChunkFuture(x, z, ChunkStatus.FULL, true);
-        }
-      }
+      for (int z = j * 8 - 5; z < j * 8 + 4; z++)
+        for (var chunk : rows.get(z - top)) await(src, chunk);
       for (int i = firstX; i <= lastX; i++) {
         int x = i * 128, z = j * 128;
         var item = MapItem.create(level, x, z, (byte) 0, false, false);
@@ -483,7 +502,8 @@ public final class SurfaceSurvey {
       try {
         var loader = LevelStorageSource.createDefault(scratch);
         try (var access = loader.validateAndCreateAccess("world");
-             var test = testWorld(access, job.seed(), false, false, true)) {
+             var test = testWorld(access, job.seed(), false, false, true,
+                 Math.max(Math.abs((long) job.x()), Math.abs((long) job.z())) > 100_000)) {
           if (test.overworld().getSeed() != job.seed() || test.isPublished())
             throw new IllegalStateException("Unexpected test world for frame " + job.id());
           captureWall(test, scratch, job.id(), job.x(), job.z());
@@ -559,7 +579,7 @@ public final class SurfaceSurvey {
           throw new IllegalStateException("incompatible save");
         OUT.println("Loading " + summary.getLevelName());
       }
-      try (var world = testWorld(access, seed, reopen, display, surface || film)) {
+      try (var world = testWorld(access, seed, reopen, display, surface || film, false)) {
         if (world.overworld().getSeed() != seed || world.isPublished())
           throw new IllegalStateException("unexpected test world");
         if (surface || maps) {
