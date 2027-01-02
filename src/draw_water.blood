@@ -27,6 +27,9 @@ pub struct Springs {
     pub same: Vec<u8>
     pub same_level: Vec<i32>
     pub same_lava: Vec<u8>
+    // From this height up, a group that differs holds only air. Five blocks
+    // over every level the wall between two pools is surely negative.
+    pub dry_from: Vec<i32>
     // The last group that did not share one pool: its twelve centres in
     // search order, with their pools.
     pub last: u64
@@ -54,7 +57,7 @@ pub fn new_springs(wide: u64,tall: u64,root: Stream) -> Springs {
     let n=(wide/4+2)*(tall/4+2)*SPRING_HIGH
     let named=root.named(label_key("minecraft:aquifer"))
     Springs { wide:wide/4+2,tall:tall/4+2,known:Vec.filled(n,0u8),px:Vec.filled(n,0i32),py:Vec.filled(n,0i32),pz:Vec.filled(n,0i32),
-        level:Vec.filled(n,0i32),lava:Vec.filled(n,0u8),random:named.fork(),same:Vec.filled(n,0u8),same_level:Vec.filled(n,0i32),same_lava:Vec.filled(n,0u8),
+        level:Vec.filled(n,0i32),lava:Vec.filled(n,0u8),random:named.fork(),same:Vec.filled(n,0u8),same_level:Vec.filled(n,0i32),same_lava:Vec.filled(n,0u8),dry_from:Vec.filled(n,0i32),
         last:std.u64.MAX,cx:[0;12],cy:[0;12],cz:[0;12],cl:[0;12],cv:[false;12] }
 }
 pub fn Painter.surface_level(p: Painter,mut w: Wall,x: i64,z: i64) -> i64 {
@@ -96,7 +99,37 @@ pub fn Painter.fill(p: Painter,mut w: Wall,x: i64,y: i64,z: i64,density: f64,ope
         p.group(mut w,ax,ay,az,g)
     }
     if w.springs.same[g]==1 { return Pool { level:w.springs.same_level[g].to_i64(),lava:w.springs.same_lava[g]==1 }.at(y) }
+    if y>=w.springs.dry_from[g].to_i64() { return FILL_AIR }
     p.mixed(mut w,x,y,z,density,ax,ay,az,g)
+}
+// What fills an open block when one pool decides it, else MANY_POOLS.
+pub const MANY_POOLS: u8 = 255;
+@overflow(wrap)
+pub fn Painter.only_pool(p: Painter,mut w: Wall,x: i64,y: i64,z: i64) -> u8 {
+    if open_pool(y).at(y)==FILL_LAVA { return FILL_LAVA }
+    let ax=(x-5)>>4
+    let ay=floor_div(y+1,12)
+    let az=(z-5)>>4
+    let g=((ay+7).cast_unsigned()*w.springs.tall+(az-(w.field.north>>4)+1).cast_unsigned())*w.springs.wide+(ax-(w.field.west>>4)+1).cast_unsigned()
+    if w.springs.same[g]==0 {
+        let _=w.spring(ax,ay,az)
+        p.group(mut w,ax,ay,az,g)
+    }
+    if w.springs.same[g]!=1 { return if y>=w.springs.dry_from[g].to_i64() { FILL_AIR } else { MANY_POOLS } }
+    Pool { level:w.springs.same_level[g].to_i64(),lava:w.springs.same_lava[g]==1 }.at(y)
+}
+// Whether all open blocks of the group around a block are sea water.
+@overflow(wrap)
+pub fn Painter.plain_sea(p: Painter,mut w: Wall,x: i64,y: i64,z: i64) -> bool {
+    let ax=(x-5)>>4
+    let ay=floor_div(y+1,12)
+    let az=(z-5)>>4
+    let g=((ay+7).cast_unsigned()*w.springs.tall+(az-(w.field.north>>4)+1).cast_unsigned())*w.springs.wide+(ax-(w.field.west>>4)+1).cast_unsigned()
+    if w.springs.same[g]==0 {
+        let _=w.spring(ax,ay,az)
+        p.group(mut w,ax,ay,az,g)
+    }
+    w.springs.same[g]==1 && w.springs.same_level[g]==SEA.to_i32() && w.springs.same_lava[g]==0
 }
 // Blocks of a group whose centres differ: the game's search for the three
 // nearest centres and the barriers between them.
@@ -167,15 +200,18 @@ priv fn Painter.remember(p: Painter,mut w: Wall,ax: i64,ay: i64,az: i64,g: u64) 
 priv fn Painter.group(p: Painter,mut w: Wall,ax: i64,ay: i64,az: i64,g: u64) {
     let first=p.pool(mut w,g)
     let same=true
+    let most=first.level
     for dx in 0i64..2 {
         for dy in -1i64..2 {
             for dz in 0i64..2 {
                 let i=w.spring(ax+dx,ay+dy,az+dz)
                 let v=p.pool(mut w,i)
+                most=std.num.max(most,v.level)
                 if v.level!=first.level || v.lava!=first.lava { same=false }
             }
         }
     }
+    w.springs.dry_from[g]=(most+5).to_i32()
     w.springs.same[g]=if same { 1u8 } else { 2u8 }
     w.springs.same_level[g]=first.level.to_i32()
     w.springs.same_lava[g]=if first.lava { 1u8 } else { 0u8 }

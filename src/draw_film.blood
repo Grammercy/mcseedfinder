@@ -3,7 +3,7 @@ namespace earthfinder;
 // Draw map walls without running the game. Each job names a frame, a seed
 // and the centre of a 512 x 384 wall of twelve maps.
 pub const WALL_PIXELS: u64 = 196608;
-pub struct DrawJob { pub frame: str,pub seed: i64,pub x: i64,pub z: i64 }
+pub struct DrawJob { pub frame: str,pub seed: i64,pub x: i64,pub z: i64,pub zoom: u64 = 1 }
 
 pub fn draw_jobs(text: str) -> Vec<DrawJob> fails { Problem } {
     let out: Vec<DrawJob> = []
@@ -12,10 +12,11 @@ pub fn draw_jobs(text: str) -> Vec<DrawJob> fails { Problem } {
     for line in std.text.lines(text) {
         let v=std.text.split_whitespace(line)
         if v.is_empty() { continue }
-        if v.len()!=4 { fail Problem { message:"A wall needs a frame, a seed, x and z: $line" } }
+        if v.len()!=4 && v.len()!=5 { fail Problem { message:"A wall needs a frame, a seed, x and z: $line" } }
         let _=arg_u64(v[0])?
-        let j=DrawJob { frame:v[0].clone(),seed:arg_i64(v[1])?,x:arg_i64(v[2])?,z:arg_i64(v[3])? }
-        if !panel_bounds(j.x,j.z) {
+        let j=DrawJob { frame:v[0].clone(),seed:arg_i64(v[1])?,x:arg_i64(v[2])?,z:arg_i64(v[3])?,zoom:if v.len()>4 { arg_u64(v[4])? } else { 1 } }
+        check_zoom(j.zoom)?
+        if !zoom_bounds(j.x,j.z,j.zoom) {
             fail Problem { message:"Frame ${j.frame} is off the map grid or too close to the world border" }
         }
         if !frames.insert(j.frame.clone()) { fail Problem { message:"Frame ${j.frame} is listed twice" } }
@@ -27,61 +28,106 @@ pub fn draw_jobs(text: str) -> Vec<DrawJob> fails { Problem } {
 // Terrain of a whole wall, with a margin of chunks around the maps.
 pub fn Painter.terrain(p: Painter,seed: i64,x: i64,z: i64) -> Wall {
     let s=p.scratch()
-    p.terrain_in(mut s,seed,x,z)
+    p.terrain_in(mut s,seed,x,z,1)
 }
-pub fn Painter.terrain_in(p: Painter,mut s: Scratch,seed: i64,x: i64,z: i64) -> Wall {
-    let w=p.wall(seed,x,z)
+pub fn Painter.terrain_in(p: Painter,mut s: Scratch,seed: i64,x: i64,z: i64,span: u64) -> Wall {
+    let w=p.wall(seed,x,z,span)
     p.find_shapes(mut w)
     p.carve(mut w,24)
+    p.calm_sea(mut w)
     for cz in 0u64..w.tall/16 {
-        for cx in 0u64..w.wide/16 { p.fill_chunk(mut w,mut s,(w.west>>4)+cx.to_i64(),(w.north>>4)+cz.to_i64()) }
+        for cx in 0u64..w.wide/16 { if w.calm[cz*(w.wide/16)+cx]==0 { p.fill_chunk(mut w,mut s,(w.west>>4)+cx.to_i64(),(w.north>>4)+cz.to_i64()) } }
     }
     w
 }
-// The colors a fully explored map shows, as the game picks them.
+// One block column as a map sees it. Color, height and depth of water.
 @overflow(wrap)
-pub fn Painter.shade(p: Painter,w: Wall,x: i64,z: i64,mut out: [u8]) {
-    for px in 0u64..512 {
-        let before=0i64
-        for pz in 0u64..385 {
-            let bx=x-256+px.to_i64()
-            let bz=z-193+pz.to_i64()
-            let y=w.highest(bx,bz)
-            let state=w.get(bx,y,bz).to_u64()
-            while p.data.colors[state]==0 && y> -64 {
-                y-=1
-                state=w.get(bx,y,bz).to_u64()
-            }
-            let color=p.data.colors[state].to_u64()
-            let depth=0u64
-            let flags=p.data.flags[state]
-            if y> -64 && flags&HAS_FLUID!=0 {
-                let under=y-1
-                loop {
-                    let next=w.get(bx,under,bz).to_u64()
-                    under-=1
-                    depth+=1
-                    if under<= -64 || p.data.flags[next]&HAS_FLUID==0 { break }
+priv fn Painter.map_column(p: Painter,w: Wall,bx: i64,bz: i64) -> (u64,i64,u64) {
+    let y=w.highest(bx,bz)
+    let state=w.get(bx,y,bz).to_u64()
+    while p.data.colors[state]==0 && y> -64 {
+        y-=1
+        state=w.get(bx,y,bz).to_u64()
+    }
+    let color=p.data.colors[state].to_u64()
+    let depth=0u64
+    let flags=p.data.flags[state]
+    if y> -64 && flags&HAS_FLUID!=0 {
+        let under=y-1
+        loop {
+            let next=w.get(bx,under,bz).to_u64()
+            under-=1
+            depth+=1
+            if under<= -64 || p.data.flags[next]&HAS_FLUID==0 { break }
+        }
+        if flags&STURDY_TOP==0 { color=p.data.colors[(if flags&HAS_LAVA!=0 { p.lava } else { p.water }).to_u64()].to_u64() }
+    }
+    (color,y,depth)
+}
+// The part of a wall that one 512 × 384 piece of land covers. Each pixel
+// has the most common color of its blocks, and among equals the one that
+// the game meets first, going south and then east. Heights are sums. The
+// first row lies north of the piece and only shades the next one.
+pub struct MapPiece { pub color: Vec<u8>,pub high: Vec<i64>,pub depth: Vec<u64> }
+@overflow(wrap)
+pub fn Painter.piece(p: Painter,w: Wall,x: i64,z: i64,zoom: u64) -> MapPiece {
+    let wide=512/zoom
+    let rows=384/zoom+1
+    let out=MapPiece { color:Vec.filled(wide*rows,0u8),high:Vec.filled(wide*rows,0i64),depth:Vec.filled(wide*rows,0u64) }
+    let count=[0u64;64]
+    let order=[0u64;64]
+    for row in 0u64..rows {
+        for col in 0u64..wide {
+            let kinds=0u64
+            let high=0i64
+            let deep=0u64
+            for i in 0u64..zoom {
+                for j in 0u64..zoom {
+                    let (c,y,d)=p.map_column(w,x-256+(col*zoom+i).to_i64(),z-192+(row*zoom+j).to_i64()-zoom.to_i64())
+                    high+=y
+                    deep+=d
+                    if count[c]==0 { order[kinds]=c; kinds+=1 }
+                    count[c]+=1
                 }
-                if flags&STURDY_TOP==0 { color=p.data.colors[(if flags&HAS_LAVA!=0 { p.lava } else { p.water }).to_u64()].to_u64() }
             }
-            let odd=((px+pz+127)&1).to_f64()
+            let best=order[0]
+            for k in 0u64..kinds { if count[order[k]]>count[best] { best=order[k] } }
+            for k in 0u64..kinds { count[order[k]]=0 }
+            let at=row*wide+col
+            out.color[at]=best.to_u8()
+            out.high[at]=high
+            out.depth[at]=deep/(zoom*zoom)
+        }
+    }
+    out
+}
+// Put the pieces of one wall together and shade them as the game does.
+@overflow(wrap)
+pub fn shade_pieces(blocks: [Vec<MapPiece>],zoom: u64,span: u64,mut out: [u8]) {
+    let wide=512/zoom
+    let tall=384/zoom
+    let area=(zoom*zoom).to_f64()
+    for row in 0u64..384 {
+        for px in 0u64..512 {
+            let (i,j)=(px/wide,row/tall)
+            let one=blocks[j/span*(zoom/span)+i/span][j%span*span+i%span]
+            let at=(row%tall+1)*wide+px%wide
+            let color=one.color[at].to_u64()
+            let odd=((px+row)&1).to_f64()
             let light=1u64
             if color==12 {
-                let d=depth.to_f64()*0.1+odd*0.2
+                let d=one.depth[at].to_f64()*0.1+odd*0.2
                 if d<0.5 { light=2 } else if d>0.9 { light=0 }
             } else {
-                let d=(y-before).to_f64()*4.0/5.0+(odd-0.5)*0.4
+                let d=(one.high[at]-one.high[at-wide]).to_f64()/area*4.0/(zoom+4).to_f64()+(odd-0.5)*0.4
                 if d>0.6 { light=2 } else if d< -0.6 { light=0 }
             }
-            before=y
-            if pz>0 {
-                let row=pz-1
-                out[(row/128*4+px/128)*16384+row%128*128+px%128]=(color*4+light).to_u8()
-            }
+            out[(row/128*4+px/128)*16384+row%128*128+px%128]=(color*4+light).to_u8()
         }
     }
 }
+// The colors a fully explored map shows, as the game picks them.
+pub fn Painter.shade(p: Painter,w: Wall,x: i64,z: i64,mut out: [u8]) { shade_pieces([[p.piece(w,x,z,1)]],1,1,mut out) }
 // Highest block that is not air.
 @overflow(wrap)
 pub fn Wall.highest(w: Wall,x: i64,z: i64) -> i64 {
@@ -143,6 +189,12 @@ priv fn draw_walls(move list: Vec<DrawJob>,out_dir: str,tables: str,bare_ground:
     let p=load_painter(tables)?
     mkdir(out_dir)?
     say("Tables ready after ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s")
+    let zoomed=false
+    for j in list { if j.zoom>1 { zoomed=true } }
+    if zoomed {
+        draw_zoomed(p,list,out_dir,start,bare_ground)?
+        return
+    }
     // One queue of walls for all threads. Each thread keeps its buffers and
     // writes its own walls. Counts: next wall, walls done, failed.
     let count=Vec.zeroed_atomic_u64(3)
@@ -156,7 +208,7 @@ priv fn draw_walls(move list: Vec<DrawJob>,out_dir: str,tables: str,bare_ground:
             let i=tally(count,0,1)
             if i>=list.len() { break }
             let j=list[i].view_of()
-            let w=p.terrain_in(mut s,j.seed,j.x,j.z)
+            let w=p.terrain_in(mut s,j.seed,j.x,j.z,1)
             if bare_ground { p.shade(w,j.x,j.z,mut pixels) } else {
                 let land=p.land(move w)
                 p.grow(mut land)
@@ -175,6 +227,97 @@ priv fn draw_walls(move list: Vec<DrawJob>,out_dir: str,tables: str,bare_ground:
     for problem in out { if !problem.is_empty() { fail Problem { message:problem.clone() } } }
     say("${list.len()}/${list.len()} walls, ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s")
 }
+// A zoomed wall is drawn in blocks of pieces. Pieces of one block share their
+// ground. Plants grow in each piece on its own, as trees that overlap depend
+// on the order of chunks. Larger blocks are less work, but one block is one
+// thread's work, so a short list is cut finer.
+// A few walls at a time keep all threads busy.
+priv fn draw_zoomed(p: Painter,list: [DrawJob],root: str,start: u64,bare_ground: bool) needs { std.sys.Fs,std.sys.Stdio,std.tasks.Tasks,std.sys.Clock } fails { Problem } {
+    let most=if list.len()<2*std.tasks.Tasks.width() { 2u64 } else { 4u64 }
+    let k=0u64
+    while k<list.len() {
+        let end=k
+        let work: Vec<(u64,u64)> = []
+        while end<list.len() && work.len()<192 {
+            let n=list[end].zoom/std.num.min(list[end].zoom,most)
+            for i in 0u64..n*n { work.push((end,i)) }
+            end+=1
+        }
+        let blocks=std.tasks.par_map_dynamic(work,1,|at: (u64,u64)| -> Vec<MapPiece> {
+            let j=list[at.0].view_of()
+            let span=std.num.min(j.zoom,most)
+            let n=j.zoom/span
+            let x=j.x+((at.1%n).to_i64()*2+1-n.to_i64())*256*span.to_i64()
+            let z=j.z+((at.1/n).to_i64()*2+1-n.to_i64())*192*span.to_i64()
+            let s=p.scratch()
+            let w=p.terrain_in(mut s,j.seed,x,z,span)
+            if bare_ground { p.pieces(w,x,z,j.zoom,span) } else {
+                p.grown_pieces(move w,x,z,j.zoom,span)
+            }
+        })
+        let at=0u64
+        for i in k..end {
+            let j=list[i].view_of()
+            let pixels=Vec.filled(WALL_PIXELS,0u8)
+            let span=std.num.min(j.zoom,most)
+            let n=j.zoom/span
+            shade_pieces(blocks[at..at+n*n],j.zoom,span,mut pixels)
+            at+=n*n
+            save_wall(root,j,p.data.palette,pixels)?
+        }
+        k=end
+        say("$k/${list.len()} walls, ${(std.sys.Clock.now()-start).to_f64()/1000000000.0} s")
+    }
+}
+// The span x span pieces of one block of land, row by row.
+priv fn Painter.pieces(p: Painter,w: Wall,x: i64,z: i64,zoom: u64,span: u64) -> Vec<MapPiece> {
+    let out: Vec<MapPiece> = []
+    for i in 0u64..span*span {
+        out.push(p.piece(w,x+((i%span).to_i64()*2+1-span.to_i64())*256,z+((i/span).to_i64()*2+1-span.to_i64())*192,zoom))
+    }
+    out
+}
+// The same with plants.
+@overflow(wrap)
+pub fn Painter.grown_pieces(p: Painter,move w: Wall,x: i64,z: i64,zoom: u64,span: u64) -> Vec<MapPiece> {
+    let cubes=w.cubes.clone()
+    let calm=w.calm.clone()
+    let west=w.west
+    let north=w.north
+    let wide=w.wide/16
+    let m=MARGIN.to_i64()*16
+    let fixed=[g.fixed for g in w.shaper.found]
+    let height=[g.height for g in w.shaper.found]
+    w.shared=w.blocks.len()/4096
+    w.wide=512+32*MARGIN
+    w.tall=384+32*MARGIN
+    let out: Vec<MapPiece> = []
+    for i in 0u64..span*span {
+        let px=x+((i%span).to_i64()*2+1-span.to_i64())*256
+        let pz=z+((i/span).to_i64()*2+1-span.to_i64())*192
+        w.west=px-256-m
+        w.north=pz-192-m
+        let gx=(w.west-west).cast_unsigned()/16
+        let gz=(w.north-north).cast_unsigned()/16
+        w.blocks.truncate(w.shared*4096)
+        w.cubes.clear()
+        w.calm.clear()
+        for cz in gz..gz+w.tall/16 {
+            for cx in gx..gx+w.wide/16 {
+                w.calm.push(calm[cz*wide+cx])
+                for k in 0u64..24 { w.cubes.push(cubes[(cz*wide+cx)*24+k]) }
+            }
+        }
+        // Wrecks settle again in each window.
+        for g in 0u64..fixed.len() { w.shaper.found[g].fixed=fixed[g]; w.shaper.found[g].height=height[g] }
+        w.shaper.stamp_x=0x7fffffff
+        let land=p.land(move w)
+        p.grow(mut land)
+        out.push(p.piece(land.w,px,pz,zoom))
+        w=land.w
+    }
+    out
+}
 priv fn DrawJob.view_of(j: DrawJob) -> view DrawJob { j }
 // Add to one shared count and give its value before.
 priv fn tally(c: [std.sync.Atomic<u64>],i: u64,add: u64) -> u64 { c[i].fetch_add(add,.Relaxed) }
@@ -187,7 +330,7 @@ priv fn save_wall(root: str,j: DrawJob,palette: Vec<u8>,pixels: [u8]) needs { st
     let index=""
     for i in 0u64..12 {
         write_file("$dir/map-$i.bin",pixels[i*16384..(i+1)*16384].to_vec())?
-        index.push("$i ${j.x-192+(i%4).to_i64()*128} ${j.z-128+(i/4).to_i64()*128}\n")
+        index.push("$i ${j.x+((i%4).to_i64()*128-192)*j.zoom.to_i64()} ${j.z+((i/4).to_i64()*128-128)*j.zoom.to_i64()}\n")
     }
     write_text("$dir/maps.txt",index)?
     write_text("$dir/center.txt","${j.seed} ${j.x} ${j.z}\n")?

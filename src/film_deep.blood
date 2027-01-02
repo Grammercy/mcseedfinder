@@ -4,7 +4,7 @@ namespace earthfinder;
 // billion walls per world come down to sums of two map lookups.
 
 // Twelve 128-block sums follow the 192 cells.
-priv fn with_blocks(w: [f32]) -> Vec<f32> {
+pub fn with_blocks(w: [f32]) -> Vec<f32> {
     let out=[v for v in w]
     for b in 0u64..12 {
         let s=0.0f32
@@ -15,7 +15,7 @@ priv fn with_blocks(w: [f32]) -> Vec<f32> {
 }
 pub struct DeepWorld { pub tables: WorldTables,pub sides: Buffer,pub full: Buffer }
 pub fn DeepWorld.close(w: DeepWorld,h: Engine) needs { CudaApi } { w.tables.close(h); h.release(w.sides); h.release(w.full) }
-priv const STRETCH: f64 = 337.0/331.0;
+pub const STRETCH: f64 = 337.0/331.0;
 
 // Match a picture with the first stack at every map position.
 priv fn first_map(t: WorldTables,h: Engine,w: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
@@ -75,20 +75,21 @@ pub fn deep_world(h: Engine,b: Basis,seed: i64) -> DeepWorld needs { CudaApi,std
 pub struct DeepHit { pub cost: f32,pub seed: i64,pub x: i64,pub z: i64 }
 
 // The place of repeat 0, which is 57 repeats west or north of the center.
-priv const WEST: u64 = 57*(SIDE-6*FINE)%SIDE;
+pub const WEST: u64 = 57*(SIDE-6*FINE)%SIDE;
 // The best of all north-south repeats for every row of the first map and
 // column of the second. Six doublings cover 64 repeats and the last move of
 // 51 makes them 115.
-priv fn folded(h: Engine,move base: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+pub fn folded(h: Engine,move base: Buffer) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } { refolded(h,move base,1,WEST.to_f64()+0.5)? }
+pub fn refolded(h: Engine,move base: Buffer,zoom: u64,at: f64) -> Buffer needs { CudaApi,std.tasks.Tasks } fails { Problem } {
     let none=Buffer {}
     let map=base
     for j in 0u64..7 {
         let last=j==6
         let jump=if last { REPEATS-64 } else { 1u64<<j }
         let cfg=h.upload([(6*FINE*jump%SIDE).to_f32(),jump.to_f32(),
-            if last { (337*FINE).to_f32()/4096.0 } else { 1.0f32 },if last { WEST.to_f32()+0.5 } else { 0.5f32 }])?
+            if last { (337*FINE*zoom).to_f32()/4096.0 } else { 1.0f32 },if last { at.to_f32() } else { 0.5f32 }])?
         defer h.release(cfg)
-        let next=h.calculate(.Fold,if last { SIDE*LOOP } else { SIDE*SIDE },cfg,map,none,none,none,none)?
+        let next=h.calculate(.Fold,if last { SIDE*(LOOP/zoom) } else { SIDE*SIDE },cfg,map,none,none,none,none)?
         h.release(map)
         map=next
     }
@@ -97,7 +98,7 @@ priv fn folded(h: Engine,move base: Buffer) -> Buffer needs { CudaApi,std.tasks.
 
 // The cost of all 16 cases of land and water in each group of four cells,
 // then the rows from the most to the least important.
-priv fn cases(weights: [f32]) -> Vec<f32> {
+pub fn cases(weights: [f32]) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(768)
     for g in 0u64..48 {
         for m in 0u64..16 {
@@ -124,15 +125,16 @@ priv fn marked_wall(i: u64,mark: u64) -> (i64,i64) {
 
 // Walls drawn with rivers for each picture.
 priv const CHECKS: u64 = 16384;
+priv const DEEP_WEIGHTS: Weights = Weights { overall:3.0,stray:3.0,middle:0.0 };
 // Walls kept for a frame from any one world.
-priv const WORLD_KEEP: u64 = 24;
+pub const WORLD_KEEP: u64 = 24;
 // The lowest match that is worth drawing, in standard deviations.
 priv const FLOOR: f32 = 3.8;
 // Above every cost that the rough drawing can give.
 priv const NO_LIMIT: f32 = 255.0;
 // A crowded world stops the next one early. A sparse one lifts the limit
 // again, so that a lucky world does not shut out the rest of the search.
-priv fn next_limit(now: f32,count: u64,worst: f32) -> f32 {
+pub fn next_limit(now: f32,count: u64,worst: f32) -> f32 {
     if count>CHECKS*3/4 { (worst*1.05+1.0).min(NO_LIMIT) } else if count<CHECKS/4 { NO_LIMIT } else { now }
 }
 
@@ -174,7 +176,7 @@ pub fn DeepWorld.find(d: DeepWorld,h: Engine,depth: Buffer,data: [f32],guides: [
     }
     limits[f]=next_limit(limits[f],places.len(),if places.is_empty() { 0.0 } else { places[places.len()-1].cost })
     if places.is_empty() { return .None }
-    let a=h.upload([STRETCH.to_f32(),-0.03f32])?
+    let a=h.upload([STRETCH.to_f32(),-0.03f32,1.0])?
     defer h.release(a)
     let u=h.upload(move rows)?
     defer h.release(u)
@@ -185,19 +187,19 @@ pub fn DeepWorld.find(d: DeepWorld,h: Engine,depth: Buffer,data: [f32],guides: [
     let answer=0.0f32
     for g in std.num.max(f,beside)-beside..std.num.min(f+beside+1,found.len()) {
         let guide=guides[g]
-        let judged=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> f32 { shape_cost(guide,walls[i]) })
+        let judged=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> f32 { plain_cost(guide,walls[i],DEEP_WEIGHTS) })
         let ids=top_ids([0.0-c for c in judged],keep)
         if g==f { answer=judged[ids[0]] }
         for i in ids { found[g].push(DeepHit { cost:judged[i],seed,x:places[i].x,z:places[i].z }) }
     }
     .Some(answer)
 }
-priv fn drawn_wall(halves: [f32]) -> Vec<u64> {
+pub fn drawn_wall(halves: [f32]) -> Vec<u64> {
     [halves[2*y].to_bits().to_u64()|(halves[2*y+1].to_bits().to_u64()<<32) for y in 0u64..48]
 }
 
 // Pictures made elsewhere, as little-endian floats.
-priv fn read_pictures(raw: [u8],count: u64) -> Vec<f32> fails { Problem } {
+pub fn read_pictures(raw: [u8],count: u64) -> Vec<f32> fails { Problem } {
     if raw.len()!=4*DEEP_FRAME*count { fail Problem { message:"The pictures need $DEEP_FRAME floats for each of the $count frames in the guide" } }
     let out=[std.f32.from_bits(std.bytes.load_u32_le(raw,4*i)) for i in 0u64..raw.len()/4]
     for v in out { if !v.is_finite() { fail Problem { message:"The pictures contain a number that is not finite" } } }
@@ -232,6 +234,7 @@ pub fn film_deep(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.s
             for v in one { data.push(v) }
         }
     }
+    for f in 0u64..count { balance(guides[f],0.4,DEEP_WEIGHTS,mut data,f*DEEP_FRAME+193) }
     let b=noise_basis()
     let h=engine("cuda",6)?
     defer h.close()

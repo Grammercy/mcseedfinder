@@ -123,12 +123,16 @@ A good wall has about as much land as its frame. The scan sorts the walls in eac
 
 To continue a search or split it between computers, scan another range of seeds into a second file. Pass all of the files to `film-match`.
 
-`film-match` samples each kept wall every 8 blocks. It scores four things:
+`film-match` scores four things:
 
-* Wrong pixels.
-* Land or water with nothing of its color nearby in the guide, and the reverse. This counts double.
-* How much of each narrow part is present and separate from its surroundings. Losing one arm costs more than losing the same area in small pieces.
-* The share of all narrow pixels that is missing. Every narrow pixel counts the same here, so many small gaps add up.
+* The share of narrow pixels, such as fingers and small gaps, that is missing or does not stand apart.
+* Wrong pixels in the whole picture.
+* Lost pixels of middle parts, such as a leg, a head or the gap between two people.
+* Land or water with nothing of its color nearby in the guide.
+
+It ranks the kept walls with 64 × 48 cells, then draws the best 48 for each frame with 256 × 192 cells and scores every pixel. To change how much the last three count, set `OVERALL`, `MIDDLE` and `STRAY` in the environment. They are percentages of the first one, and the defaults are 250, 80 and 100.
+
+The picture may sit up to 8 pixels off in any direction. `jobs.tsv.drift` lists the frame and how far the picture moves right and down. If you draw an outline, keep it still and shift the map under it by the same amount the other way.
 
 Walls with likely ice get a penalty. An auction then assigns the seeds. Pass `jobs.tsv` to `film-seeds` and the finished walls to `film-sequence`. Skip `film-refine` here, because its score gives more weight to large areas and can undo these choices.
 
@@ -140,7 +144,7 @@ White land in the picture can end up dark green or snowy. Add `--desert PERCENT`
 
 A wall that is too cool for desert pays PERCENT / 100 on top of its cost, and a partly warm wall pays less. At 0 or without the option, only the shape and ice count. Higher numbers give more sand and weaker shapes.
 
-Searching more terrain improves the match slowly. In a test with 108 detailed frames, eight times as many regions lowered the mean cost from 2.90 to 2.69.
+Searching more terrain improves the match slowly. In a test with 108 detailed frames, eight times as many regions lowered the mean cost from 2.90 to 2.69. That test used an earlier score.
 
 ### Search every wall in each world
 
@@ -160,11 +164,30 @@ The arguments after the guide are:
 * `KEEP`, the walls to keep for each frame, up to 8,192.
 * `any` or `hot`. `hot` skips walls whose center is too cool for desert. Use it together with `--desert`.
 
-On an RTX 2070 Mobile, one frame in one world took 0.19 to 0.27 seconds with `any` and 0.11 to 0.14 seconds with `hot`, setup included. Each frame costs the same, so this suits short films and hard frames. `film-scan` compares all frames at once and gains on long films. In the test with 108 frames, two minutes of `film-deep` gave a mean cost of 2.56. Two minutes of `film-scan` gave 2.79. No comparison has been run on a whole film.
+On an RTX 2070 Mobile, one frame in one world took 0.17 seconds with `any` and 0.12 seconds with `hot`, setup included. Each frame costs the same, so this suits short films and hard frames. `film-scan` compares all frames at once and gains on long films. In the test with 108 frames, two minutes of `film-deep` gave a mean cost of 2.56. Two minutes of `film-scan` gave 2.79. Both used an earlier score, and no comparison has been run on a whole film.
 
 `film-match` takes hits from both searches in one call, and from several runs with different seeds. If it says that a frame has no seed left, run more seeds and pass the new file as well.
 
 `film-deep` works out what to look for from the guide. To try other weights, pass `--pictures FILE` before the guide. The file holds 385 little-endian floats per frame. The [picture code](src/deep_picture.blood) describes them.
+
+### Use zoomed-out maps
+
+A hard picture needs more coast than a wall of unzoomed maps holds. `film-zoom` searches every wall of zoomed-out maps in a world. It needs an NVIDIA GPU, like `film-deep`.
+
+```bash
+"$bin" film-zoom 4 "$d/guide.mono" 30000000 20 10 12 48 400 "$d/zoom4.bin"
+"$bin" film-zoom 2 "$d/guide.mono" 31000000 20 10 12 48 400 "$d/zoom2.bin"
+"$bin" film-match "$d/guide.mono" "$d/jobs.tsv" "$d/zoom4.bin" "$d/zoom2.bin"
+"$bin" film-draw "$d/jobs.tsv" "$d/drawn"
+```
+
+The first argument is the number of blocks on each side of a pixel: 1, 2, 4, 8 or 16. In the game, 2 is a map zoomed out once and 4 is a map zoomed out twice. `FIRST_SEED`, `TRIES`, `SHARE`, `BESIDE` and `KEEP` work as in `film-deep`. `FLOOR_PERCENT` is the lowest match worth drawing, in hundredths of a standard deviation. Use different seeds for each run.
+
+`jobs.tsv` gets a fifth column with the zoom. `film-draw` reads it. The other film commands, `film-seeds` included, only take unzoomed walls.
+
+On an RTX 2070 Mobile, one search took about 70 ms at zoom 4 and 97 ms at zoom 2 with both running at once. A film of 5,258 frames took 3 hours and 47 minutes to search, draw and encode.
+
+Scores from the search are estimates. On the finished maps of that film, the whole picture matched within 0.4 points on average, and the narrow and middle parts within 1.6 points. Single frames can be much further off, so check the finished maps of frames that matter.
 
 ## Replace weak shots after Minecraft generates the maps
 

@@ -58,7 +58,14 @@ test "draw: a job file names a frame, a seed and a centre on the map grid, each 
     assert jobs[1].frame=="8" && jobs[1].x== -29998912 && jobs[1].z==29998848
     assert draw_jobs("")?.is_empty()
     assert job_error("7 1 64").contains("needs a frame, a seed, x and z")
-    assert job_error("7 1 64 0 5").contains("needs a frame, a seed, x and z")
+    // A fifth number zooms the maps out, and their grid gets coarser with it.
+    assert jobs[0].zoom==1
+    let wide=draw_jobs("7 1 448 192 4\n8 2 192 64 2\n9 3 64 0 1")?
+    assert wide[0].zoom==4 && wide[1].zoom==2 && wide[2].zoom==1
+    assert job_error("7 1 64 0 5").contains("zoom by 1, 2, 4, 8 or 16")
+    assert job_error("7 1 64 0 0").contains("zoom by 1, 2, 4, 8 or 16")
+    assert job_error("7 1 64 0 4").contains("off the map grid")
+    assert job_error("7 1 64 0 2 9").contains("needs a frame, a seed, x and z")
     assert job_error("seven 1 64 0")!=""
     assert job_error("7 one 64 0")!=""
     assert job_error("7 1 0 0").contains("off the map grid")
@@ -117,7 +124,7 @@ priv fn test_painter() -> Option<Painter> needs { std.sys.Fs,std.sys.Env,std.sys
 test "draw: noise, climate and biomes match the game at known places" {
     provide { std.sys.Host } {
         let .Some(p)=test_painter()? else { return }
-        let w=p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z)
+        let w=p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z,1)
         let x=KNOWN_X.to_f64()
         let z=KNOWN_Z.to_f64()
         assert p.noise_at(w,p.surface_noise,x,z)== -0.1042171f32
@@ -145,7 +152,7 @@ priv fn heights(l: Land,x: i64,z: i64,want: [i64;4]) -> bool {
 test "draw: height maps follow every block placed, as the game's do" {
     provide { std.sys.Host } {
         let .Some(p)=test_painter()? else { return }
-        let l=p.land(p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z))
+        let l=p.land(p.wall(KNOWN_SEED,KNOWN_X,KNOWN_Z,1))
         let x=KNOWN_X+5
         let z=KNOWN_Z+9
         l.x0=(x>>4)*16-16
@@ -166,5 +173,33 @@ test "draw: height maps follow every block placed, as the game's do" {
         // Features may only change the 3 x 3 chunks around the current one.
         p.put(mut l,l.x0+48,10,z,p.stone)
         assert l.at(l.x0+48,10,z)==0 && l.top(1,l.x0+48,z)== -64
+    }
+}
+
+// Pieces of a zoomed wall share their ground and their plants grow in place.
+test "draw: a zoomed wall is the same whether its pieces share the ground or not" {
+    provide { std.sys.Host } {
+        let .Some(p)=test_painter()? else { return }
+        let x=KNOWN_X
+        let z=KNOWN_Z+64
+        assert zoom_bounds(x,z,2)
+        let s=p.scratch()
+        let together=p.grown_pieces(p.terrain_in(mut s,KNOWN_SEED,x,z,2),x,z,2,2)
+        let apart: Vec<Vec<MapPiece>> = []
+        for i in 0i64..4 {
+            let px=x+(i%2*2-1)*256
+            let pz=z+(i/2*2-1)*192
+            apart.push(p.grown_pieces(p.terrain_in(mut s,KNOWN_SEED,px,pz,1),px,pz,2,1))
+        }
+        let one=Vec.filled(WALL_PIXELS,0u8)
+        let two=Vec.filled(WALL_PIXELS,0u8)
+        shade_pieces([move together],2,2,mut one)
+        shade_pieces(apart,2,1,mut two)
+        assert one==two
+        let colors=[false;64]
+        for v in one { colors[(v/4).to_u64()]=true }
+        let kinds=0u64
+        for v in colors { if v { kinds+=1 } }
+        assert kinds>=3
     }
 }

@@ -266,6 +266,15 @@ pub fn lookup_depth(table: [f32], c: f32, e: f32, r: f32) -> f32 {
     let b = lerp32(lerp32(table[u],table[u+1],dz),lerp32(table[u+81],table[u+82],dz),dy)
     lerp32(a,b,dx)
 }
+// Past the deep ocean the land rises again and holds mushroom islands. There
+// the height depends on continents alone. Least continents for plain sea,
+// and the height against sea level below it, on the scale of lookup_depth.
+pub const ISLE: f32 = -1.02;
+@inline(always)
+pub fn isle_depth(c: f32) -> f32 {
+    let t=bound32((c+1.1)*12.5,1.0)
+    0.0480625-0.2662*t*t*(3.0-2.0*t)
+}
 @inline(always)
 pub fn softsign(x: f32, variance: f32) -> f32 { x/(x*x+variance).sqrt() }
 @inline(always)

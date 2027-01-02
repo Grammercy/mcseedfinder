@@ -53,13 +53,13 @@ priv fn fn_name(k: Kernel) -> std.ffi.CStr {
         .Sparse => c"k_sparse", .Bits => c"k_bits", .Product => c"k_window_product",
         .Reduce => c"k_reduce", .Sketch => c"k_sketch", .Mark => c"k_mark",
         .Probe => c"k_probe", .Patch => c"k_patch", .Quadratic => c"k_quadratic", .Sea => c"k_shared_sea", .Scan => c"k_scan",
-        .Period => c"k_period", .Shore => c"k_shore", .Broad => c"k_broad", .Globe => c"k_globe", .Warm => c"k_warm", .Lean => c"k_lean", .Wide => c"k_wide", .Sift => c"k_sift", .Check => c"k_check", .Pack => c"k_pack", .Fold => c"k_fold", .Full => c"k_full", .Chain => c"k_chain",
+        .Period => c"k_period", .Shore => c"k_shore", .Broad => c"k_broad", .Globe => c"k_globe", .Warm => c"k_warm", .Lean => c"k_lean", .Wide => c"k_wide", .Sift => c"k_sift", .Check => c"k_check", .Pack => c"k_pack", .Fold => c"k_fold", .Full => c"k_full", .Chain => c"k_chain", .Coarse => c"k_coarse", .Zfirst => c"k_zfirst", .Zsecond => c"k_zsecond", .Zsift => c"k_zsift", .Zpack => c"k_zpack",
     }
 }
 priv fn kernel_index(k: Kernel) -> u64 {
     match k {
         .Expand=>0, .Tile=>1, .Score=>2, .Gather=>3, .Pairs=>4, .Sample=>5, .Sparse=>6, .Bits=>7,
-        .Product=>8, .Reduce=>9, .Sketch=>10, .Mark=>11, .Probe=>12, .Patch=>13, .Quadratic=>14, .Sea=>15, .Scan=>16, .Period=>17, .Shore=>18, .Broad=>19, .Globe=>20, .Warm=>21, .Lean=>22, .Wide=>23, .Sift=>24, .Check=>25, .Pack=>26, .Fold=>27, .Full=>28, .Chain=>29,
+        .Product=>8, .Reduce=>9, .Sketch=>10, .Mark=>11, .Probe=>12, .Patch=>13, .Quadratic=>14, .Sea=>15, .Scan=>16, .Period=>17, .Shore=>18, .Broad=>19, .Globe=>20, .Warm=>21, .Lean=>22, .Wide=>23, .Sift=>24, .Check=>25, .Pack=>26, .Fold=>27, .Full=>28, .Chain=>29, .Coarse=>30, .Zfirst=>31, .Zsecond=>32, .Zsift=>33, .Zpack=>34,
     }
 }
 

@@ -10,6 +10,12 @@ priv const WIDE: u64 = 10;
 priv const TALL: u64 = 444;
 // Anything a disk of this radius cannot enter is a detail.
 priv const REACH: u64 = 14;
+// Anything a disk of this radius cannot enter is a middle part, such as a
+// leg, a head or the gap between two people.
+priv const SPAN: u64 = 40;
+// A share of fewer pixels than this weighs less, so a speck cannot rule a
+// plain drawing.
+priv const FEW: u64 = 5000;
 
 @derive(Copy)
 pub struct PartCell { pub at: u64,pub mass: u64 }
@@ -21,6 +27,7 @@ pub struct ShapeGuide {
     pub total: u64
     pub size: u64
     pub parts: Vec<Part>
+    pub middle: Vec<Part>
     // Land minus water pixels in each 32 × 32 cell, then the same with thin
     // parts counted twelve times.
     pub share: Vec<i64>
@@ -47,16 +54,16 @@ priv fn widen(mut row: [u64]) {
 
 // Every pixel within REACH of a set pixel.
 @overflow(wrap)
-priv fn near(src: [u64]) -> Vec<u64> {
+priv fn within(src: [u64],reach: u64) -> Vec<u64> {
     let out=Vec.filled(WIDE*TALL,0u64)
     let row=Vec.filled(WIDE,0u64)
     for y in 0u64..TALL {
         for i in 0u64..WIDE { row[i]=src[y*WIDE+i] }
-        let dy=REACH+1
+        let dy=reach+1
         let w=0u64
         while dy>0 {
             dy-=1
-            while (w+1)*(w+1)+dy*dy<=REACH*REACH { widen(mut row); w+=1 }
+            while (w+1)*(w+1)+dy*dy<=reach*reach { widen(mut row); w+=1 }
             for i in 0u64..WIDE {
                 if y>=dy { out[(y-dy)*WIDE+i]|=row[i] }
                 if y+dy<TALL { out[(y+dy)*WIDE+i]|=row[i] }
@@ -67,10 +74,10 @@ priv fn near(src: [u64]) -> Vec<u64> {
 }
 
 @overflow(wrap)
-priv fn narrow_pixels(mask: [u64]) -> Vec<u64> {
-    let gone=near([~v for v in mask])
+priv fn narrow_pixels(mask: [u64],reach: u64) -> Vec<u64> {
+    let gone=within([~v for v in mask],reach)
     let core=[mask[i]&~gone[i] for i in 0u64..mask.len()]
-    let kept=near(core)
+    let kept=within(core,reach)
     [mask[i]&~kept[i] for i in 0u64..mask.len()]
 }
 
@@ -85,7 +92,13 @@ priv fn cell_counts(mask: [u64]) -> Vec<u64> {
     out
 }
 
-priv fn add_parts(mut parts: Vec<Part>,counts: [u64],land: bool) {
+// Pixels that are narrow at SPAN and not at REACH.
+@overflow(wrap)
+priv fn middle_pixels(mask: [u64],thin: [u64]) -> Vec<u64> {
+    let v=narrow_pixels(mask,SPAN)
+    [v[i]&~thin[i] for i in 0u64..v.len()]
+}
+priv fn add_parts(mut parts: Vec<Part>,counts: [u64],land: bool,least: u64) {
     let seen=Vec.filled(3072,false)
     for start in 0u64..3072 {
         if seen[start] || counts[start]==0 { continue }
@@ -106,7 +119,7 @@ priv fn add_parts(mut parts: Vec<Part>,counts: [u64],land: bool) {
                 }
             }
         }
-        if mass>=60 { parts.push(Part { land,mass,cells }) }
+        if mass>=least { parts.push(Part { land,mass,cells }) }
     }
 }
 
@@ -123,8 +136,14 @@ pub fn shape_guide(picture: [u8]) -> ShapeGuide {
     }
     let count=cell_counts(mask)
     // A few leftover pixels at a rounded corner are not a limb.
-    let strokes=[if v>=12 { v } else { 0u64 } for v in cell_counts(narrow_pixels(mask))]
-    let gaps=[if v>=12 { v } else { 0u64 } for v in cell_counts(narrow_pixels([~v for v in mask]))]
+    let other=[~v for v in mask]
+    let slim=narrow_pixels(mask,REACH)
+    let slit=narrow_pixels(other,REACH)
+    let strokes=[if v>=12 { v } else { 0u64 } for v in cell_counts(slim)]
+    let gaps=[if v>=12 { v } else { 0u64 } for v in cell_counts(slit)]
+    let middle: Vec<Part> = []
+    add_parts(mut middle,[if v>=12 { v } else { 0u64 } for v in cell_counts(middle_pixels(mask,slim))],true,400)
+    add_parts(mut middle,[if v>=12 { v } else { 0u64 } for v in cell_counts(middle_pixels(other,slit))],false,400)
     let land=Vec.filled(48,0u64)
     let planes=Vec.filled(336,0u64)
     let share=Vec.filled(192,0i64)
@@ -142,11 +161,29 @@ pub fn shape_guide(picture: [u8]) -> ShapeGuide {
         pull[y/4*16+x/4]+=2*v.to_i64()-64+11*(strokes[i].to_i64()-gaps[i].to_i64())
     }
     let parts: Vec<Part> = []
-    add_parts(mut parts,strokes,true)
-    add_parts(mut parts,gaps,false)
-    ShapeGuide { land,planes,total,size:std.num.max(std.num.min(area,3072-area),40),parts,share,pull }
+    add_parts(mut parts,strokes,true,60)
+    add_parts(mut parts,gaps,false,60)
+    ShapeGuide { land,planes,total,size:std.num.max(std.num.min(area,3072-area),40),parts,middle,share,pull }
 }
 
+// The picture may sit up to 8 pixels off. Drift 4 is the picture itself.
+pub const DRIFTS: u64 = 9;
+pub fn drift_of(d: u64) -> (i64,i64) { (8*((d%3).to_i64()-1),8*((d/3).to_i64()-1)) }
+pub fn drifted(src: [u8],d: u64) -> Vec<u8> {
+    let (right,down)=drift_of(d)
+    let out=Vec.filled(GUIDE_BYTES,0u8)
+    for y in 0i64..384 {
+        let row=std.num.min(std.num.max(y-down,0),383).to_u64()*64
+        for x in 0i64..64 {
+            let from=x-right/8
+            out[(64*y+x).to_u64()]=if from<0 { if src[row]>=128u8 { 255u8 } else { 0u8 } } else if from>63 { if src[row+63]&1u8==1u8 { 255u8 } else { 0u8 } } else { src[row+from.to_u64()] }
+        }
+    }
+    out
+}
+pub fn drift_guides(src: [u8],count: u64) -> Vec<ShapeGuide> needs { std.tasks.Tasks } {
+    std.tasks.par_map([i for i in 0u64..count*DRIFTS],|i: u64| -> ShapeGuide { let f=i/DRIFTS; shape_guide(drifted(src[f*GUIDE_BYTES..(f+1)*GUIDE_BYTES],i%DRIFTS)) })
+}
 pub fn shape_guides(src: [u8],count: u64) -> Vec<ShapeGuide> needs { std.tasks.Tasks } {
     std.tasks.par_map([i for i in 0u64..count],|i: u64| -> ShapeGuide { shape_guide(src[i*GUIDE_BYTES..(i+1)*GUIDE_BYTES]) })
 }
@@ -172,6 +209,10 @@ pub fn shape_code(g: ShapeGuide) -> Vec<u64> {
 }
 
 @overflow(wrap)
+priv fn grown(rows: [u64]) -> Vec<u64> {
+    [rows[y]|(rows[y]<<1)|(rows[y]>>1)|rows[std.num.max(y,1)-1]|rows[std.num.min(y+1,47)] for y in 0u64..48]
+}
+@overflow(wrap)
 priv fn spread(rows: [u64]) -> Vec<u64> {
     let one=[v|(v<<1)|(v>>1) for v in rows]
     let two=[v|(v<<1)|(v>>1) for v in one]
@@ -185,6 +226,58 @@ priv fn spread(rows: [u64]) -> Vec<u64> {
         out[y]=v
     }
     out
+}
+
+// What counts besides the share of thin pixels that are lost, which counts
+// once: wrong pixels in the whole picture, cells of a color that is nowhere
+// near in the guide, and lost pixels of middle parts.
+@derive(Copy)
+pub struct Weights { pub overall: f32 = 2.5,pub stray: f32 = 1.0,pub middle: f32 = 0.8 }
+// OVERALL, STRAY and MIDDLE in the environment change them, in percent.
+pub fn weights() -> Weights needs { std.sys.Env } fails { Problem } {
+    Weights { overall:share_of("OVERALL","250")?,stray:share_of("STRAY","100")?,middle:share_of("MIDDLE","80")? }
+}
+priv fn share_of(name: str,usual: str) -> f32 needs { std.sys.Env } fails { Problem } { arg_u64(std.sys.Env.var(name) ?? usual)?.to_f32()/100.0 }
+@overflow(wrap)
+pub fn plain_cost(g: ShapeGuide,wall: [u64],weigh: Weights) -> f32 {
+    let inverse=[~v for v in wall]
+    let wet=spread(inverse)
+    let dry=spread(wall)
+    let wrong=g.total.to_i64()
+    for y in 0u64..48 {
+        let w=wall[y]
+        wrong+=64*w.popcount().to_i64()
+        for p in 0u64..7 { wrong-=(w&g.planes[7*y+p]).popcount().to_i64()*(2u64<<p).to_i64() }
+    }
+    let thin=0u64
+    let shown=0u64
+    for part in g.parts {
+        thin+=part.mass
+        for c in part.cells {
+            let y=c.at/64
+            let v=if part.land { wall[y]&wet[y] } else { inverse[y]&dry[y] }
+            shown+=c.mass*((v>>(c.at%64))&1)
+        }
+    }
+    let sea=spread([~v for v in g.land])
+    let ground=spread(g.land)
+    let lone=0u64
+    for y in 0u64..48 { lone+=((wall[y]&~ground[y])|(inverse[y]&~sea[y])).popcount() }
+    let broad=0u64
+    let lost=0u64
+    if weigh.middle>0.0 && !g.middle.is_empty() {
+        wet=grown(wet)
+        dry=grown(dry)
+        for part in g.middle {
+            broad+=part.mass
+            for c in part.cells {
+                let y=c.at/64
+                let v=if part.land { wall[y]&wet[y] } else { inverse[y]&dry[y] }
+                lost+=c.mass*(1-((v>>(c.at%64))&1))
+            }
+        }
+    }
+    weigh.overall*wrong.to_f32()/196608.0+weigh.stray*lone.to_f32()/3072.0+(thin-shown).to_f32()/std.num.max(thin,FEW).to_f32()+weigh.middle*lost.to_f32()/std.num.max(broad,FEW).to_f32()
 }
 
 // What losing every thin part costs on top.
@@ -234,6 +327,77 @@ pub fn shape_cost(g: ShapeGuide,wall: [u64]) -> f32 {
         +DETAIL*(thin-shown).to_f32()/thin.to_f32().max(1.0)
 }
 
+// The same judgment on all 512 × 384 pixels.
+pub struct FineGuide { land: Vec<u64>,arms: Vec<u64>,gaps: Vec<u64>,limbs: Vec<u64>,rooms: Vec<u64>,calm_land: Vec<u64>,calm_sea: Vec<u64>,thin: u64,broad: u64 }
+// Shares of wrong pixels, lost thin pixels, lost middle pixels and stray
+// pixels. The two losses come a second time with few pixels weighing less.
+@derive(Copy)
+pub struct Faults { pub wrong: f32,pub thin: f32,pub middle: f32,pub stray: f32,pub thin_cost: f32,pub middle_cost: f32 }
+pub fn Faults.cost(f: Faults,weigh: Weights) -> f32 { weigh.overall*f.wrong+weigh.stray*f.stray+f.thin_cost+weigh.middle*f.middle_cost }
+// Where a wall has each color close by.
+pub struct WallView { wall: Vec<u64>,ground: Vec<u64>,sea: Vec<u64>,ground_far: Vec<u64>,sea_far: Vec<u64> }
+pub fn wall_view(move wall: Vec<u64>) -> WallView {
+    let a=framed(wall,0)
+    let b=framed(wall,~0u64)
+    WallView { ground:inner(within(a,CLOSE)),sea:inner(within(b,CLOSE)),ground_far:inner(within(a,32)),sea_far:inner(within(b,32)),wall }
+}
+priv const CLOSE: u64 = 20;
+@overflow(wrap)
+priv fn framed(rows: [u64],flip: u64) -> Vec<u64> {
+    let out=Vec.filled(WIDE*TALL,0u64)
+    for y in 0u64..384 { for x in 0u64..8 { out[(y+30)*WIDE+1+x]=rows[8*y+x]^flip } }
+    out
+}
+@overflow(wrap)
+priv fn inner(mask: [u64]) -> Vec<u64> {
+    [mask[(i/8+30)*WIDE+1+i%8] for i in 0u64..3072]
+}
+pub fn fine_guide(picture: [u8]) -> FineGuide {
+    let land=Vec.filled(3072,0u64)
+    for i in 0u64..24576 { land[i/8]|=picture[i].reverse_bits().to_u64()<<(8*(i%8)) }
+    let mask=Vec.filled(WIDE*TALL,0u64)
+    for y in 0u64..TALL {
+        let from=std.num.min(std.num.max(y,30)-30,383)*8
+        for x in 0u64..8 { mask[y*WIDE+1+x]=land[from+x] }
+        mask[y*WIDE]=0u64.wrapping_sub(mask[y*WIDE+1]&1)
+        mask[y*WIDE+9]=0u64.wrapping_sub(mask[y*WIDE+8]>>63)
+    }
+    let other=[~v for v in mask]
+    let slim=narrow_pixels(mask,REACH)
+    let slit=narrow_pixels(other,REACH)
+    let limbs=inner(middle_pixels(mask,slim))
+    let rooms=inner(middle_pixels(other,slit))
+    let arms=inner(slim)
+    let gaps=inner(slit)
+    let broad=0u64
+    for i in 0u64..3072 { broad+=limbs[i].popcount()+rooms[i].popcount() }
+    let thin=0u64
+    for i in 0u64..3072 { thin+=arms[i].popcount()+gaps[i].popcount() }
+    let calm_land=inner(within(framed(land,0),CLOSE))
+    let calm_sea=inner(within(framed(land,~0u64),CLOSE))
+    FineGuide { land,arms,gaps,limbs,rooms,calm_land,calm_sea,thin,broad }
+}
+@overflow(wrap)
+pub fn FineGuide.faults(g: FineGuide,v: WallView) -> Faults {
+    let wrong=0u64
+    let shown=0u64
+    let held=0u64
+    let lone=0u64
+    for i in 0u64..3072 {
+        let w=v.wall[i]
+        wrong+=(w^g.land[i]).popcount()
+        shown+=(g.arms[i]&w&v.sea[i]).popcount()+(g.gaps[i]&~w&v.ground[i]).popcount()
+        held+=(g.limbs[i]&w&v.sea_far[i]).popcount()+(g.rooms[i]&~w&v.ground_far[i]).popcount()
+        lone+=((w&~g.calm_land[i])|(~w&~g.calm_sea[i])).popcount()
+    }
+    let thin=(g.thin-shown).to_f32()
+    let middle=(g.broad-held).to_f32()
+    Faults {
+        wrong:wrong.to_f32()/196608.0,stray:lone.to_f32()/196608.0,
+        thin:thin/std.num.max(g.thin,1).to_f32(),middle:middle/std.num.max(g.broad,1).to_f32(),
+        thin_cost:thin/std.num.max(g.thin,FEW).to_f32(),middle_cost:middle/std.num.max(g.broad,FEW).to_f32()
+    }
+}
 priv fn fill_box(mut picture: [u8],x0: u64,y0: u64,x1: u64,y1: u64) {
     for y in y0..y1 {
         for x in x0..x1 { picture[64*y+x/8]|=128u8>>(x%8).to_u8() }
@@ -273,4 +437,41 @@ test "a stray island costs more than a rough shore of the same area" {
     let shore=g.land.clone()
     for y in 6u64..42 { shore[y]|=1u64<<20 }
     assert shape_cost(g,island)>1.5*shape_cost(g,shore)
+}
+
+test "a guide can move by 8 pixels and its edge fills the gap" {
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,0,100,40,200)
+    assert drifted(picture,4)==picture
+    for d in 0u64..DRIFTS {
+        let (right,down)=drift_of(d)
+        let want=Vec.filled(GUIDE_BYTES,0u8)
+        fill_box(mut want,0,(100+down).to_u64(),(40+right).to_u64(),(200+down).to_u64())
+        assert drifted(picture,d)==want
+    }
+}
+
+priv fn wall_rows(data: [u8]) -> Vec<u64> {
+    let out=Vec.filled(3072,0u64)
+    for i in 0u64..24576 { out[i/8]|=data[i].reverse_bits().to_u64()<<(8*(i%8)) }
+    out
+}
+test "an exact wall has no faults and losing a leg is a middle fault" {
+    let picture=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut picture,160,40,352,240)
+    fill_box(mut picture,160,240,220,384)
+    fill_box(mut picture,292,240,352,384)
+    let g=fine_guide(picture)
+    let exact=g.faults(wall_view(wall_rows(picture)))
+    // Where the legs join the body, a few middle pixels have no water close by.
+    assert exact.wrong==0.0 && exact.thin==0.0 && exact.middle<0.05 && exact.stray==0.0
+    let lame=Vec.filled(GUIDE_BYTES,0u8)
+    fill_box(mut lame,160,40,352,240)
+    fill_box(mut lame,292,240,352,384)
+    let hurt=g.faults(wall_view(wall_rows(lame)))
+    assert hurt.middle>0.2 && hurt.cost(Weights {})>exact.cost(Weights {})+0.1
+    assert (hurt.wrong-60.0*144.0/196608.0).abs()<0.0001
+    let w=Weights {}
+    let s=shape_guide(picture)
+    assert plain_cost(s,shape_guide(lame).land,w)>plain_cost(s,s.land,w)+0.1
 }

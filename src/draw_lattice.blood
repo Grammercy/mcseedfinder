@@ -91,5 +91,29 @@ pub fn Graph.grid_sample(g: Graph,b: NoiseBook,f: Field,row: u64,qx: u64,qz: u64
     }
     sum
 }
+// Only the last `strong` octaves, which carry most of a blended noise.
+@overflow(wrap)
+pub fn Graph.grid_strong(g: Graph,b: NoiseBook,f: Field,row: u64,qx: u64,qz: u64,level: u64,strong: u64) -> f32 {
+    let r=g.rows[row].view_of()
+    let shuffled=f.noise.shuffled.view_of()
+    let t=f.grid.view_of()
+    let sum=0.0f32
+    for j in r.first+r.count-strong..r.first+r.count {
+        let i=g.row_oct[j]
+        let xa=j*f.wide+qx
+        let za=j*f.tall+qz
+        let ya=j*LEVELS+level
+        sum+=b.amplitude[i]*hill_core(shuffled[i*256..i*256+256],t.xi[xa].to_u64(),t.yi[ya].to_u64(),t.zi[za].to_u64(),
+            t.xf[xa],t.yb[ya],t.zf[za],t.xu[xa],t.yv[ya],t.zw[za])
+    }
+    sum
+}
+// What the other octaves weigh together.
+pub fn Graph.weak_part(g: Graph,b: NoiseBook,row: u64,strong: u64) -> f32 {
+    let r=g.rows[row].view_of()
+    let sum=0.0f32
+    for j in r.first..r.first+r.count-strong { sum+=b.amplitude[g.row_oct[j]].abs() }
+    sum
+}
 priv fn GridRow.view_of(r: GridRow) -> view GridRow { r }
 priv fn GridTables.view_of(t: GridTables) -> view GridTables { t }

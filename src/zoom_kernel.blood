@@ -1,0 +1,157 @@
+namespace earthfinder;
+
+// Kernels for walls of zoomed-out maps. At zoom Z one pixel is Z × Z blocks
+// and the 16 × 12 cells of a wall are 32 × Z blocks wide. Maps start at -64
+// plus a multiple of 128 × Z.
+
+// Mean of continents in every cell of both stacks, then of ridges. cfg holds the zoom.
+@inline(always) @overflow(wrap)
+pub fn k_coarse(i: u64,start: u64,mut out: [f32],cfg: [f32],broad: [f32],t: [f32]) {
+    let zoom=cfg[0].to_u64()
+    let w=16384/zoom
+    let plane=i/(w*w)
+    let stack=plane&1
+    let base=plane*LOOP*LOOP
+    let n=if zoom>4 { 4u64 } else { zoom }
+    let step=zoom/n
+    let shift=if stack==0 { 16382u64 } else { 16384u64 }+step/2
+    let sum=0.0f32
+    for b in 0u64..n {
+        let z=i/w%w*zoom+b*step+shift
+        for a in 0u64..n {
+            let x=i%w*zoom+a*step+shift
+            sum+=t[base+(z&4095)*LOOP+(x&4095)]
+            if plane<2 { sum+=between(broad,base,LOOP,x.to_f32()*0.25,z.to_f32()*0.25) }
+        }
+    }
+    out[i-start]=sum/(n*n).to_f32()
+}
+// Match a picture with the first stack at every map position.
+@inline(always) @overflow(wrap)
+pub fn k_zfirst(i: u64,start: u64,mut out: [f32],cfg: [f32],w: [f32],t: [f32]) {
+    let zoom=cfg[0].to_u64()
+    let n=LOOP/zoom
+    let side=16384/zoom
+    let sum=0.0f32
+    for r in 0u64..12 {
+        let row=((4*(i/n)+r)&(side-1))*side
+        for c in 0u64..16 { sum+=w[16*r+c]*t[row+((4*(i%n)+c)&(side-1))] }
+    }
+    out[i-start]=sum
+}
+// Match it with the second stack at SIDE × SIDE places and pack the score
+// the way k_fold wants it.
+@inline(always) @overflow(wrap)
+pub fn k_zsecond(i: u64,start: u64,mut out: [f32],cfg: [f32],w: [f32],t: [f32]) {
+    let zoom=cfg[0].to_u64()
+    let side=16384/zoom
+    let scale=16384.0/SIDE.to_f32()
+    let x=((i%SIDE).to_f32()*scale+0.5)/cfg[0]+0.5*cfg[1]
+    let z=((i/SIDE).to_f32()*scale+0.5)/cfg[0]+0.5*cfg[1]
+    let sum=8.0f32
+    for r in 0u64..12 {
+        let row=side*side+((z+r.to_f32()*cfg[1]).to_u32().to_u64()&(side-1))*side
+        for c in 0u64..16 { sum+=w[16*r+c]*t[row+((x+c.to_f32()*cfg[1]).to_u32().to_u64()&(side-1))] }
+    }
+    let v=sum*16384.0
+    if v<0.0 { v=0.0 }
+    if v>262143.0 { v=262143.0 }
+    out[i-start]=std.f32.from_bits(v.to_u32()<<14)
+}
+// Four neighbors to the east in one word, a number of seven bits for each.
+// The numbers of both stacks add up to 128 or more on land. cfg holds the
+// zoom and half the height of the coast.
+@inline(always) @overflow(wrap)
+pub fn k_zpack(i: u64,start: u64,mut out: [f32],cfg: [f32],t: [f32],none: [f32]) {
+    let side=16384/cfg[0].to_u64()
+    let base=i/side*side
+    let word=0u32
+    for k in 0u64..4 {
+        let v=(t[base+((i+k)&(side-1))]-(if i<2*side*side { cfg[1] } else { 0.0 }))*100.0+64.5
+        if v<4.0 { v=4.0 }
+        if v>123.0 { v=123.0 }
+        word|=v.to_u32()<<(8*k).to_u32()
+    }
+    out[i-start]=std.f32.from_bits(word)
+}
+// Erosion of both stacks at a place given in samples of 128 blocks.
+@inline(always) @overflow(wrap)
+priv fn wear(broad: [f32],ax: u32,az: u32,bx: f32,bz: f32) -> f32 {
+    broad[(33554432+(az&4095)*4096+(ax&4095)).to_u64()]+broad[(50331648+(bz.to_u32()&4095)*4096+(bx.to_u32()&4095)).to_u64()]
+}
+// Draw the walls of ZGROUP neighbors in the first map in 192 cells and
+// return the best. cfg holds the zoom, 337/331, the column of repeat 0, the
+// lowest match, the highest cost, half the width of a river, the lowest
+// match in the mountains and the erosion where they start. costs holds the
+// cost of all 16 cases for each group of four cells, then the order of the
+// rows. Mountains have no rivers away from the coast. The
+// result packs 15 bits of cost, three of place and both repeats.
+pub const ZGROUP: u32 = 4;
+@inline(always) @overflow(wrap)
+pub fn k_zsift(i: u64,start: u64,mut out: [f32],cfg: [f32],first: [f32],folded: [f32],t: [f32],costs: [f32],broad: [f32]) {
+    let zoom=cfg[0].to_u32()
+    let n=4096/zoom
+    let side=16384/zoom
+    let ridges=(2*side).to_u64()*side.to_u64()
+    let wrap_side=side-1
+    let hz=i.to_u32()/(n/ZGROUP)
+    let best=cfg[4]
+    let found=0u32
+    let river=cfg[5].to_u32()*16843009
+    let row=hz.to_u64()*SIDE
+    let inv=1.0/cfg[0]
+    for h in 0u32..ZGROUP {
+        let hx=i.to_u32()%(n/ZGROUP)*ZGROUP+h
+        let need=(cfg[6]-first[(hz*n+hx).to_u64()]+8.0)*16384.0
+        if need<0.0 { need=0.0 }
+        let least=if need>262143.0 { 0xffffffffu32 } else { need.to_u32()<<14 }
+        let strict=least+(((cfg[3]-cfg[6])*16384.0).to_u32()<<14)
+        if strict<least { strict=0xffffffffu32 }
+        let col=(hx.to_f32()*(337*FINE).to_f32()/n.to_f32()+cfg[2]).to_u32()
+        for kx in 0u32..REPEATS.to_u32() {
+            let v=folded[row+((col+6*FINE.to_u32()*kx)%SIDE.to_u32()).to_u64()].to_bits()
+            if v<least { continue }
+            let kz=v&127
+            // The northwest corner in samples of the second stack.
+            let sx=((4*zoom*hx).to_f32()-2.0)*cfg[1]+(kx+331-57).to_f32()*296.99094+0.5
+            let sz=((4*zoom*hz).to_f32()-2.0)*cfg[1]+(kz+331-57).to_f32()*296.99094+0.5
+            if v<strict {
+                let mid=wear(broad,zoom*hx+2*zoom,zoom*hz+3*zoom/2,0.25*sx+2.0*cfg[0]*cfg[1],0.25*sz+1.5*cfg[0]*cfg[1])
+                if mid>cfg[7]-0.05 { continue }
+            }
+            let bx=sx*inv+0.5*cfg[1]
+            let bz=sz*inv+0.5*cfg[1]
+            let cost=0.0f32
+            for q in 0u64..12 {
+                let r=costs[768+q].to_u32()
+                let ra=((4*hz+r)&wrap_side)*side
+                let rb=(side+((bz+r.to_f32()*cfg[1]).to_u32()&wrap_side))*side
+                let g=(64*r).to_u64()
+                let high=(r/4).to_f32()+0.5
+                for c in 0u32..4 {
+                    let bc=(bx+(4*c).to_f32()*cfg[1]).to_u32()
+                    let pa=(ra+((4*hx+4*c)&wrap_side)).to_u64()
+                    let pb=(rb+(bc&wrap_side)).to_u64()
+                    let sum=t[pa].to_bits()+t[pb].to_bits()
+                    let e=wear(broad,zoom*(hx+c)+zoom/2,zoom*(hz+r/4)+zoom/2,0.25*sx+(c.to_f32()+0.5)*cfg[0]*cfg[1],0.25*sz+high*cfg[0]*cfg[1])
+                    // A river runs where ridges are close to zero, but not
+                    // through mountains that lie well above the coast.
+                    let ridge=t[ridges+pa].to_bits()+t[ridges+pb].to_bits()
+                    let dry=if e<cfg[7] { sum-21*16843009 } else { 0 }
+                    // Far below the deep ocean, at continents of about
+                    // -1.07, lie mushroom islands.
+                    let isle=~(((sum&2139062143)+91*16843009)|sum)
+                    sum&=~((ridge+river)&~(ridge-river)&~dry)
+                    sum|=isle&2155905152
+                    cost+=costs[g+(16*c+((((sum>>7)&16843009)*16909320)>>24&15)).to_u64()]
+                }
+                if cost>=best { break }
+            }
+            if cost<best {
+                best=cost
+                found=(h<<14)|(kx<<7)|kz
+            }
+        }
+    }
+    out[i-start]=std.f32.from_bits(if best<cfg[4] { ((best*64.0).to_u32()<<17)|found|(1u32<<31) } else { 0 })
+}

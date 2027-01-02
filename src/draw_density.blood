@@ -346,6 +346,10 @@ pub struct Field {
     // Proven least value of the outside-range formula over the cell.
     pub cell_least: Vec<f64>
     pub grid: GridTables
+    // Per column: highest corner that can hold land, and the first corner from
+    // which all are proven to be air.
+    pub peak: Vec<u8>
+    pub clear: Vec<u8>
     // Column of each program's kept flat values, and the values.
     pub prog_x: Vec<i64>
     pub prog_z: Vec<i64>
@@ -353,6 +357,7 @@ pub struct Field {
     pub prog_vals: Vec<f32>
 }
 pub const LEVELS: u64 = 49;
+pub const UNKNOWN: u8 = 255;
 pub fn new_field(g: Graph,move noise: Noises,west: i64,north: i64,wide: u64,tall: u64) -> Field {
     let n=g.lattices.len()
     let grid=g.grid_tables(noise,west,north,wide,tall)
@@ -363,6 +368,7 @@ pub fn new_field(g: Graph,move noise: Noises,west: i64,north: i64,wide: u64,tall
         cell_key:Vec.filled(g.noodles.len(),0u64),cell_inside:Vec.filled(g.noodles.len(),false),
         cell_full:Vec.filled(g.noodles.len(),false),cell_corners:Vec.filled(g.noodles.len()*32,0.0f32),
         cell_least:Vec.filled(g.noodles.len(),0.0f64),grid:move grid,
+        peak:Vec.filled(wide*tall,UNKNOWN),clear:Vec.filled(wide*tall,UNKNOWN),
         prog_x:Vec.filled(g.programs.len(),0i64),prog_z:Vec.filled(g.programs.len(),0i64),prog_known:Vec.filled(g.programs.len(),false),
         prog_vals:Vec.filled(g.leaves,0.0f32) }
 }
@@ -765,6 +771,19 @@ pub fn Graph.thin(g: Graph,b: NoiseBook,mut f: Field,at: u64,x: i64,y: i64,z: i6
         if f.cell_least[s]>=floor.to_f64() { return floor }
     }
     g.noodle(b,mut f,s,x,y,z)
+}
+// Whether no thin tunnel can open anywhere in a cell. Then the density
+// alone decides its blocks.
+@overflow(wrap)
+pub fn Graph.thick(g: Graph,b: NoiseBook,mut f: Field,at: u64,qx: u64,qz: u64,k: u64) -> bool {
+    let s=g.nodes[at].fused
+    if s==NO_SLOT { return false }
+    let cell=column_key(qx,qz,k)
+    if f.cell_key[s]!=cell { g.noodle_cell(b,mut f,s,qx,qz,k,cell) }
+    if !(g.noodles[s].inside>0.0) { return false }
+    if f.cell_inside[s] { return true }
+    if !f.cell_full[s] { g.noodle_full(b,mut f,s,qx,qz,k) }
+    f.cell_least[s]>=1.0e-4
 }
 priv fn Noodle.view_of(n: Noodle) -> view Noodle { n }
 @overflow(wrap)

@@ -1,7 +1,7 @@
 namespace earthfinder;
 
 @derive(Copy,Eq)
-pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea, Scan, Period, Shore, Broad, Globe, Warm, Lean, Wide, Sift, Check, Pack, Fold, Full, Chain }
+pub enum Kernel { Expand, Tile, Score, Gather, Pairs, Sample, Sparse, Bits, Product, Reduce, Sketch, Mark, Probe, Patch, Quadratic, Sea, Scan, Period, Shore, Broad, Globe, Warm, Lean, Wide, Sift, Check, Pack, Fold, Full, Chain, Coarse, Zfirst, Zsecond, Zsift, Zpack }
 pub fn Kernel.stride(k: Kernel) -> u64 {
     if k==.Expand || k==.Gather { 4 } else { 1 }
 }
@@ -116,6 +116,11 @@ pub fn run_cpu(op: Kernel, threads: u64, mut output: [f32], a: [f32], b: [f32], 
             .Fold => { for i in base..stop { k_fold(i,base,mut dst,a,b,c) } },
             .Full => { for i in base..stop { k_full(i,base,mut dst,a,b,c) } },
             .Chain => { for i in base..stop { k_chain(i,base,mut dst,a,b,c) } },
+            .Coarse => { for i in base..stop { k_coarse(i,base,mut dst,a,b,c) } },
+            .Zfirst => { for i in base..stop { k_zfirst(i,base,mut dst,a,b,c) } },
+            .Zsecond => { for i in base..stop { k_zsecond(i,base,mut dst,a,b,c) } },
+            .Zpack => { for i in base..stop { k_zpack(i,base,mut dst,a,b,c) } },
+            .Zsift => { for i in base..stop { k_zsift(i,base,mut dst,a,b,c,d,e,f) } },
             .Sketch => { for i in base..stop { k_sketch(i,base,mut dst,a,b,c,d,e) } },
         }
     })

@@ -1,0 +1,202 @@
+namespace earthfinder;
+
+// Search every wall of zoomed-out maps in one world for one picture. Maps
+// zoom by powers of two up to 16. A wider wall holds more coast, so a hard
+// picture has far more places to match.
+
+pub fn check_zoom(zoom: u64) fails { Problem } {
+    if zoom!=1 && zoom!=2 && zoom!=4 && zoom!=8 && zoom!=16 { fail Problem { message:"Maps zoom by 1, 2, 4, 8 or 16" } }
+}
+// Center of a wall whose maps touch on the grid of the game.
+pub fn zoom_bounds(x: i64,z: i64,zoom: u64) -> bool {
+    let n=zoom.to_i64()
+    (x+64)%(128*n)==0 && (z+64-64*n)%(128*n)==0 && x.abs()<=BORDER-256*n && z.abs()<=BORDER-192*n
+}
+// Repeat 0 starts 64 blocks before the grid of the first stack.
+priv const PLACE: f64 = WEST.to_f64()+0.5-64.0*(337*FINE).to_f64()/524288.0;
+priv const COAST: f32 = -0.17;
+priv const LIMIT: f32 = 255.0;
+// How much a picture is smoothed, how much its narrow parts count, and how
+// much they count against wrong pixels in the rough drawing.
+priv const DOUBTED: f64 = 0.1;
+priv const SLIM: f64 = 3.0;
+priv const RATIO: f64 = 0.3;
+// Walls drawn in full for each search, and those kept for a frame.
+priv const ZCHECKS: u64 = 1500;
+priv const EACH: u64 = 2;
+// Half the width of a river. Mountains start below this erosion, hide their
+// rivers and need a better match.
+priv const STREAM: f32 = 6.0;
+priv const WEAR: f32 = -0.42;
+priv const PEAKS: f32 = 4.0;
+
+pub struct ZoomWorld { pub zoom: u64,pub tables: WorldTables,pub coarse: Buffer,pub packed: Buffer }
+pub fn ZoomWorld.close(w: ZoomWorld,h: Engine) needs { CudaApi } { w.tables.close(h); h.release(w.coarse); h.release(w.packed) }
+pub fn zoom_world(h: Engine,b: Basis,seed: i64,zoom: u64) -> ZoomWorld needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let t=world_tables(h,b,seed)?
+    errdefer t.close(h)
+    let a=h.upload([zoom.to_f32()])?
+    defer h.release(a)
+    let side=16384/zoom
+    let none=Buffer {}
+    let coarse=h.calculate(.Coarse,4*side*side,a,t.broad,t.periods.table,none,none,none)?
+    errdefer h.release(coarse)
+    let c=h.upload([zoom.to_f32(),0.5*COAST])?
+    defer h.release(c)
+    let packed=h.calculate(.Zpack,4*side*side,c,coarse,none,none,none,none)?
+    ZoomWorld { zoom,tables:move t,coarse,packed }
+}
+// Weigh each cell of 32 × 32 pixels by what it can change in plain_cost.
+pub fn balance(g: ShapeGuide,ratio: f64,weigh: Weights,mut data: Vec<f32>,at: u64) {
+    let thin=0u64
+    for part in g.parts { thin+=part.mass }
+    let each=ratio*196608.0/(weigh.overall.to_f64()*std.num.max(thin,5000).to_f64())
+    let cell=[v.to_f64()*0.5 for v in g.share]
+    for part in g.parts {
+        for c in part.cells { cell[c.at/64/4*16+c.at%64/4]+=(if part.land { each } else { 0.0-each })*c.mass.to_f64() }
+    }
+    let broad=0u64
+    for part in g.middle { broad+=part.mass }
+    let much=ratio*weigh.middle.to_f64()*196608.0/(weigh.overall.to_f64()*std.num.max(broad,5000).to_f64())
+    for part in g.middle {
+        for c in part.cells { cell[c.at/64/4*16+c.at%64/4]+=(if part.land { much } else { 0.0-much })*c.mass.to_f64() }
+    }
+    let sum=0.0f64
+    for v in cell { sum+=v.abs() }
+    for i in 0u64..192 { data[at+i]=(cell[i]*192.0/sum.max(1.0)).to_f32() }
+}
+// Pictures that differ in less than a sixth of the smaller figure or 60 cells.
+priv fn alike(a: ShapeGuide,b: ShapeGuide) -> bool {
+    let n=0u64
+    for y in 0u64..48 { n+=(a.land[y]^b.land[y]).popcount() }
+    n<std.num.max(60,std.num.min(a.size,b.size)/6)
+}
+priv const DRIFT_TRIES: u64 = 100;
+pub struct ZoomPlan { pub floor: f32,pub keep: u64,pub beside: u64,pub weigh: Weights }
+
+pub fn ZoomWorld.find(d: ZoomWorld,h: Engine,depth: Buffer,data: [f32],guides: [ShapeGuide],moved: [ShapeGuide],f: u64,plan: ZoomPlan,seed: i64,mut limits: Vec<f32>,mut found: Vec<Vec<DeepHit>>) -> Option<f32>
+    needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let none=Buffer {}
+    let zoom=d.zoom
+    let k=STRETCH.to_f32()
+    let picture=data[DEEP_FRAME*f..DEEP_FRAME*(f+1)]
+    let w=h.upload(picture[0..192].to_vec())?
+    defer h.release(w)
+    let a=h.upload([zoom.to_f32(),k])?
+    defer h.release(a)
+    let n=LOOP/zoom
+    let first=h.calculate(.Zfirst,n*n,a,w,d.coarse,none,none,none)?
+    defer h.release(first)
+    let second=h.calculate(.Zsecond,SIDE*SIDE,a,w,d.coarse,none,none,none)?
+    let map=refolded(h,move second,zoom,PLACE)?
+    defer h.release(map)
+    let costs=h.upload(cases(picture[193..DEEP_FRAME]))?
+    defer h.release(costs)
+    let cfg=h.upload([zoom.to_f32(),k,PLACE.to_f32(),plan.floor,limits[f],STREAM,PEAKS,WEAR])?
+    defer h.release(cfg)
+    let sifted=h.calculate(.Zsift,n*n/ZGROUP.to_u64(),cfg,first,map,d.packed,costs,d.tables.broad)?
+    defer h.release(sifted)
+    let marks=h.download(sifted)?
+    let rows: Vec<f32> = Vec.with_capacity(4*ZCHECKS)
+    let places: Vec<DeepHit> = []
+    let m=zoom.to_i64()
+    for i in top_ids([if v.to_bits()==0 { -1.0e9f32 } else { 0.0f32-((v.to_bits()&0x7fffffff)>>17).to_f32() } for v in marks],std.num.min(ZCHECKS,marks.len())) {
+        let v=marks[i].to_bits().to_u64()
+        if v==0 { continue }
+        let group=ZGROUP.to_u64()
+        let x=(i%(n/group)*group+((v>>14)&7)).to_i64()*128*m-64+256*m+524288*(((v>>7)&127).to_i64()-57)
+        let z=(i/(n/group)).to_i64()*128*m-64+192*m+524288*((v&127).to_i64()-57)
+        if !zoom_bounds(x,z,zoom) { continue }
+        places.push(DeepHit { cost:((v&0x7fffffff)>>17).to_f32()/64.0,seed,x,z })
+        stack_view(x.to_f64(),z.to_f64(),mut rows)
+    }
+    if places.len()*8>ZCHECKS*7 { limits[f]=places[places.len()-1].cost*1.02+0.5 } else if places.len()*4<ZCHECKS { limits[f]=LIMIT }
+    if places.is_empty() { return .None }
+    let s=h.upload([k,-0.03f32,zoom.to_f32()])?
+    defer h.release(s)
+    let u=h.upload(move rows)?
+    defer h.release(u)
+    let real=h.calculate(.Check,96*places.len(),s,u,d.tables.broad,d.tables.periods.table,depth,none)?
+    defer h.release(real)
+    let halves=h.download(real)?
+    let walls=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> Vec<u64> { drawn_wall(halves[96*i..96*(i+1)]) })
+    let answer=0.0f32
+    for g in std.num.max(f,plan.beside)-plan.beside..std.num.min(f+plan.beside+1,found.len()) {
+        let guide=guides[g]
+        if g!=f && !alike(guides[f],guide) { continue }
+        let judged=std.tasks.par_map([i for i in 0u64..places.len()],|i: u64| -> f32 { plain_cost(guide,walls[i],plan.weigh) })
+        let near=top_ids([0.0-c for c in judged],std.num.min(DRIFT_TRIES,places.len()))
+        for i in near {
+            for d in 0u64..DRIFTS { if d!=4 { judged[i]=judged[i].min(plain_cost(moved[DRIFTS*g+d],walls[i],plan.weigh)) } }
+        }
+        let ids=top_ids([0.0-c for c in judged],std.num.min(plan.keep,places.len()))
+        if g==f { answer=judged[ids[0]] }
+        for i in ids { found[g].push(DeepHit { cost:judged[i],seed,x:places[i].x,z:places[i].z }) }
+    }
+    .Some(answer)
+}
+
+pub fn film_zoom(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
+    if args.len()!=9 { fail Problem { message:"Use film-zoom ZOOM GUIDE.mono FIRST_SEED TRIES SHARE BESIDE KEEP FLOOR_PERCENT HITS.bin" } }
+    let zoom=arg_u64(args[0])?
+    check_zoom(zoom)?
+    let first=arg_i64(args[2])?
+    let tries=arg_u64(args[3])?
+    let share=arg_u64(args[4])?
+    let keep=arg_u64(args[6])?
+    let beside=arg_u64(args[5])?
+    if tries<1 || tries>65536 || share<1 || beside>256 || keep<1 || keep>8192 { fail Problem { message:"Use 1 to 65,536 tries, at least one frame per world, up to 256 frames beside and 1 to 8,192 hits" } }
+    let plan=ZoomPlan { floor:arg_u64(args[7])?.to_f32()/100.0,keep:std.num.min(keep,EACH),beside,weigh:weights()? }
+    let src=read_file(args[1])?
+    let count=shape_count(src)?
+    let guides=shape_guides(src,count)
+    let moved=drift_guides(src,count)
+    share=std.num.min(share,count)
+    let jobs=count*tries
+    check_seeds(first,(jobs+share-1)/share)?
+    let data: Vec<f32> = []
+    let cov=zoom_covariance(zoom)
+    for one in std.tasks.par_map([i for i in 0u64..count],|i: u64| -> Vec<f32> { tuned_picture(cov,guides[i],DOUBTED,SLIM) ?? [] }) {
+        if one.is_empty() { fail Problem { message:"Cannot make a picture from the guide" } }
+        for v in one { data.push(v) }
+    }
+    for f in 0u64..count { balance(guides[f],RATIO,plan.weigh,mut data,f*DEEP_FRAME+193) }
+    let b=noise_basis()
+    let h=engine("cuda",6)?
+    defer h.close()
+    let depth=preview_table(h,true)?
+    defer h.release(depth)
+    let found: Vec<Vec<DeepHit>> = []
+    for _ in 0u64..count { found.push([]) }
+    let limits=Vec.filled(count,LIMIT)
+    let begin=std.sys.Clock.now()
+    let job=0u64
+    let sum=0.0f32
+    let hits=0u64
+    let seed=first
+    while job<jobs {
+        let d=zoom_world(h,b,seed,zoom)?
+        defer d.close(h)
+        for _ in 0u64..share {
+            if job==jobs { break }
+            if d.find(h,depth,data,guides,moved,job%count,plan,seed,mut limits,mut found)? is .Some(best) { sum+=best; hits+=1 }
+            job+=1
+            if job%200==0 || job==jobs { say("$job of $jobs searches, ${(std.sys.Clock.now()-begin).to_f64()/1000000.0/job.to_f64()} ms each, $hits found a wall, mean best cost ${sum/std.num.max(hits,1).to_f32()}") }
+        }
+        seed+=1
+    }
+    let out: Vec<u8> = Vec.with_capacity(32*keep*count)
+    let total=0.0f32
+    for f in 0u64..count {
+        found[f].sort_by(|a: DeepHit,b: DeepHit| -> std.Ordering { descending(b.cost,a.cost) })
+        if !found[f].is_empty() { total+=found[f][0].cost }
+        for k in 0u64..keep {
+            if k<found[f].len() {
+                let v=found[f][k]
+                for n in [768*zoom,shifted(v.seed),shifted(v.x),shifted(v.z)] { out.push_u64_le(n) }
+            } else { for _ in 0u64..4 { out.push_u64_le(0) } }
+        }
+    }
+    say("Best of all worlds, mean cost ${total/count.to_f32()}")
+    write_file(args[8],out)?
+}

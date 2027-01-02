@@ -191,7 +191,11 @@ Land depends mostly on continent noise, which adds two stacks. The first stack r
 
 The world holds 115 repeats of the first stack in each direction. Moving one repeat in the first stack always moves the same distance in the second. So for each row, the best of the 115 north-south repeats can be worked out once. [The kernels](src/deep_kernel.blood) do this by joining the table with a moved copy of itself, which doubles the number of repeats covered each time. After seven steps, each place holds the best score and the repeat it came from. That leaves 115 lookups for every place in the first table.
 
-Walls with a good match are drawn with 16 × 12 cells, rivers included, and compared with the frame. Up to 16,384 of them are drawn again with 64 × 48 cells from the full terrain estimate. Those drawings get the same score as in `film-match`.
+Walls with a good match are drawn with 16 × 12 cells, rivers included, and compared with the frame. Up to 16,384 of them are drawn again with 64 × 48 cells from the full terrain estimate. Those drawings get a score like the one in `film-match`, without the middle parts.
+
+`film-zoom` does the same for zoomed-out maps. Each cell of the picture is then wider, so [its kernels](src/zoom_kernel.blood) use the mean of the noise in every cell. They also read the rivers in the rough drawing and leave them out of mountains.
+
+Far out at sea, the lowest continents rise above the water again and carry mushroom islands. The drawings take continents below -1.02 from a separate height curve, because the usual table stops there.
 
 Some walls are missed. The fold keeps only the best of the 115 north-south repeats in each column. The rough drawing leaves out erosion.
 

@@ -124,7 +124,7 @@ pub fn Land.floor_range(l: Land,x: i64,z: i64,n: i64) -> [i64;2] {
 // Everything that grows on the wall, in rows of chunks.
 pub fn Painter.grow(p: Painter,mut l: Land) {
     for cz in 1u64..l.w.tall/16-1 {
-        for cx in 1u64..l.w.wide/16-1 { p.grow_chunk(mut l,l.w.west+(cx*16).to_i64(),l.w.north+(cz*16).to_i64()) }
+        for cx in 1u64..l.w.wide/16-1 { if l.w.calm[cz*(l.w.wide/16)+cx]==0 { p.grow_chunk(mut l,l.w.west+(cx*16).to_i64(),l.w.north+(cz*16).to_i64()) } }
     }
 }
 @overflow(wrap)

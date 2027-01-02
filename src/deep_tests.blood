@@ -76,7 +76,7 @@ test "the rough drawing of a far wall agrees with the exact drawing" {
         }
         let depth=sea_table()?
         let halves=Vec.filled(96,0.0f32)
-        for i in 0u64..96 { k_check(i,i,mut halves[i..i+1],[STRETCH.to_f32(),-0.03],view,broad,t,depth) }
+        for i in 0u64..96 { k_check(i,i,mut halves[i..i+1],[STRETCH.to_f32(),-0.03,1.0],view,broad,t,depth) }
         let exact=drawn_wall(halves)
         // Cells that are all land or all water in the exact drawing.
         let weights=Vec.filled(192,0.0f32)

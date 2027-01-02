@@ -51,7 +51,12 @@ pub fn device_graph() -> u8 {
     k_sift(0,0,mut out,[8.0,0.0,0.0,0.0,0.0,1.0,9.0],indexed,indexed,indexed,row,indexed)
     k_full(0,0,mut out,[0.0],indexed,indexed)
     k_chain(0,0,mut out,[1.0],indexed,indexed)
-    k_check(0,0,mut out,[1.0,0.0],indexed,indexed,indexed,table)
+    k_coarse(0,0,mut out,[2.0],indexed,indexed)
+    k_zfirst(0,0,mut out,[2.0],row,indexed)
+    k_zsecond(0,0,mut out,[2.0,1.0],row,indexed)
+    k_zpack(0,0,mut out,[2.0,0.0],indexed,row)
+    k_zsift(0,0,mut out,[2.0,1.0,0.0,0.0,9.0,0.0,0.0,0.0],indexed,indexed,indexed,row,indexed)
+    k_check(0,0,mut out,[1.0,0.0,1.0],indexed,indexed,indexed,table)
     if out[0]>1000.0 { return 1 }
     k_sample(0,0,mut out,[8.0,5.0,0.025,0.0,0.0],indexed,offsets,table)
     if out[0]>0.5 { 0 } else { 1 }

@@ -10,7 +10,7 @@ pub fn check_seeds(first: i64,count: u64) fails { Problem } {
 @derive(Copy)
 pub struct Want { pub wall: Frame,pub shot: u64 }
 @derive(Copy)
-pub struct Bid { pub seed: u64,pub cost: f32,pub wall: Frame }
+pub struct Bid { pub seed: u64,pub cost: f32,pub wall: Frame,pub ice: f32 = 0.0,pub drift: u64 = 4 }
 
 priv fn later(a: Want,b: Want) -> std.Ordering {
     if a.wall.seed!=b.wall.seed { return a.wall.seed.cmp(b.wall.seed) }
@@ -29,12 +29,16 @@ priv fn read_hits(data: [u8],count: u64,mut out: Vec<Want>) fails { Problem } {
     if data.is_empty() || data.len()%(32*count)!=0 { fail Problem { message:"These hits belong to a guide with a different length" } }
     let keep=data.len()/32/count
     for i in 0u64..data.len()/32 {
-        if word_at(data,32*i)!=768 { continue }
+        let width=word_at(data,32*i)
+        if width==0 { continue }
+        check_zoom(width/768)?
         let wall=Frame {
             seed:word_at(data,32*i+8).to_i64()-SHIFT,x:word_at(data,32*i+16).to_i64()-SHIFT,
-            z:word_at(data,32*i+24).to_i64()-SHIFT,width:768
+            z:word_at(data,32*i+24).to_i64()-SHIFT,width
         }
-        if !wall.valid() || !panel_bounds(wall.x,wall.z) { fail Problem { message:"Invalid wall in the hits" } }
+        if !zoom_bounds(wall.x,wall.z,width/768) { fail Problem { message:"Invalid wall in the hits" } }
+        // The preview is wider than the wall and must fit in the world too.
+        if !wall.valid() { continue }
         out.push(Want { wall,shot:i/keep })
     }
 }
@@ -68,14 +72,77 @@ pub fn auction(bids: [Vec<Bid>],seeds: u64) -> Vec<u64> fails { Problem } {
     choice
 }
 
+// The best bids of every frame are drawn again with sixteen times the cells
+// and judged pixel by pixel. They come first afterwards. The rest stay as a
+// last resort.
+priv const FINALISTS: u64 = 48;
+priv fn refine_bids(h: Engine,b: Basis,table: Buffer,src: [u8],mut bids: Vec<Vec<Bid>>,weigh: Weights) -> Vec<Faults> needs { CudaApi,std.tasks.Tasks } fails { Problem } {
+    let count=bids.len()
+    let none=Faults { wrong:1.0,thin:1.0,middle:1.0,stray:1.0,thin_cost:1.0,middle_cost:1.0 }
+    let all=Vec.filled(count*FINALISTS,none)
+    let at=0u64
+    while at<count {
+        let end=std.num.min(at+8,count)
+        let frames: Vec<Frame> = []
+        let owner: Vec<u64> = []
+        for i in at..end {
+            bids[i].sort_by(|a: Bid,b: Bid| -> std.Ordering { descending(b.cost,a.cost) })
+            for k in 0u64..bids[i].len() {
+                if k<FINALISTS { frames.push(bids[i][k].wall); owner.push(i*FINALISTS+k) } else { bids[i][k].cost+=2.0 }
+            }
+        }
+        let guides=std.tasks.par_map([i for i in at*DRIFTS..end*DRIFTS],|i: u64| -> FineGuide { let f=i/DRIFTS; fine_guide(drifted(src[f*24576..(f+1)*24576],i%DRIFTS)) })
+        let k=0u64
+        while k<frames.len() {
+            let stop=std.num.min(k+16,frames.len())
+            let data=sea_levels(h,b,table,frames[k..stop],384)?
+            let faults=std.tasks.par_map([j for j in 0u64..(stop-k)],|j: u64| -> (Faults,u64) {
+                let view=wall_view(move preview_rows(data[73728*j..73728*(j+1)]))
+                let best=(guides[(owner[k+j]/FINALISTS-at)*DRIFTS+4].faults(view),4u64)
+                for d in 0u64..DRIFTS {
+                    let v=guides[(owner[k+j]/FINALISTS-at)*DRIFTS+d].faults(view)
+                    let (u,_)=best
+                    if v.cost(weigh)<u.cost(weigh) { best=(v,d) }
+                }
+                best
+            })
+            for j in 0u64..(stop-k) {
+                let o=owner[k+j]
+                let (v,d)=faults[j]
+                bids[o/FINALISTS][o%FINALISTS].drift=d
+                all[o]=v
+                bids[o/FINALISTS][o%FINALISTS].cost=v.cost(weigh)+bids[o/FINALISTS][o%FINALISTS].ice
+            }
+            k=stop
+        }
+        at=end
+    }
+    all
+}
+// The middle of a wide preview as 384 rows of 512 pixels.
+@overflow(wrap)
+priv fn preview_rows(data: [f32]) -> Vec<u64> {
+    let out=Vec.filled(3072,0u64)
+    for y in 0u64..192 {
+        for x in 0u64..256 {
+            if data[384*y+64+x]>=0.5 {
+                out[16*y+x/32]|=3u64<<(2*(x%32))
+                out[16*y+8+x/32]|=3u64<<(2*(x%32))
+            }
+        }
+    }
+    out
+}
+
 pub fn film_match(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,CudaApi,std.tasks.Tasks } fails { Problem } {
     let bright=args.len()>2 && args[0]=="--desert"
     let price=if bright { arg_u64(args[1])?.to_f32()/100.0 } else { 0.0f32 }
     let args=if bright { args[2..args.len()] } else { args }
     if args.len()<3 { fail Problem { message:"Use film-match [--desert PERCENT] GUIDE.mono SHOTS.tsv HITS.bin [HITS.bin ...]" } }
     let src=read_file(args[0])?
+    let weigh=weights()?
     let count=shape_count(src)?
-    let guides=shape_guides(src,count)
+    let guides=drift_guides(src,count)
     let wants: Vec<Want> = []
     for path in args[2..args.len()] { read_hits(read_file(path)?,count,mut wants)? }
     wants.sort_by(later)
@@ -115,25 +182,39 @@ pub fn film_match(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.
             let wall=probe_rows(data[4608*n..4608*(n+1)])
             while j<k && later(wants[j],Want { wall:f,shot:0 })==.Equal {
                 let i=wants[j].shot
-                let cost=shape_cost(guides[i],wall)+ice
+                let cost=9.0f32
+                for d in 0u64..DRIFTS { cost=cost.min(plain_cost(guides[DRIFTS*i+d],wall,weigh)) }
+                cost+=ice
                 let m=bids[i].len()
                 if m==0 || bids[i][m-1].seed!=seeds-1 {
-                    bids[i].push(Bid { seed:seeds-1,cost,wall:f })
-                } else if cost<bids[i][m-1].cost { bids[i][m-1]=Bid { seed:seeds-1,cost,wall:f } }
+                    bids[i].push(Bid { seed:seeds-1,cost,wall:f,ice })
+                } else if cost<bids[i][m-1].cost { bids[i][m-1]=Bid { seed:seeds-1,cost,wall:f,ice } }
                 j+=1
             }
         }
     }
     let probed=(std.sys.Clock.now()-start)/1000000
+    let all=refine_bids(h,b,table,src,mut bids,weigh)?
+    say("Finalists took ${(std.sys.Clock.now()-start)/1000000-probed} ms")
     let choice=auction(bids,seeds)?
     let out=""
+    let drifts=""
     let sum=0.0f32
+    let faults=[0.0f32;3]
     for i in 0u64..count {
         let v=bids[i][choice[i]]
         sum+=v.cost
-        out.push("$i\t${v.wall.seed}\t${v.wall.x}\t${v.wall.z}\n")
+        let (right,down)=drift_of(v.drift)
+        drifts.push("$i\t$right\t$down\n")
+        let u=all[i*FINALISTS+choice[i]%FINALISTS]
+        faults[0]+=u.wrong
+        faults[1]+=u.thin
+        faults[2]+=u.middle
+        out.push("$i\t${v.wall.seed}\t${v.wall.x}\t${v.wall.z}${if v.wall.width>768 { "\t${v.wall.width/768}" } else { "" }}\n")
     }
     atomic_text(args[1],out)?
+    atomic_text("${args[1]}.drift",drifts)?
+    say("Thin detail ${1.0-faults[1]/count.to_f32()}, middle parts ${1.0-faults[2]/count.to_f32()}, whole picture ${1.0-faults[0]/count.to_f32()}")
     say("$walls walls probed in $probed ms, $count frames on distinct seeds from $seeds, mean cost ${sum/count.to_f32()}")
 }
 

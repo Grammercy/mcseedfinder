@@ -51,7 +51,7 @@ pub fn k_wide(i: u64,start: u64,mut out: [f32],cfg: [f32],w: [f32],t: [f32],fine
 // The second stack is 331/337 as large as the first, so the second map has
 // 331 × FINE places on a side. One world repeat is then exactly 6 × FINE
 // places further, and no repeat is rounded.
-pub const FINE: u64 = 12;
+pub const FINE: u64 = 6;
 pub const SIDE: u64 = 331*FINE;
 
 // One stack sees the world as this many repeats of the other in a row.
@@ -198,12 +198,12 @@ pub fn k_sift(i: u64,start: u64,mut out: [f32],cfg: [f32],first: [f32],folded: [
 pub fn k_check(i: u64,start: u64,mut out: [f32],cfg: [f32],views: [f32],broad: [f32],t: [f32],depth: [f32]) {
     let full=LOOP*LOOP
     let v=i/96*4
-    let z=((i%96/2).to_f32()-23.5)*0.25
+    let z=((i%96/2).to_f32()-23.5)*0.25*cfg[2]
     let az=views[v+1]+z
     let bz=views[v+3]+z*cfg[0]
     let bits=0u32
     for k in 0u32..32 {
-        let x=(k.to_f32()+(i%2).to_f32()*32.0-31.5)*0.25
+        let x=(k.to_f32()+(i%2).to_f32()*32.0-31.5)*0.25*cfg[2]
         let ax=views[v]+x
         let bx=views[v+2]+x*cfg[0]
         let c=between(broad,0,LOOP,ax*0.25,az*0.25)+between(broad,full,LOOP,bx*0.25,bz*0.25)
@@ -213,7 +213,7 @@ pub fn k_check(i: u64,start: u64,mut out: [f32],cfg: [f32],views: [f32],broad: [
             let e=between(broad,2*full,LOOP,ax*0.25,az*0.25)+between(broad,3*full,LOOP,bx*0.25,bz*0.25)
             e+=between(t,4*full,2048,ax,az)+between(t,4*full+full/4,2048,bx,bz)
             if lookup_depth(depth,c,e,r)>cfg[1] { bits|=1u32<<k }
-        }
+        } else if c<ISLE && isle_depth(c)>cfg[1] { bits|=1u32<<k }
     }
     out[i-start]=std.f32.from_bits(bits)
 }

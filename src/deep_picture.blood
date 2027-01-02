@@ -12,8 +12,9 @@ priv const DOUBT: f64 = 0.05;
 priv const THIN: f64 = 3.0;
 
 // Covariance of continents between the 16 × 12 cells of a wall.
-pub fn deep_covariance() -> Vec<f64> {
-    let c=covariance(factors(),24,32.0)
+pub fn deep_covariance() -> Vec<f64> { zoom_covariance(1) }
+pub fn zoom_covariance(zoom: u64) -> Vec<f64> {
+    let c=covariance(factors(),24,32.0*zoom.to_f64())
     let wide=c.matrix(mean_design())
     let at=[i/16*24+i%16 for i in 0u64..192]
     [wide[at[i/192]*c.n+at[i%192]] for i in 0u64..36864]
@@ -22,7 +23,8 @@ pub fn deep_covariance() -> Vec<f64> {
 // One picture is 192 match weights, the wanted mean and 192 signed
 // importances, land above zero. The weights ignore the mean of a wall and
 // give random terrain a variance of one. The importances average one.
-pub fn deep_picture(cov: [f64],g: ShapeGuide) -> Vec<f32> fails { Problem } {
+pub fn deep_picture(cov: [f64],g: ShapeGuide) -> Vec<f32> fails { Problem } { tuned_picture(cov,g,DOUBT,THIN)? }
+pub fn tuned_picture(cov: [f64],g: ShapeGuide,doubt: f64,slim: f64) -> Vec<f32> fails { Problem } {
     let want=[v.to_f64()/1024.0 for v in g.share]
     // No wall matches a blank picture better than another. Ask for a middle
     // that stands out, which keeps the coast away from it.
@@ -37,10 +39,10 @@ pub fn deep_picture(cov: [f64],g: ShapeGuide) -> Vec<f32> fails { Problem } {
     }
     let care=[0.15+v.abs() for v in want]
     for part in g.parts {
-        for c in part.cells { care[c.at/64/4*16+c.at%64/4]+=THIN*c.mass.to_f64()/1024.0 }
+        for c in part.cells { care[c.at/64/4*16+c.at%64/4]+=slim*c.mass.to_f64()/1024.0 }
     }
     let m=[v for v in cov]
-    for i in 0u64..192 { m[193*i]+=DOUBT/care[i] }
+    for i in 0u64..192 { m[193*i]+=doubt/care[i] }
     cholesky(mut m,192)?
     let w=want.clone()
     substitute(m,mut w)

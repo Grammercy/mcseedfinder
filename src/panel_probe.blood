@@ -24,7 +24,7 @@ pub fn PanelClimate.range(c: PanelClimate,b: Basis,f: Frame) -> (f32,f32) {
     let hi= -2.0f32
     for j in -1i64..=1i64 {
         for k in -1i64..=1i64 {
-            let t=c.air(phase,224.0f32*k.to_f32(),160.0f32*j.to_f32())
+            let t=c.air(phase,224.0f32*(f.width/768).to_f32()*k.to_f32(),160.0f32*(f.width/768).to_f32()*j.to_f32())
             lo=lo.min(t)
             hi=hi.max(t)
         }

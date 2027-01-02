@@ -1,0 +1,138 @@
+namespace earthfinder;
+
+test "zoomed walls sit on the map grid and inside the world" {
+    assert zoom_bounds(64,0,1) && !zoom_bounds(0,0,1) && !zoom_bounds(64,64,1)
+    assert zoom_bounds(192,64,2) && !zoom_bounds(64,0,2) && !zoom_bounds(192,0,2)
+    assert zoom_bounds(448,192,4) && !zoom_bounds(192,64,4) && zoom_bounds(-64,-320,4)
+    assert zoom_bounds(29999680,0,1) && !zoom_bounds(29999808,0,1)
+    for zoom in [0u64,3,5,32] { assert (try check_zoom(zoom)).is_err() }
+    for zoom in [1u64,2,4,8,16] { assert (try check_zoom(zoom)).is_ok() }
+}
+
+test "the height of mushroom islands falls from land into the deep sea" {
+    assert isle_depth(-1.1)>0.04 && isle_depth(-1.3)==isle_depth(-1.1)
+    assert (isle_depth(ISLE)+0.2181).abs()<0.001
+    let last=1.0f32
+    for i in 0u64..81 {
+        let d=isle_depth(-1.1+i.to_f32()*0.001)
+        assert d<=last
+        last=d
+    }
+}
+
+// The finished maps of this wall show a mushroom island with open sea around it.
+priv const ISLE_SEED: i64 = 761200105;
+priv const ISLE_X: i64 = -15122496;
+priv const ISLE_Z: i64 = -8905920;
+priv const ISLE_MAP: [str;12] = [
+    "......????......",
+    "....????I??.....",
+    "....?IIIII?.....",
+    "...??IIIII???...",
+    "...?IIIIIIII??..",
+    "....?II?IIIIII?.",
+    "....?IIIIIIII??.",
+    "....?IIIIIIII?..",
+    "....??IIII????..",
+    "......?????.....",
+    "................",
+    "................"]
+
+test "the full terrain estimate draws a mushroom island as land" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        if !std.sys.Fs.exists(game_jar())? { return }
+        let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" },2)?
+        defer h.close()
+        let table=preview_table(h,true)?
+        defer h.release(table)
+        // 63 is a question mark and 73 an I. The preview is 24 cells wide and the wall is the middle 16.
+        let data=sea_levels(h,noise_basis(),table,[Frame { seed:ISLE_SEED,x:ISLE_X,z:ISLE_Z,width:1536 }],96)?
+        let wrong=0u64
+        let known=0u64
+        for y in 0u64..48 {
+            for x in 0u64..64 {
+                let want=ISLE_MAP[y/4].byte(x/4)
+                if want==63u8 { continue }
+                known+=1
+                if (data[96*y+16+x]>=0.5)!=(want==73u8) { wrong+=1 }
+            }
+        }
+        assert known>2000 && wrong*100<known
+    } } }
+}
+
+// The best cost of a wall of land in a world where the two stacks give v in
+// every cell. Ridges are far from zero, so there is no river.
+priv fn flat_cost(v: u32) -> f32 {
+    let side=1024u64
+    let n=256u64
+    let first=Vec.filled(n*n,8.0f32)
+    let fold=Vec.filled(SIDE,std.f32.from_bits(200000u32<<14))
+    let broad=Vec.filled(4*LOOP*LOOP,-1.0f32)
+    let t=Vec.filled(4*side*side,std.f32.from_bits(v*16843009))
+    for i in 2*side*side..4*side*side { t[i]=std.f32.from_bits(100*16843009) }
+    let out=[0.0f32;1]
+    k_zsift(0,0,mut out,[16.0,STRETCH.to_f32(),WEST.to_f32()+0.5,4.0,255.0,6.0,4.0,-0.42],first,fold,t,cases([1.0f32;192]),broad)
+    assert out[0].to_bits()!=0
+    ((out[0].to_bits()&0x7fffffff)>>17).to_f32()/64.0
+}
+test "the zoomed search takes the lowest continents for land and deep sea for water" {
+    // Both stacks add up: land at 128 and above, islands below 37.
+    let land=flat_cost(70)
+    let sea=flat_cost(50)
+    assert flat_cost(15)==land && sea>land+100.0 && flat_cost(20)==sea
+}
+
+test "hits beside the border that cannot be previewed are skipped" {
+    let data: Vec<u8> = []
+    for x in [64i64,29999680] { for v in [768u64,shifted(5),shifted(x),shifted(0)] { data.push_u64_le(v) } }
+    for _ in 0u64..4 { data.push_u64_le(0) }
+    let wants: Vec<Want> = []
+    read_hits(data,1,mut wants)?
+    assert zoom_bounds(29999680,0,1) && !(Frame { seed:5,x:29999680,z:0,width:768 }).valid()
+    assert wants.len()==1 && wants[0].wall.x==64
+    let bad: Vec<u8> = []
+    for v in [768u64,shifted(5),shifted(65),shifted(0)] { bad.push_u64_le(v) }
+    assert (try read_hits(bad,1,mut wants)).is_err()
+}
+
+test "film-zoom refuses arguments that do not fit" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        let t=std.test.TempDir.with_prefix("zoom")?
+        defer std.test.TempDir.close_quiet(move t)
+        let guide="${t.path()}/one.mono"
+        write_file(guide,Vec.filled(GUIDE_BYTES,0u8))?
+        let hits="${t.path()}/hits.bin"
+        let good=[move guide,"5","1","1","0","1","400",hits.clone()]
+        assert (try film_zoom(good)).err() is .Some(e) && e.message.contains("Use film-zoom")
+        for (at,bad) in [(0u64,"3"),(0,"x"),(3,"0"),(4,"0"),(6,"0"),(2,"1099511627776")] {
+            let args: Vec<str> = ["4"]
+            for v in good { args.push(v.clone()) }
+            args[at]=bad.clone()
+            assert (try film_zoom(args)).is_err()
+        }
+        assert !(std.sys.Fs.exists(hits) ?? false)
+    } } }
+}
+
+// One short search from end to end.
+test "film-zoom finds walls on the grid that film-match accepts" {
+    provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
+        if std.sys.Env.var("EARTH_TEST_CUDA").is_none() { return }
+        let t=std.test.TempDir.with_prefix("zoom")?
+        defer std.test.TempDir.close_quiet(move t)
+        let dir=t.path()
+        let picture=Vec.filled(GUIDE_BYTES,0u8)
+        for y in 96u64..384 { for x in 20u64..40 { picture[64*y+x]=255 } }
+        write_file("$dir/one.mono",picture)?
+        film_zoom(["4","$dir/one.mono","77","2","1","0","8","400","$dir/hits.bin"])?
+        let wants: Vec<Want> = []
+        read_hits(read_file("$dir/hits.bin")?,1,mut wants)?
+        assert wants.len()>=2
+        for w in wants { assert w.wall.width==3072 && zoom_bounds(w.wall.x,w.wall.z,4) && (w.wall.seed==77 || w.wall.seed==78) }
+        film_match(["$dir/one.mono","$dir/shots.tsv","$dir/hits.bin"])?
+        assert draw_jobs(read_text("$dir/shots.tsv")?)?[0].zoom==4
+        let drift=std.text.split_whitespace(read_text("$dir/shots.tsv.drift")?)
+        assert drift.len()==3 && arg_i64(drift[1])?.abs()<=8 && arg_i64(drift[2])?.abs()<=8
+    } } }
+}

@@ -45,17 +45,19 @@ priv fn sea_level(i: u64,cfg: [f32],p: [f32],g: [f32],v: [f32],table: [f32]) -> 
     let sz=z+16.0*dz
     let c=0.0f32
     for j in 0u64..18 { c+=compact_noise(p,g,v,a,t,j,sx,sz) }
-    if c< -0.245 { return 0.0 }
+    if c< -0.245 && c>=ISLE { return 0.0 }
     let e=0.0f32
     let q=0.0f32
     for j in 18u64..28 {
         if j!=20 && j!=25 { e+=compact_noise(p,g,v,a,t,j,sx,sz) }
     }
     for j in 28u64..34 { q+=compact_noise(p,g,v,a,t,j,sx,sz) }
-    let d=lookup_depth(table,c,e,q)
+    let isle=c<ISLE
+    let d=if isle { isle_depth(c) } else { lookup_depth(table,c,e,q) }
     if d>0.036 { return 1.0 }
     if d< -0.136 { return 0.0 }
     let at=if q>=0.0 {847665u64} else {1695330u64}
+    // The factor of the lowest continents holds for all below them.
     let factor=lookup_depth(table[at..table.len()],c,e,q)
     let y0=(d+7.0/128.0)*factor
     let y1=(d-1.0/128.0)*factor

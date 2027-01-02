@@ -289,8 +289,8 @@ pub fn Painter.site_wall(p: Painter,w: Wall,cx: i64,cz: i64,r: i64) -> Wall {
     let wide=((2*r+1)*16).cast_unsigned()
     let fw=wide/4+2
     Wall { seed:w.seed,root:w.root,west,north,wide,tall:wide,field:new_field(p.graph,p.book.seed(w.root),west,north,fw,fw),
-        springs:new_springs(fw,fw,w.root),mask:Mask { low:0,cut:[],bits:[] },bands:[],cubes:[],blocks:[],
-        leaf_at:Vec.filled(fw*fw*96,0u16),zoom:w.zoom,leaf:0,shaper:no_shaper() }
+        springs:new_springs(fw,fw,w.root),mask:Mask { low:0,cut:[],bits:[] },bands:[],calm:[],cubes:[],shared:0,blocks:[],
+        leaf_at:Vec.filled(fw*fw*96,0u16),column_cell:Vec.filled(fw*fw,0u32),column_climate:Vec.filled(fw*fw*6,0i64),zoom:w.zoom,leaf:0,shaper:no_shaper() }
 }
 // Can the wall's own caches answer heights for chunks cx0..cx1, cz0..cz1?
 pub fn Wall.covers(w: Wall,cx0: i64,cz0: i64,cx1: i64,cz1: i64) -> bool {
@@ -751,7 +751,7 @@ pub fn film_sites(args: [str]) needs { std.sys.Fs,std.sys.Env,std.sys.Stdio } fa
     let p=load_painter(args[1])?
     let m=if args.len()>2 { arg_i64(args[2])? } else { 8i64 }
     for j in draw_jobs(read_text(args[0])?)? {
-        let w=p.wall(j.seed,j.x,j.z)
+        let w=p.wall(j.seed,j.x,j.z,1)
         say("WALL ${j.frame}")
         let list=p.find_sites(mut w,((j.x-256)>>4)-m,((j.z-192)>>4)-m,((j.x+255)>>4)+m,((j.z+191)>>4)+m)
         for g in list {
