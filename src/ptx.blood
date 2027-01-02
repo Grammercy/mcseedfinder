@@ -1,4 +1,4 @@
-/// Compile the same scalar Blood functions as NVIDIA work items. The adapter contains
+/// Compile the same scalar Blood functions as NVIDIA or AMD work items. The adapter contains
 /// the launch ABI, thread numbering, bit packing and device trap handling. The numerical code
 /// and its bounds checks come directly from the pinned Blood compiler.
 namespace earthfinder;
@@ -104,8 +104,8 @@ done:
 "#)
 }
 
-pub fn device_ir(shards: [str]) -> str fails { Problem } {
-    let ir = device_header()
+pub fn device_ir(shards: [str],amd: bool) -> str fails { Problem } {
+    let ir = if amd { amd_header() } else { device_header() }
     let symbols: Map<str,str> = Map.new()
     for src in shards {
         let active = false
@@ -131,6 +131,8 @@ pub fn device_ir(shards: [str]) -> str fails { Problem } {
             if !active { continue }
             if line.contains("call void @__blood_trap_") {
                 ir.push("  call void @llvm.trap()\n")
+            } else if amd && line.contains(" = alloca ") {
+                append_amd_alloca(mut ir,line)
             } else {
                 // The device module has no branch weight metadata from the host.
                 ir.push(line.split(", !prof !")[0].replace(" #0 {"," {"))
@@ -142,15 +144,18 @@ pub fn device_ir(shards: [str]) -> str fails { Problem } {
     for k in kernels() {
         let name = k.name()
         let .Some(sym) = symbols.get_view(name) else { fail Problem { message: "Compiler did not emit $name" } }
-        append_entry(mut ir,k,sym)
+        if amd { append_amd_entry(mut ir,k,sym) } else { append_entry(mut ir,k,sym) }
     }
+    if amd { ir.push(amd_footer()) }
     ir
 }
 
 pub fn compile_gpu() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Problem } {
+    let chip = amd_chip()?
+    let amd = !chip.is_empty()
     mkdir("build")?
     let program = std.sys.Env.var("BLOOD") ?? "blood"
-    let version = std.sys.Env.var("LLVM_SUFFIX") ?? "-21"
+    let version = std.sys.Env.var("LLVM_SUFFIX") ?? (if amd { "" } else { "-21" })
     let dir = "build/earth-ir"
     let _ = execute(program,["build","earthfinder.device_graph","--emit","ir","-o",dir.clone()],".",180)?
     let shards: Vec<str> = []
@@ -161,8 +166,9 @@ pub fn compile_gpu() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.S
             if src.contains(r"@blood$earthfinder_earthfinder.k_") { shards.push(move src) }
         }
     }
-    let ir = device_ir(shards)?
+    let ir = device_ir(shards,amd)?
     write_text("build/earth.ll",ir)?
+    if amd { build_amd(chip,version)?; return }
     let _ = execute("opt$version",["-passes=default<O3>","-S","build/earth.ll","-o","build/earth.opt.ll"],".",120)?
     let _ = execute("llc$version",["-march=nvptx64","-mcpu=sm_70","-mattr=+ptx70","-O3","build/earth.opt.ll","-o","build/earth.ptx"],".",120)?
     say("Compiled ${kernels().len()} Blood kernels to build/earth.ptx")

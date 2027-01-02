@@ -68,7 +68,7 @@ priv fn check_sketches() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,st
         Frame { seed:123,x: -19,z: -324,width:1408 },
         Frame { seed: -9864,x:19,z:2935,width:3308 }
     ]
-    let device=if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" }
+    let device=if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "gpu" } else { "cpu" }
     let h=engine(device,2)?
     defer h.close()
     let b=noise_basis()

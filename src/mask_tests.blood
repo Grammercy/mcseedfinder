@@ -47,7 +47,7 @@ priv fn verify_masks() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.
     }
     check_words(cpu,41,32,12,true)?
     if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {
-        let gpu=engine("cuda",2)?
+        let gpu=engine("gpu",2)?
         defer gpu.close()
         for n in [31u64,32,33,34,67,97] {
             for w in [8u64,12,14,16,18,20,22,32] {
@@ -91,7 +91,7 @@ test "single-channel patches agree with wrapped gathers on all four tile edges" 
     provide { std.sys.Host, std.tasks.PoolTasks } {
         provide { std.Unsafe } { provide { CudaApi } {
             verify_patches("cpu")?
-            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_patches("cuda")? }
+            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_patches("gpu")? }
         } }
     }
 }

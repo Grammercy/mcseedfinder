@@ -41,7 +41,7 @@ priv const ISLE_MAP: [str;12] = [
 test "the full terrain estimate draws a mushroom island as land" {
     provide { std.sys.Host,std.tasks.PoolTasks } { provide { std.Unsafe } { provide { CudaApi } {
         if !std.sys.Fs.exists(game_jar())? { return }
-        let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" },2)?
+        let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "gpu" } else { "cpu" },2)?
         defer h.close()
         let table=preview_table(h,true)?
         defer h.release(table)

@@ -26,7 +26,7 @@ test "sea level keeps the noise grid fixed across translated and repeated frames
 }
 
 priv fn check_sea_frames() needs { CudaApi,std.tasks.Tasks,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { Problem } {
-    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"gpu"} else {"cpu"},2)?
     defer h.close()
     let b=noise_basis()
     let table=preview_table(h,true)?
@@ -90,7 +90,7 @@ priv fn shore_point(mask:[u8],w:u64,i:u64) -> bool {
 
 priv fn compare_waterline(folder:str)
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
-    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"gpu"} else {"cpu"},2)?
     defer h.close()
     let b=noise_basis()
     let depth=preview_table(h,false)?
@@ -156,7 +156,7 @@ priv fn surface_differences(mask:[u8],prediction:[f32],width:u64) -> PixelErrors
 }
 priv fn completed_shores(root:str)
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio } fails { Problem } {
-    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"cuda"} else {"cpu"},2)?
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {"gpu"} else {"cpu"},2)?
     defer h.close()
     let b=noise_basis()
     let depth=preview_table(h,false)?

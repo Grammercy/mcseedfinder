@@ -47,7 +47,7 @@ priv fn reproduce_case(root: str,item: Location,o: Options) -> str
 }
 
 pub fn reproduce(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
-    if args.is_empty() { fail Problem { message:"Use reproduce ROOT --out WORK [--transfer] [--only NAME] [--device cpu|cuda]" } }
+    if args.is_empty() { fail Problem { message:"Use reproduce ROOT --out WORK [--transfer] [--only NAME] [--device cpu|gpu]" } }
     let transfer=false
     let only=""
     let rest: Vec<str> = []
@@ -79,7 +79,7 @@ pub fn reproduce(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Std
 pub fn islands(args: [str]) needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Process,std.sys.Clock,std.tasks.Tasks } fails { Problem } {
     let cfg=options(args)?
     if cfg.out.is_empty() || !cfg.mask.is_empty() || cfg.frame.is_some() {
-        fail Problem { message:"Use islands --out DIR [--device cpu|cuda] [--verify 1] [--world]" }
+        fail Problem { message:"Use islands --out DIR [--device cpu|gpu] [--verify 1] [--world]" }
     }
     let masks="${cfg.out}/masks"
     shape_masks(masks)?

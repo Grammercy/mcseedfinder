@@ -162,7 +162,7 @@ pub fn film_zoom(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.s
     }
     for f in 0u64..count { balance(guides[f],RATIO,plan.weigh,mut data,f*DEEP_FRAME+193) }
     let b=noise_basis()
-    let h=engine("cuda",6)?
+    let h=engine("gpu",6)?
     defer h.close()
     let depth=preview_table(h,true)?
     defer h.release(depth)

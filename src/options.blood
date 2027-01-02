@@ -105,7 +105,7 @@ priv fn parse_options(args: [str],searching: bool) -> Options fails { Problem } 
         let g=Grid { m:opt.grid,width:w }
         if !g.valid() { fail Problem { message: "Choose grid 5–24 and even column widths 8–32" } }
     }
-    if opt.device!="auto" && opt.device!="cuda" && opt.device!="cpu" { fail Problem { message: "Choose auto, cpu or cuda" } }
+    if !known_device(opt.device) { fail Problem { message: DEVICES } }
     if opt.threads<1 || opt.threads>256 { fail Problem { message: "Choose 1–256 threads" } }
     if opt.world && opt.frame.is_none() && opt.verify==0 { opt.verify=1 }
     if opt.frame is .Some(f) {
@@ -126,7 +126,7 @@ pub fn usage() -> str {
     r#"Earthfinder for Minecraft Java 26.4.1 · Default Overworld
 
 Search one signed 64-bit seed
-earthfinder [MASK] [--seed N] [--device auto|cpu|cuda] [--out DIR]
+earthfinder [MASK] [--seed N] [--device auto|cpu|gpu|cuda|hip] [--out DIR]
             [--grid M] [--columns W ...] [--threads N] [--limit N]
             [--verify N] [--world] [--wall|--sweep] [--fraction P] [--beam N]
 earthfinder [MASK] --seed N --frame X Z WIDTH --out DIR [--world]
@@ -135,7 +135,7 @@ Search selected offsets
 earthfinder plan [MASK] [--pool N --take N --start N --rounds N]
 earthfinder hunt [MASK] --out DIR [--wall|--sweep] [--resume] [--ice WEIGHT] [--shorelines|--quadratic|--thorough]
             [--model MODEL.npz|analytic] [--pool N --take N --start N --rounds N]
-            [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|cuda]
+            [--probe N --stride N] [--verify N] [--world] [--device auto|cpu|gpu|cuda|hip]
 earthfinder adapt --out DIR --cycles N [--wall|--sweep] [--shorelines|--quadratic] [--take N --rounds N --start N --resume]
 earthfinder screen RUN ... --out DIR [--seen DIR] [--per-goal N] [--refine N] [--probe N]
 earthfinder confirm RUN [MASK] --out DIR [--pick SEED ... | --verify N] [--world]
@@ -167,7 +167,7 @@ earthfinder wall-capture [MASK] --seed N --frame X Z WIDTH --out DIR [--fit | --
 earthfinder wall-capture [MASK] (--seed N | --from DIR) --window X Z WIDTH --out DIR
 earthfinder wall-capture [MASK] --from DIR --window X Z WIDTH --refine-radius N --out DIR
 earthfinder wall-save SURVEY [--threads N]
-earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|cuda]
+earthfinder sketch RUN --out CACHE [--alternates] [--device auto|cpu|gpu|cuda|hip]
 earthfinder recognize CACHE... --out DIR [--rays N] [--landmarks PERCENT] [--mask PNG]
     [--keep N] [--wall] [--detail | --sea-level] [--sheets N] [--probe N] [--stride N]
 earthfinder calibrate KERNEL_DIR [--shorelines recognition.json] --out FILTERS.npz
@@ -184,10 +184,10 @@ earthfinder pack [--out DIR]
 
 Build and check
 earthfinder gpu-build | gpu-check
-earthfinder noise-check [--seed N] [--device auto|cpu|cuda]
-earthfinder bench [MASK] [--device auto|cpu|cuda] [--count N] [--fast|--stages]
+earthfinder noise-check [--seed N] [--device auto|cpu|gpu|cuda|hip]
+earthfinder bench [MASK] [--device auto|cpu|gpu|cuda|hip] [--count N] [--fast|--stages]
 earthfinder audit SURVEY [MASK|--improved|--collection|--transfer]
-earthfinder reproduce ROOT --out DIR [--transfer] [--only NAME] [--device auto|cpu|cuda]
+earthfinder reproduce ROOT --out DIR [--transfer] [--only NAME] [--device auto|cpu|gpu|cuda|hip]
 earthfinder islands --out DIR [--verify 1] [--world]
 earthfinder shapes DIR | baseline [SCREENSHOT] [--out DIR]
 earthfinder offsets [--show N] | shortlist

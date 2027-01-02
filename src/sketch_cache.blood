@@ -137,7 +137,7 @@ pub fn sketch_inputs(folder: str) -> Vec<(str,str)> needs { std.sys.Fs } fails {
 
 pub fn sketch_command(args: [str])
     needs { CudaApi,std.tasks.Tasks,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.sys.Clock } fails { Problem } {
-    if args.is_empty() { fail Problem { message:"Use sketch BATCH_DIR --out CACHE_DIR [--device auto|cpu|cuda]" } }
+    if args.is_empty() { fail Problem { message:"Use sketch BATCH_DIR --out CACHE_DIR [--device auto|cpu|gpu|cuda|hip]" } }
     let folder=args[0]
     let alternates=false
     let rest: Vec<str> = []

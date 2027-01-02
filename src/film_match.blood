@@ -148,7 +148,7 @@ pub fn film_match(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.
     wants.sort_by(later)
     if wants.is_empty() { fail Problem { message:"The hits are empty" } }
     let b=noise_basis()
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let table=preview_table(h,true)?
     defer h.release(table)

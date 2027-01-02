@@ -54,7 +54,7 @@ pub fn panel_probe(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std
         frames.push(f)
     }
     if frames.is_empty() || frames.len()>65536 { fail Problem { message:"Supply 1 through 65,536 walls" } }
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let b=noise_basis()
     let table=preview_table(h,true)?

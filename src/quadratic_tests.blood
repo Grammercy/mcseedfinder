@@ -113,7 +113,7 @@ test "the quadratic kernel matches direct scoring at the margins and across part
     provide { std.sys.Host,std.tasks.PoolTasks } {
         provide { std.Unsafe } { provide { CudaApi } {
             verify_products("cpu")?
-            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_products("cuda")? }
+            if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { verify_products("gpu")? }
         } }
     }
 }

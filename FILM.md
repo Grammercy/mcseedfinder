@@ -30,7 +30,7 @@ Each capture contains the seed and wall center, map IDs and centers, the game's 
 
 ## Find locations for your video
 
-The search needs NVIDIA CUDA and the [compiled GPU kernels](START.md). The video commands use FFmpeg with libass and libx264, plus jq. This example uses a 4:3 source at 30 frames per second.
+The search needs an NVIDIA or AMD GPU and the [compiled GPU kernels](START.md). The video commands use FFmpeg with libass and libx264, plus jq. This example uses a 4:3 source at 30 frames per second.
 
 ```bash
 mkdir -p run/film

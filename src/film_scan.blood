@@ -123,7 +123,7 @@ pub fn film_scan(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.s
         pools.push(ScanPool { limit:NOTHING,hits:[] })
     }
     let b=noise_basis()
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let table=preview_table(h,true)?
     defer h.release(table)

@@ -1,5 +1,12 @@
 namespace earthfinder;
 test "the device compiler rejects missing or changed entry points" {
-    let bad = try device_ir(["define hidden void @unexpected() {\n}\n"])
-    assert bad.is_err()
+    for amd in [false,true] {
+        let bad = try device_ir(["define hidden void @unexpected() {\n}\n"],amd)
+        assert bad.is_err()
+    }
+}
+test "AMD stack slots use the private address space" {
+    let ir = ""
+    append_amd_alloca(mut ir,"  %r_1 = alloca { ptr, i64 }, align 8")
+    assert ir=="  %r_1.stack = alloca { ptr, i64 }, align 8, addrspace(5)\n  %r_1 = addrspacecast ptr addrspace(5) %r_1.stack to ptr\n"
 }

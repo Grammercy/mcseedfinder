@@ -28,6 +28,8 @@ build/earthfinder noise-check --seed 902413357425 --device cuda
 EARTH_TEST_CUDA=1 EARTH_TEST_SEARCH=cuda EARTH_TEST_JAVA=1 BLOOD_NO_VERDICT_CACHE=1 blood test --release --timeout 600
 ```
 
+On an AMD machine, use `--device hip` and `EARTH_TEST_SEARCH=hip`. `EARTH_TEST_CUDA=1` turns on the GPU tests for both.
+
 ## Verify a rectangle
 
 ```bash

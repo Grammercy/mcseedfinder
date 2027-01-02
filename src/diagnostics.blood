@@ -11,7 +11,7 @@ priv fn check_compaction(h: Engine,n: u64,field: Buffer,mask: Buffer,score: Buff
     defer h.release(sampled)
     let expected=h.download(sparse)?
     if !expected.eq(h.download(sampled)?) {
-        fail Problem { message:"CUDA cutoff sample differs from the dense score map" }
+        fail Problem { message:"GPU cutoff sample differs from the dense score map" }
     }
     let limit=threshold(mut expected,0.025)
     let p=h.upload([n.to_f32(),14.0,0.43,0.5,0.105,limit])?
@@ -26,7 +26,7 @@ priv fn check_compaction(h: Engine,n: u64,field: Buffer,mask: Buffer,score: Buff
     let a=h.download(original)?
     let b=h.download(direct)?
     for i in 0u64..len {
-        if a[i].to_bits()!=b[i].to_bits() { fail Problem { message:"CUDA packed score mismatch at word $i" } }
+        if a[i].to_bits()!=b[i].to_bits() { fail Problem { message:"GPU packed score mismatch at word $i" } }
     }
 }
 
@@ -93,12 +93,12 @@ priv fn diagnostics(h: Engine, table: [f32]) -> Vec<Vec<f32>> needs { std.tasks.
 }
 pub fn check_gpu() needs { CudaApi, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Problem } {
     let cpu = engine("cpu",3)?
-    let gpu = engine("cuda",3)?
+    let gpu = engine("gpu",3)?
     defer gpu.close()
     let table = sea_table()?
     let a = diagnostics(cpu,table)?
     let b = diagnostics(gpu,table)?
-    say("CUDA cutoff sample and selection words match the dense score map")
+    say("GPU cutoff sample and selection words match the dense score map")
     let names: Vec<str> = ["tile","correlation","gather","pair scores","terrain","sparse","selection bits","products","reduction","sea level"]
     for i in 0u64..a.len() {
         let peak = 0.0f32

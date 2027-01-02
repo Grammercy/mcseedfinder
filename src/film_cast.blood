@@ -170,7 +170,7 @@ pub fn film_cast(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Clock,std
     let initial: Vec<Vec<u64>> = []
     for _ in 0u64..4096 { initial.push([i for i in 0u64..n]) }
     let b=noise_basis()
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let table=preview_table(h,true)?
     defer h.release(table)

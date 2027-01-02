@@ -25,7 +25,7 @@ test "edge energy is charged on the right pose and lane across partial rows" {
     } } }
 }
 priv fn test_edge_product() needs { CudaApi,std.sys.Fs,std.sys.Env,std.sys.Stdio,std.tasks.Tasks } fails { Problem } {
-    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "cuda" } else { "cpu" },2)?
+    let h=engine(if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { "gpu" } else { "cpu" },2)?
     defer h.close()
     let w=22u64
     let pixels=w*w/2

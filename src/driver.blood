@@ -1,5 +1,6 @@
-/// The only foreign interface in the search engine. Resolve the CUDA driver at runtime
-/// so a CPU-only installation does not need an NVIDIA SDK, driver or stub library.
+/// The only foreign interface in the search engine. Resolve the CUDA driver or the HIP
+/// runtime at runtime so a CPU-only installation does not need an SDK, driver or stub library.
+/// HIP copies the signatures and result codes of every CUDA call used here. Only the names differ.
 namespace earthfinder;
 
 pub extern service CudaApi {
@@ -23,8 +24,16 @@ pub extern service CudaApi {
         bz: u32, shared_bytes: u32, stream: u64, @ptr params: [u64], extra: u64) -> i32
 }
 
+@derive(Copy,Eq)
+pub enum Backend { Cuda, Hip }
+pub fn Backend.name(b: Backend) -> str { match b { .Cuda=>"cuda", .Hip=>"hip" } }
+pub fn Backend.module_path(b: Backend) -> str { match b { .Cuda=>"build/earth.ptx", .Hip=>"build/earth.hsaco" } }
+
 pub struct Driver {
+    pub backend: Backend
     priv lib: u64
+    priv module: u64
+    priv unload: u64
     priv context: u64
     priv destroy: u64
     priv params: u64
@@ -37,12 +46,12 @@ pub struct Driver {
     priv functions: Vec<u64>
 }
 priv fn cuda_ok(rc: i32, op: str) fails { Problem } {
-    if rc != 0 { fail Problem { message: "CUDA driver failed at $op (error $rc)" } }
+    if rc != 0 { fail Problem { message: "GPU driver failed at $op (error $rc)" } }
 }
 
 priv fn gpu_symbol(lib: u64, name: std.ffi.CStr) -> u64 needs { CudaApi } fails { Problem } {
     let result = CudaApi.lookup(lib,name)
-    if result==0 { fail Problem { message: "Installed CUDA driver lacks a required function" } }
+    if result==0 { fail Problem { message: "Installed GPU driver lacks a required function" } }
     result
 }
 
@@ -63,25 +72,36 @@ priv fn kernel_index(k: Kernel) -> u64 {
     }
 }
 
-pub fn load_driver(path: str) -> Driver needs { std.sys.Fs, CudaApi } fails { Problem } {
-    let code = read_file(path)?
+// A distribution package puts HIP on the library path or in /opt/rocm. Without root access,
+// link an unpacked copy into build.
+priv fn open_library(backend: Backend) -> u64 needs { CudaApi } {
+    if backend==.Cuda { return CudaApi.open(c"libcuda.so.1",2) }
+    let lib = CudaApi.open(c"libamdhip64.so.7",2)
+    if lib==0 { lib = CudaApi.open(c"/opt/rocm/lib/libamdhip64.so.7",2) }
+    if lib==0 { lib = CudaApi.open(c"build/libamdhip64.so.7",2) }
+    lib
+}
+
+pub fn load_driver(backend: Backend) -> Driver needs { std.sys.Fs, CudaApi } fails { Problem } {
+    let amd = backend==.Hip
+    let code = read_file(backend.module_path())?
     if code.is_empty() { fail Problem { message: "Empty GPU module. Build it with gpu-build." } }
     code.push(0)
-    let lib = CudaApi.open(c"libcuda.so.1",2)
-    if lib==0 { fail Problem { message: "CUDA driver unavailable" } }
+    let lib = open_library(backend)
+    if lib==0 { fail Problem { message: if amd { "HIP runtime unavailable" } else { "CUDA driver unavailable" } } }
     errdefer { let _ = CudaApi.close(lib) }
-    cuda_ok(CudaApi.init(gpu_symbol(lib,c"cuInit")?,0),"cuInit")?
+    cuda_ok(CudaApi.init(gpu_symbol(lib,if amd { c"hipInit" } else { c"cuInit" })?,0),"cuInit")?
     let id = 0i32
-    cuda_ok(CudaApi.device(gpu_symbol(lib,c"cuDeviceGet")?,mut id,0),"cuDeviceGet")?
+    cuda_ok(CudaApi.device(gpu_symbol(lib,if amd { c"hipDeviceGet" } else { c"cuDeviceGet" })?,mut id,0),"cuDeviceGet")?
     let context = 0u64
-    let destroy = gpu_symbol(lib,c"cuCtxDestroy_v2")?
+    let destroy = gpu_symbol(lib,if amd { c"hipCtxDestroy" } else { c"cuCtxDestroy_v2" })?
     // Let the host thread sleep when a transfer has to wait for the GPU.
     let blocking_sync=4u32 // CU_CTX_SCHED_BLOCKING_SYNC
-    cuda_ok(CudaApi.create(gpu_symbol(lib,c"cuCtxCreate_v2")?,mut context,blocking_sync,id),"cuCtxCreate")?
+    cuda_ok(CudaApi.create(gpu_symbol(lib,if amd { c"hipCtxCreate" } else { c"cuCtxCreate_v2" })?,mut context,blocking_sync,id),"cuCtxCreate")?
     errdefer { let _ = CudaApi.drop_handle(destroy,context) }
     let module = 0u64
-    cuda_ok(CudaApi.module_load(gpu_symbol(lib,c"cuModuleLoadData")?,mut module,code),"cuModuleLoadData")?
-    let func = gpu_symbol(lib,c"cuModuleGetFunction")?
+    cuda_ok(CudaApi.module_load(gpu_symbol(lib,if amd { c"hipModuleLoadData" } else { c"cuModuleLoadData" })?,mut module,code),"cuModuleLoadData")?
+    let func = gpu_symbol(lib,if amd { c"hipModuleGetFunction" } else { c"cuModuleGetFunction" })?
     let functions: Vec<u64> = []
     for k in kernels() {
         let f = 0u64
@@ -90,17 +110,18 @@ pub fn load_driver(path: str) -> Driver needs { std.sys.Fs, CudaApi } fails { Pr
         cuda_ok(rc,k.name())?
         functions.push(f)
     }
-    let allocate = gpu_symbol(lib,c"cuMemAlloc_v2")?
-    let release = gpu_symbol(lib,c"cuMemFree_v2")?
-    let upload = gpu_symbol(lib,c"cuMemcpyHtoD_v2")?
-    let download = gpu_symbol(lib,c"cuMemcpyDtoH_v2")?
-    let launch = gpu_symbol(lib,c"cuLaunchKernel")?
-    let synchronize = gpu_symbol(lib,c"cuCtxSynchronize")?
+    let allocate = gpu_symbol(lib,if amd { c"hipMalloc" } else { c"cuMemAlloc_v2" })?
+    let release = gpu_symbol(lib,if amd { c"hipFree" } else { c"cuMemFree_v2" })?
+    let upload = gpu_symbol(lib,if amd { c"hipMemcpyHtoD" } else { c"cuMemcpyHtoD_v2" })?
+    let download = gpu_symbol(lib,if amd { c"hipMemcpyDtoH" } else { c"cuMemcpyDtoH_v2" })?
+    let launch = gpu_symbol(lib,if amd { c"hipModuleLaunchKernel" } else { c"cuLaunchKernel" })?
+    let synchronize = gpu_symbol(lib,if amd { c"hipCtxSynchronize" } else { c"cuCtxSynchronize" })?
     // The CUDA parameter array contains addresses, not argument values. Driver calls
     // copy the arguments before returning. This allocation is reused on the host thread.
+    let unload = gpu_symbol(lib,if amd { c"hipModuleUnload" } else { c"cuModuleUnload" })?
     let params = CudaApi.alloc(16*8)
     if params==0 { fail Problem { message: "No memory for GPU command arguments" } }
-    Driver { lib, context, destroy, params, allocate, release, upload, download, launch, synchronize, functions }
+    Driver { backend, lib, module, unload, context, destroy, params, allocate, release, upload, download, launch, synchronize, functions }
 }
 pub fn Driver.finish(d: Driver) needs { CudaApi } fails { Problem } {
     cuda_ok(CudaApi.sync(d.synchronize),"cuCtxSynchronize")?
@@ -108,6 +129,8 @@ pub fn Driver.finish(d: Driver) needs { CudaApi } fails { Problem } {
 
 pub fn Driver.close(d: Driver) needs { CudaApi } {
     CudaApi.free(d.params)
+    // Destroying a CUDA context unloads its module. HIP keeps modules with the device.
+    if d.backend==.Hip { let _ = CudaApi.drop_handle(d.unload,d.module) }
     let _ = CudaApi.drop_handle(d.destroy,d.context)
     let _ = CudaApi.close(d.lib)
 }
@@ -133,7 +156,7 @@ pub fn Driver.submit(d: Driver, op: Kernel, args: [u64]) needs { CudaApi } fails
         fail Problem { message: "Invalid device argument count or output extent" }
     }
     if args[0]==0 { return }
-    if op==.Mark && args[0]>536870911 { fail Problem { message:"Too many words for a CUDA launch" } }
+    if op==.Mark && args[0]>536870911 { fail Problem { message:"Too many words for a GPU launch" } }
     let packet=[0u64;16]
     for i in 0u64..args.len() { packet[i]=args[i] }
     if op==.Score { packet[0]=(args[0]+3)/4 }

@@ -1,0 +1,139 @@
+/// The AMD half of the device adapter. It wraps the same Blood functions as the PTX build in
+/// amdhsa kernels and links them into a code object that HIP can load.
+namespace earthfinder;
+
+priv fn amd_header() -> str {
+    r#"target triple = "amdgcn-amd-amdhsa"
+declare void @llvm.trap()
+declare void @llvm.assume(i1)
+declare float @llvm.sqrt.f32(float)
+declare float @llvm.floor.f32(float)
+declare float @llvm.fabs.f32(float)
+declare i32 @llvm.fptosi.sat.i32.f32(float)
+declare i64 @llvm.fptoui.sat.i64.f32(float)
+declare i32 @llvm.amdgcn.workitem.id.x()
+declare i32 @llvm.amdgcn.workgroup.id.x()
+declare i32 @llvm.amdgcn.mov.dpp8.i32(i32, i32 immarg)
+"#
+}
+// Every launch uses full groups of 128. Waves of 32 keep eight adjacent lanes together for Mark.
+priv fn amd_footer() -> str {
+    r#"attributes #9 = { "amdgpu-flat-work-group-size"="128,128" "uniform-work-group-size"="true" }
+"#
+}
+
+// The stack has its own address space. Blood expects generic pointers, so cast each slot back.
+// LLVM removes the casts when it promotes the slots to registers.
+priv fn append_amd_alloca(mut ir: str,line: str) {
+    let parts = line.split(" = alloca ")
+    let name = parts[0].trim()
+    let slot = parts[1].split(", !")[0]
+    ir.push("  $name.stack = alloca $slot, addrspace(5)\n")
+    ir.push("  $name = addrspacecast ptr addrspace(5) $name.stack to ptr\n")
+}
+
+priv fn append_amd_entry(mut ir: str,op: Kernel,symbol: str) {
+    let name = op.name()
+    ir.push("define protected amdgpu_kernel void @$name(i64 %count, ptr addrspace(1) %output.global, i64 %size")
+    let args = ""
+    let casts = "  %output = addrspacecast ptr addrspace(1) %output.global to ptr\n"
+    for j in 0u64..op.inputs() {
+        ir.push(", ptr addrspace(1) %global$j, i64 %len$j")
+        args.push(", ptr %data$j, i64 %len$j")
+        casts.push("  %data$j = addrspacecast ptr addrspace(1) %global$j to ptr\n")
+    }
+    ir.push(") #9 {\nentry:\n")
+    ir.push(casts)
+    ir.push(r#"  %thread = call i32 @llvm.amdgcn.workitem.id.x()
+  %block = call i32 @llvm.amdgcn.workgroup.id.x()
+  %base = mul i32 %block, 128
+  %tid = add i32 %base, %thread
+  %i = zext i32 %tid to i64
+  %dest.stack = alloca { ptr, i64 }, align 8, addrspace(5)
+  %dest = addrspacecast ptr addrspace(5) %dest.stack to ptr
+  %end = getelementptr inbounds { ptr, i64 }, ptr %dest, i64 0, i32 1
+"#)
+    if op==.Mark { append_amd_packed(mut ir,symbol,args); return }
+    ir.push(r#"  %ok = icmp ult i64 %i, %count
+  br i1 %ok, label %run, label %done
+run:
+  store ptr %output, ptr %dest, align 8
+  store i64 %size, ptr %end, align 8
+"#)
+    ir.push("  %result = call fastcc i8 $symbol(i64 %i, i64 0, ptr %dest$args)\n")
+    ir.push("  br label %done\ndone:\n  ret void\n}\n")
+}
+
+priv fn append_amd_packed(mut ir: str,symbol: str,args: str) {
+    // The selectors hold three bits per lane, lowest lane first. They rotate each group of
+    // eight by one, two and four lanes. Only the first lane keeps the combined word.
+    ir.push(r#"  %tmp.stack = alloca i32, align 4, addrspace(5)
+  %tmp = addrspacecast ptr addrspace(5) %tmp.stack to ptr
+  store ptr %tmp, ptr %dest, align 8
+  store i64 1, ptr %end, align 8
+"#)
+    ir.push("  %result = call fastcc i8 $symbol(i64 %i, i64 %i, ptr %dest$args)\n")
+    ir.push(r#"  %nibble = load i32, ptr %tmp, align 4
+  %lane = and i32 %tid, 7
+  %place = mul i32 %lane, 4
+  %own = shl i32 %nibble, %place
+  %other = call i32 @llvm.amdgcn.mov.dpp8.i32(i32 %own, i32 2054353)
+  %pair = or i32 %other, %own
+  %other2 = call i32 @llvm.amdgcn.mov.dpp8.i32(i32 %pair, i32 2353946)
+  %quad = or i32 %other2, %pair
+  %other4 = call i32 @llvm.amdgcn.mov.dpp8.i32(i32 %quad, i32 6852524)
+  %mask = or i32 %other4, %quad
+  %word = lshr i64 %i, 3
+  %ok = icmp ult i64 %word, %size
+  %lead = icmp eq i32 %lane, 0
+  %save = and i1 %ok, %lead
+  br i1 %save, label %emit, label %done
+emit:
+  %dst = getelementptr i32, ptr %output, i64 %word
+  store i32 %mask, ptr %dst, align 4
+  br label %done
+done:
+  ret void
+}
+"#)
+}
+
+// Name the largest AMD GPU the kernel reports, such as gfx1201. EARTH_GPU overrides the choice:
+// set it to cuda, or to a chip name when building for another machine.
+priv fn amd_chip() -> str needs { std.sys.Fs, std.sys.Env } fails { Problem } {
+    let chosen = std.sys.Env.var("EARTH_GPU") ?? ""
+    if chosen=="cuda" { return "" }
+    if !chosen.is_empty() { return chosen }
+    if std.sys.Fs.exists("/proc/driver/nvidia/version") ?? false { return "" }
+    let root = "/sys/class/kfd/kfd/topology/nodes"
+    let nodes = std.sys.Fs.list(root) catch { _ => return "" }
+    let best = 0u64
+    let version = 0u64
+    for node in nodes {
+        let text = std.sys.Fs.read_text("$root/${node.name}/properties") catch { _ => continue }
+        let units = 0u64
+        let target = 0u64
+        for line in text.lines() {
+            let words = line.split(" ")
+            if words.len()!=2 { continue }
+            if words[0]=="simd_count" { units = std.num.parse_u64(words[1]) ?? 0 }
+            if words[0]=="gfx_target_version" { target = std.num.parse_u64(words[1]) ?? 0 }
+        }
+        if target>0 && units>best { best=units; version=target }
+    }
+    if version==0 { return "" }
+    if version<100000 { fail Problem { message:"The AMD build needs RDNA (gfx10) or newer" } }
+    // 120001 means major 12, minor 0, stepping 1. The stepping is a hexadecimal digit.
+    let digits = "0123456789abcdef"
+    let step = version%100
+    "gfx${version/10000}${version/100%100}${digits[step..step+1]}"
+}
+
+priv fn build_amd(chip: str,version: str) needs { std.sys.Process, std.sys.Stdio } fails { Problem } {
+    let cpu = "-mcpu=$chip"
+    let wave = "-mattr=+wavefrontsize32"
+    let _ = execute("opt$version",["-passes=default<O3>",cpu.clone(),wave.clone(),"-S","build/earth.ll","-o","build/earth.opt.ll"],".",300)?
+    let _ = execute("llc$version",[cpu,wave,"-O3","-filetype=obj","build/earth.opt.ll","-o","build/earth.o"],".",300)?
+    let _ = execute("ld.lld",["-shared","build/earth.o","-o","build/earth.hsaco"],".",120)?
+    say("Compiled ${kernels().len()} Blood kernels to build/earth.hsaco for $chip")
+}

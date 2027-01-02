@@ -197,7 +197,7 @@ pub fn panel_search(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,st
     let bounds=[panel_limits(v) for v in targets]
     let bins=panel_buckets(bounds,candidates)
     let basis=noise_basis()
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let table=preview_table(h,true)?
     defer h.release(table)

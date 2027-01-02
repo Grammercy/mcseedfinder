@@ -141,6 +141,20 @@ build/earthfinder --device cuda --seed 42 --out run/gpu
 
 The finder compiles Blood work items to NVIDIA PTX. It loads the driver at runtime. Run `gpu-build` again after you change device code. The default `--device auto` uses the CPU if the module or a working driver is unavailable. Use `--device cuda` to require GPU execution.
 
+## Use an AMD GPU
+
+This needs a Radeon from the RX 5000 series or newer, the HIP runtime, and LLVM with the AMDGPU backend and `ld.lld`. On Arch, install `hip-runtime-amd`, `llvm` and `lld`. I tested an RX 9070 with HIP 10.2 and LLVM 23.
+
+```bash
+build/earthfinder gpu-build
+build/earthfinder gpu-check
+build/earthfinder --device hip --seed 42 --out run/gpu
+```
+
+`gpu-build` finds the largest AMD GPU in the machine and writes `build/earth.hsaco`. It uses `opt` and `llc` without a version suffix unless you set `LLVM_SUFFIX`. If an NVIDIA driver is loaded, it builds for CUDA instead. Set `EARTH_GPU` to a chip name such as `gfx1201` to choose the AMD target yourself, or to `cuda` for the NVIDIA build.
+
+The finder looks for `libamdhip64.so.7` on the library path, in `/opt/rocm/lib` and in `build`. Without root access, unpack the runtime anywhere and link that file into `build`. `--device gpu` takes whichever module you built. The film and world searches do the same.
+
 ## Search selected seeds
 
 ```bash

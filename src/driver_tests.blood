@@ -4,7 +4,7 @@ test "device execution matches the CPU over padded borders and uneven launch wid
 }
 priv fn exercise_gpu() needs { CudaApi, std.sys.Env, std.sys.Fs, std.tasks.Tasks } fails { Problem } {
     if std.sys.Env.var("EARTH_TEST_CUDA").is_some() {
-        let gpu = load_driver("build/earth.ptx")?
+        let gpu = load_driver(if std.sys.Fs.exists("build/earth.hsaco") ?? false { .Hip } else { .Cuda })?
         defer gpu.close()
         let n = 97u64
         let count = n*n

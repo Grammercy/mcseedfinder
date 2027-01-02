@@ -48,7 +48,7 @@ pub fn panel_pick(args: [str]) needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,Cuda
     let best=Vec.filled(count, -10.0f32)
     let winners=Vec.filled(count,0u64)
     let b=noise_basis()
-    let h=engine("cuda",2)?
+    let h=engine("gpu",2)?
     defer h.close()
     let table=preview_table(h,true)?
     defer h.release(table)

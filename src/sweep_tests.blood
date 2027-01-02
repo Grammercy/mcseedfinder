@@ -3,7 +3,7 @@ namespace earthfinder;
 test "nine swept scores match the same crops graded separately" {
     provide {std.sys.Host,std.tasks.PoolTasks} { provide {std.Unsafe} { provide {CudaApi} {
         sweep_test("cpu")?
-        if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { sweep_test("cuda")? }
+        if std.sys.Env.var("EARTH_TEST_CUDA").is_some() { sweep_test("gpu")? }
     } } }
 }
 

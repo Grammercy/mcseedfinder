@@ -10,20 +10,30 @@ pub struct Buffer {
     priv addr: u64 = 0
 }
 
+const DEVICES: str = "Choose auto, cpu, gpu, cuda or hip"
+pub fn known_device(x: str) -> bool { x=="auto" || x=="cpu" || x=="gpu" || x=="cuda" || x=="hip" }
+
 pub fn engine(device: str, threads: u64) -> Engine needs { std.sys.Fs, CudaApi, std.sys.Stdio } fails { Problem } {
     if threads<1 || threads>256 { fail Problem { message: "Choose 1 to 256 threads" } }
-    if device!="auto" && device!="cpu" && device!="cuda" { fail Problem { message: "Device must be auto, cpu or cuda" } }
+    if !known_device(device) { fail Problem { message: DEVICES } }
     if device!="cpu" {
-        if std.sys.Fs.exists("build/earth.ptx") ?? false {
-            let gpu = try load_driver("build/earth.ptx")
-            match gpu {
+        // "gpu" and "auto" take whichever module gpu-build made for this machine.
+        let found = false
+        for backend in [Backend.Hip,Backend.Cuda] {
+            if (device=="cuda" || device=="hip") && device!=backend.name() { continue }
+            if !(std.sys.Fs.exists(backend.module_path()) ?? false) { continue }
+            found = true
+            match try load_driver(backend) {
                 .Ok(d) => return Engine { threads, gpu: .Some(move d) },
                 .Err(Problem { message }) => {
-                    if device=="cuda" { fail Problem { message: message.clone() } }
-                    std.sys.Stdio.eprintln("$message. Using the CPU.")
+                    if device==backend.name() { fail Problem { message: message.clone() } }
+                    std.sys.Stdio.eprintln(if device=="auto" { "$message. Using the CPU." } else { message.clone() })
                 },
             }
-        } else if device=="cuda" { fail Problem { message: "Run earthfinder gpu-build before requesting cuda" } }
+        }
+        if device!="auto" {
+            fail Problem { message: if found { "No working GPU driver" } else { "Run earthfinder gpu-build before requesting $device" } }
+        }
     }
     Engine { threads, gpu: .None }
 }
@@ -32,7 +42,7 @@ pub fn Engine.close(h: Engine) needs { CudaApi } {
 }
 pub fn Engine.has_gpu(h: Engine) -> bool { h.gpu.is_some() }
 pub fn Engine.name(h: Engine) -> str {
-    if h.gpu.is_some() { "cuda" } else { "cpu" }
+    if h.gpu is .Some(d) { d.backend.name() } else { "cpu" }
 }
 pub fn Engine.timestamp(h: Engine) -> u64 needs { CudaApi,std.sys.Clock } fails { Problem } {
     if h.gpu is .Some(d) { d.finish()? }
